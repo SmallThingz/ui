@@ -109,6 +109,25 @@ static void stateValidationPaletteAndLayout() {
     CHECK(!button(p,"central-pair")->isEnabled());
     auto duplicate = ready(3,2,1); duplicate.devices[1].id = duplicate.devices[0].id; CHECK(!p.bind(duplicate));
     CHECK(a.isEmpty() && roster(p)->count() == 0);
+    // Preserve the owner epoch high-water even if no usable snapshot arrived.
+    for (bool unavailable : {true, false}) {
+        Panel other([](Action){qFatal("unexpected stale-owner action");}); show(other);
+        auto firstOwner = ready(1,1,1); firstOwner.canUnlink = true; CHECK(other.bind(firstOwner));
+        roster(other)->setCurrentRow(0); CHECK(button(other,"central-unlink")->isEnabled());
+        auto higher = ready(2,3,1);
+        if (unavailable) higher.available = false;
+        else higher.devices[1].id = higher.devices[0].id;
+        CHECK(other.bind(higher) == unavailable);
+        auto delayed = ready(3,2,1); delayed.canPair = true; CHECK(!other.bind(delayed));
+        delayed.serial = 4; delayed.owner.epoch = 3; CHECK(!other.bind(delayed));
+        delayed.serial = 5; delayed.owner.epoch = 4; delayed.canUnlink = true; CHECK(other.bind(delayed));
+        CHECK(roster(other)->currentRow() == -1 && button(other,"central-pair")->isEnabled());
+        roster(other)->setCurrentRow(0); CHECK(button(other,"central-unlink")->isEnabled());
+        // Same visible IDs and row versions under a different live owner.
+        delayed.serial = 6; delayed.owner.epoch = 5; delayed.owner.scope = "next-owner";
+        CHECK(other.bind(delayed)); CHECK(roster(other)->currentRow() == -1);
+        CHECK(!button(other,"central-unlink")->isEnabled());
+    }
     qInfo("CENTRAL_PRESENTATION_VALIDATION_PALETTE_LAYOUT_PASS");
 }
 int main(int argc,char **argv) {

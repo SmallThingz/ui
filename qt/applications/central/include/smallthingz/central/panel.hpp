@@ -99,14 +99,19 @@ public:
     bool bind(const Snapshot &s) {
         if (closed_ || !s.serial || s.serial <= serial_) return false;
         serial_ = s.serial;
-        if (!s.available) { retire(); return true; }
+        if (!s.available) { retire(&s.owner); return true; }
         if (!valid(s) || s.owner.epoch < highestEpoch_ ||
             (s.owner.epoch == highestEpoch_ &&
              (retired_ || !(s.owner == lastOwner_) || s.actionRevision < lastRevision_ ||
               (s.actionRevision == lastRevision_ && !sameAuthority(s, snapshot_))))) {
-            retire(); return false;
+            retire(&s.owner); return false;
         }
-        if (s.owner.epoch > highestEpoch_ || s.actionRevision > lastRevision_) consumed_ = false;
+        const bool ownerChanged = s.owner.epoch > highestEpoch_;
+        if (ownerChanged || s.actionRevision > lastRevision_) consumed_ = false;
+        if (ownerChanged) {
+            QSignalBlocker block(roster_);
+            roster_->setCurrentRow(-1); roster_->clearSelection();
+        }
         highestEpoch_ = s.owner.epoch; lastOwner_ = s.owner; lastRevision_ = s.actionRevision;
         retired_ = false;
         snapshot_ = s;
@@ -275,8 +280,20 @@ private:
         setSlot(mail_, s.mailEnabled ? tr("Pause BetterMail sync") : tr("Enable BetterMail sync"),
                 idle && s.canChangeMail && !s.devices.isEmpty() ? std::optional<Action>(action(Intent::SetMailSync)) : std::nullopt);
     }
-    void clearAvailable() { snapshot_ = Snapshot{}; roster_->clear(); renderActions(); }
-    void retire() { retired_ = true; consumed_ = true; clearAvailable(); }
+    void clearAvailable() {
+        snapshot_ = Snapshot{};
+        { QSignalBlocker block(roster_); roster_->clear(); }
+        renderActions();
+    }
+    void retire(const Owner *observed = nullptr) {
+        // A newer unavailable/malformed snapshot is not authority. But a
+        // well-formed declared owner epoch is a retirement high-water mark;
+        // neither that epoch nor a delayed lower one may become live later.
+        if (observed && token(observed->scope) && observed->epoch > highestEpoch_) {
+            highestEpoch_ = observed->epoch; lastOwner_ = *observed; lastRevision_ = 0;
+        }
+        retired_ = true; consumed_ = true; clearAvailable();
+    }
     Dispatch dispatch_;
     Snapshot snapshot_;
     Owner lastOwner_;
