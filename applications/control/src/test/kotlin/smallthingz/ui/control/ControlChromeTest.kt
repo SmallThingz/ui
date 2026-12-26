@@ -1,8 +1,10 @@
 package smallthingz.ui.control
 
 import android.app.Activity
+import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -16,6 +18,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import smallthingz.ui.components.NativeMenuBounds
+import smallthingz.ui.components.nativeMenuPosition
 import smallthingz.ui.components.NativeSwipeDismissLayout
 import smallthingz.ui.components.NativeUiAppearance
 
@@ -195,6 +199,190 @@ class ControlChromeTest {
             assertTrue(viewport.getChildAt(1).performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
             assertEquals(listOf("dismiss 2"), host.events)
         } finally { restored.close() }
+    }
+
+    @Test fun menuFollowsLiveTargetOnBothEdgesAndRetiresWithChrome() = withChrome { chrome, _, _ ->
+        val menu = ChromeAction("menu", "More")
+        chrome.bind(AddressEdge.Bottom, "Address", emptyList(), overflow = menu)
+        assertNull(chrome.overflowAnchor("menu"))
+        for ((width, height) in listOf(320 to 640, 640 to 320)) {
+            for (edge in AddressEdge.entries) {
+                chrome.bind(edge, "Address", emptyList(), overflow = menu)
+                chrome.resize(width, height)
+                val anchor = checkNotNull(chrome.overflowAnchor("menu"))
+                val rect = Rect(0, 0, anchor.width, anchor.height)
+                chrome.offsetDescendantRectToMyCoords(anchor, rect)
+                val bounds = NativeMenuBounds(rect.left, rect.top, rect.right, rect.bottom)
+                val popup = nativeMenuPosition(bounds, width, height, 160, 96, false, 48)
+                assertEquals(width - 160, popup.x)
+                assertEquals(if (edge == AddressEdge.Bottom) rect.top - 96 else rect.bottom, popup.y)
+            }
+        }
+        chrome.bind(AddressEdge.Top, "Address", emptyList(), overflow = menu.copy(enabled = false))
+        assertNull(chrome.overflowAnchor("menu"))
+        chrome.bind(AddressEdge.Top, "Address", emptyList(), overflow = menu.copy(id = "other"))
+        chrome.resize(640, 320)
+        assertNull(chrome.overflowAnchor("menu"))
+        assertNotNull(chrome.overflowAnchor("other"))
+        chrome.close()
+        assertNull(chrome.overflowAnchor("other"))
+    }
+
+    @Test fun partialLoadsPreserveAnchorAndCompletedDeletionRetiresIt() = withChrome { chrome, _, host ->
+        val anchor = DownloadAnchor(7, -4)
+        val list = ControlDownloads(chrome.context, NativeUiAppearance.Default.resolveColorScheme(chrome.context, false),
+            host, anchor)
+        val rows = List(30) { DownloadRow(it.toLong(), "Item $it", "Waiting") }
+        try {
+            list.bind(rows.take(3), loading = true)
+            list.resize(320, 200)
+            assertEquals(anchor, list.anchor())
+            list.bind(rows, loading = false)
+            list.resize(320, 200)
+            assertEquals(anchor, list.anchor())
+            list.bind(rows.take(3), loading = true)
+            list.resize(320, 200)
+            assertEquals(anchor, list.anchor())
+            list.bind(rows.take(3), loading = false)
+            list.resize(320, 200)
+            assertNotEquals(anchor, list.anchor())
+            list.bind(emptyList(), loading = false)
+            assertNull(list.anchor())
+        } finally { list.close() }
+    }
+
+    @Test fun staleDisplayedCommandCannotActivateNewRevision() = withChrome { chrome, _, host ->
+        val list = ControlDownloads(chrome.context, NativeUiAppearance.Default.resolveColorScheme(chrome.context, false), host)
+        val row = DownloadRow(7, "Item", "Running")
+        val commands = mutableListOf<Pair<Long, Long>>()
+        fun bind(command: DownloadChoice) {
+            list.bindChoices(listOf(command)) { id, revision -> commands += id to revision }
+        }
+        try {
+            bind(DownloadChoice(row, 1, "Pause"))
+            list.resize(320, 200)
+            val old = list.getChildAt(0)
+            bind(DownloadChoice(row.copy(status = "Paused"), 2, "Resume"))
+            list.performItemClick(old, 0, 7)
+            assertTrue(commands.isEmpty())
+            list.resize(320, 200)
+            list.performItemClick(list.getChildAt(0), 0, 7)
+            assertEquals(listOf(7L to 2L), commands)
+            assertTrue(host.events.isEmpty())
+        } finally { list.close() }
+    }
+
+    private fun withDownloads(block: (ControlDownloads, MutableList<Pair<Long, Long>>) -> Unit) =
+        withChrome { chrome, _, host ->
+            val activity = chrome.context as Activity
+            val list = ControlDownloads(activity, NativeUiAppearance.Default.resolveColorScheme(activity, false), host)
+            activity.setContentView(list)
+            try {
+                block(list, mutableListOf())
+                assertTrue(host.events.isEmpty())
+            } finally { list.close() }
+        }
+
+    private fun ControlDownloads.render(
+        calls: MutableList<Pair<Long, Long>>, revision: Long, id: Long = 7, status: String = "Ready",
+    ) {
+        val label = if (revision == 1L) "Pause" else "Resume"
+        bindChoices(listOf(DownloadChoice(DownloadRow(id, "Sample", status), revision, label))) { key, epoch ->
+            calls += key to epoch
+        }
+        resize(360, 640)
+    }
+
+    private fun ControlDownloads.press(terminal: Int = MotionEvent.ACTION_UP, during: () -> Unit = {}) {
+        val start = SystemClock.uptimeMillis()
+        val y = getChildAt(0).height / 2f
+        fun send(action: Int, delay: Long) {
+            val event = MotionEvent.obtain(start, start + delay, action, 100f, y, 0)
+            try { dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, 0)
+        during()
+        send(terminal, 30)
+    }
+
+    private fun settle() {
+        shadowOf(Looper.getMainLooper()).idleFor(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    @Test fun heldPauseCannotBecomeResumeAfterLayout() = withDownloads { list, calls ->
+        list.render(calls, 1)
+        settle()
+        list.press {
+            list.render(calls, 2)
+            assertEquals(7L, list.getItemIdAtPosition(0))
+            assertFalse(list.isLayoutRequested)
+        }
+        settle()
+        assertEquals(emptyList<Pair<Long, Long>>(), calls)
+        list.press()
+        settle()
+        assertEquals(listOf(7L to 2L), calls)
+    }
+
+    @Test fun commandSurvivesProgressButNotCancellationOrReplacement() = withDownloads { list, calls ->
+        list.render(calls, 1)
+        settle()
+        list.press { list.render(calls, 1, status = "50%") }
+        settle()
+        assertEquals(listOf(7L to 1L), calls)
+        list.press(MotionEvent.ACTION_CANCEL)
+        settle()
+        list.press { list.cancelPendingInputEvents() }
+        settle()
+        assertEquals(listOf(7L to 1L), calls)
+        list.press { list.render(calls, 1, id = 8) }
+        settle()
+        list.press()
+        list.render(calls, 2, id = 8)
+        settle()
+        assertEquals(listOf(7L to 1L), calls)
+    }
+
+    @Test fun transientReplacementBeforeLayoutAndCancelledKeyCannotReviveAPress() = withDownloads { list, calls ->
+        list.render(calls, 1)
+        settle()
+        list.press {
+            list.bindChoices(listOf(DownloadChoice(DownloadRow(7, "Sample", "Waiting", false), 1, "Pause"))) { _, _ ->
+                fail("Disabled command")
+            }
+            list.render(calls, 1)
+        }
+        settle()
+        list.requestFocus()
+        list.setSelection(0)
+        settle()
+        list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        list.cancelPendingInputEvents()
+        list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        settle()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun keyboardAndAccessibilityActivateCurrentDownloadOnly() = withDownloads { list, calls ->
+        list.render(calls, 1)
+        list.requestFocus()
+        list.setSelection(0)
+        settle()
+        fun key(action: Int) = list.dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_DPAD_CENTER))
+        key(KeyEvent.ACTION_DOWN)
+        list.render(calls, 2)
+        key(KeyEvent.ACTION_UP)
+        settle()
+        assertTrue(calls.isEmpty())
+        list.setSelection(0)
+        settle()
+        key(KeyEvent.ACTION_DOWN)
+        key(KeyEvent.ACTION_UP)
+        settle()
+        assertEquals(listOf(7L to 2L), calls)
+        assertTrue(list.getChildAt(0).performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        settle()
+        assertEquals(listOf(7L to 2L, 7L to 2L), calls)
     }
 
     @Test fun restoredDownloadFollowsIdAfterLoadingAndReorder() {

@@ -141,6 +141,12 @@ class ControlChrome(
         }
     }
 
+    /** Resolve afresh when opening a NativePopupMenu, including after host recreation. */
+    fun overflowAnchor(id: String): View? = pinned?.takeIf {
+        owner != null && pinnedId == id && it.button.isEnabled && it.isAttachedToWindow &&
+            it.isShown && it.isLaidOut && it.width > 0 && it.height > 0
+    }
+
     private fun newTarget(id: String): NativeButtonTouchTarget {
         val button = NativeMaterialButtonView(context, NativeUiAppearance.Default.buttons.text,
             density, fonts) { owner?.action(id) }
