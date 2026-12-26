@@ -664,15 +664,13 @@ class Window : public QMainWindow {
         field->show();
         field->setFocus();
         field->selectAll();
-        auto *cancel = new QShortcut(QKeySequence(Qt::Key_Escape), field);
-        cancel->setContext(Qt::WidgetShortcut);
         const QPointer<QLineEdit> input(field);
         auto dismiss=[input,editor] {
             if(!input)return;
             if(editor&&editor->ownsRenameField(input))editor->setRenameField(nullptr);
             else input->deleteLater();
         };
-        connect(cancel, &QShortcut::activated, field, dismiss);
+        new QShortcut(QKeySequence(Qt::Key_Escape), field, field, dismiss, Qt::WidgetShortcut);
         connect(field, &QLineEdit::returnPressed, this, [this, input, editor,dismiss] {
             if(!input||!editor||!editor->ownsRenameField(input)){dismiss();return;}
             const auto name=input->text();
@@ -998,12 +996,10 @@ class Window : public QMainWindow {
                 countSearch();
             });
         connect(findField, &QLineEdit::returnPressed, this, [=] { navigate(false); });
-        auto *allShortcut = new QShortcut(QKeySequence("Alt+Return"), searchPanel);
-        allShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(allShortcut, &QShortcut::activated, selectButton, &QPushButton::click);
-        auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), searchPanel);
-        esc->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(esc, &QShortcut::activated, this, [this] { closeSearch(); });
+        new QShortcut(QKeySequence("Alt+Return"), searchPanel, selectButton,
+                      &QPushButton::click, Qt::WidgetWithChildrenShortcut);
+        new QShortcut(QKeySequence(Qt::Key_Escape), searchPanel, this,
+                      [this] { closeSearch(); }, Qt::WidgetWithChildrenShortcut);
     }
     void findReplace(bool replace = false) {
         auto *e = current().editor;

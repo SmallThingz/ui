@@ -1352,7 +1352,7 @@ class Window:public QMainWindow{
      guard->setSnapshot(result);
      if(result["kind"].toString()=="Folder")guard->startContents(usageSession);
     });
-    connect(p,&QProcess::errorOccurred,this,[this,guard,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(!shuttingDown){const auto error=p->errorString();operationTasks.finish(task,false,error);if(guard)guard->fail(error);}p->deleteLater();}});
+    connect(p,&QProcess::errorOccurred,this,[this,guard,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(!shuttingDown){const auto error=p->errorString();operationTasks.finish(task,false,error);if(guard&&guard->acceptsUpdates())guard->fail(error);}p->deleteLater();}});
     p->start(core,args);
    };
    fitNaturalDialog(d,this,72,22);d->show();
@@ -2862,8 +2862,13 @@ class Window:public QMainWindow{
   connect(p,&QProcess::finished,d,[=](int,QProcess::ExitStatus){label->setText("Search stopped");});
   auto openResult=[this](QListWidgetItem*i,bool newTab){if(!i)return;if(i->data(Qt::UserRole).toBool()){if(newTab)addTab(i->text());else navigate(i->text());}else if(newTab)addTab(QFileInfo(i->text()).absolutePath());else activateLocalFile(i->text());};
   connect(results,&QListWidget::itemDoubleClicked,d,[openResult](QListWidgetItem*i){openResult(i,false);});
-  auto*down=new QShortcut(QKeySequence(Qt::Key_Down),q);down->setContext(Qt::WidgetShortcut);connect(down,&QShortcut::activated,d,[results]{if(results->count()){results->setCurrentRow(qMax(0,results->currentRow()));results->setFocus();}});
-  for(bool tab:{false,true}){auto*enter=new QShortcut(QKeySequence(tab?QStringLiteral("Ctrl+Return"):QStringLiteral("Return")),results);enter->setContext(Qt::WidgetShortcut);connect(enter,&QShortcut::activated,d,[results,openResult,tab]{openResult(results->currentItem(),tab);});}
+  new QShortcut(QKeySequence(Qt::Key_Down),q,d,[results]{
+   if(results->count()){results->setCurrentRow(qMax(0,results->currentRow()));results->setFocus();}
+  },Qt::WidgetShortcut);
+  for(bool tab:{false,true}){
+   const QKeySequence key(tab?QStringLiteral("Ctrl+Return"):QStringLiteral("Return"));
+   new QShortcut(key,results,d,[results,openResult,tab]{openResult(results->currentItem(),tab);},Qt::WidgetShortcut);
+  }
   connect(d,&QDialog::finished,d,[p,d,debounce]{
    debounce->stop();retireReadWorker(p,d);
   });
