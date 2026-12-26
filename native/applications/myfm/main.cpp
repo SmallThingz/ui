@@ -9,6 +9,7 @@
 #include "directory_self_watch.hpp"
 #include "thumbnail_invalidation.hpp"
 #include "mtp_session.hpp"
+#include "mtp_pin_preparation.hpp"
 #include "mtp_drag_task.hpp"
 #include "mtp_clipboard_capability.hpp"
 #include "sharp_style.hpp"

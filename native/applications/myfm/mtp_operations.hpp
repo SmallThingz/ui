@@ -12,7 +12,7 @@
  bool mtpClipboardPublishing=false,mtpClipboardOwnershipProven=false;
  enum class MtpCooperativeOrigin { Drag, Clipboard };
  QJsonArray mtpDeferredRelease;
- struct MtpRowsWork{QString token,origin;quint64 generation=0;QJsonArray rows;int next=0;bool clipboardIntent=false;};
+ struct MtpRowsWork{QString token,origin;quint64 generation=0;MtpPinPreparation pins;bool clipboardIntent=false;};
  // Optional copy-only receipts. The native worker and source Window
  // remain the sole owners of the operation; a recipient never submits
  // remote object IDs or a filesystem mutation directly.
@@ -150,18 +150,31 @@
   else refreshDeferredDirectory();
  }
  using MtpPinned=std::function<void(QString,QJsonArray)>;
+ void retireMtpPinPreparation(const std::shared_ptr<MtpRowsWork>&work,QString error={}){
+  // Only acknowledged tickets belong to this preparation. An abandoned
+  // drag is silent; clipboard/delete admission keeps its prior errors.
+  const bool live=work->pins.live();
+  releaseMtpRows(work->token,work->pins.pinned());endMtpWork(false,live?error:QString());
+ }
  void pinMtpNext(const std::shared_ptr<MtpRowsWork>&work,const MtpPinned&done){
   if(shuttingDown)return;
-  if(!mtp||mtp->token()!=work->token||(!work->clipboardIntent&&(generation!=work->generation||path!=work->origin))){releaseMtpRows(work->token,work->rows);endMtpWork(false,"MTP selection changed");return;}
-  if(work->next>=work->rows.size()){done(work->token,work->rows);return;}
-  const auto index=work->next;const auto row=work->rows[index].toObject();
-  mtp->request("pin",row["uri"].toString(),{},[this,work,done,index,row](QByteArray reply){
-   bool ok=false;auto ticket=QString::fromLatin1(reply).trimmed();const auto number=ticket.toULongLong(&ok);if(!ok||!number){releaseMtpRows(work->token,work->rows);endMtpWork(false,"Invalid MTP selection receipt");return;}
-   auto pinned=row;pinned.insert("ticket",QString::number(number));work->rows.replace(index,pinned);++work->next;pinMtpNext(work,done);
-  },[this,work](QString error){releaseMtpRows(work->token,work->rows);endMtpWork(false,error);});
+  const bool scope=mtp&&mtp->token()==work->token&&(work->clipboardIntent||(generation==work->generation&&path==work->origin));
+  switch(work->pins.next(scope)){
+  case MtpPinPreparation::Next::Revoked:retireMtpPinPreparation(work);return;
+  case MtpPinPreparation::Next::ScopeChanged:retireMtpPinPreparation(work,"MTP selection changed");return;
+  case MtpPinPreparation::Next::Complete:done(work->token,work->pins.rows());return;
+  case MtpPinPreparation::Next::Request:break;
+  }
+  const auto index=work->pins.cursor();const auto row=work->pins.current();
+  mtp->request("pin",row["uri"].toString(),{},[this,work,done,index](QByteArray reply){
+   if(!work->pins.accept(index,reply)){retireMtpPinPreparation(work,"Invalid MTP selection receipt");return;}
+   pinMtpNext(work,done);
+  },[this,work](QString error){retireMtpPinPreparation(work,std::move(error));});
  }
- void pinMtpRows(QJsonArray rows,const MtpPinned&done,bool clipboardIntent=false){
-  if(rows.isEmpty()||!beginMtpWork())return;auto work=std::make_shared<MtpRowsWork>();work->token=mtp->token();work->origin=path;work->generation=generation;work->rows=std::move(rows);work->clipboardIntent=clipboardIntent;pinMtpNext(work,done);
+ void pinMtpRows(QJsonArray rows,const MtpPinned&done,bool clipboardIntent=false,MtpPinPreparation::Admission admitted={}){
+  if(rows.isEmpty()||(admitted&&!admitted())||!beginMtpWork())return;
+  auto work=std::make_shared<MtpRowsWork>();work->token=mtp->token();work->origin=path;work->generation=generation;
+  work->pins=MtpPinPreparation(std::move(rows),std::move(admitted));work->clipboardIntent=clipboardIntent;pinMtpNext(work,done);
  }
  void copyMtpSelection(bool moving){
   auto rows=mtpSelectionRows(!moving,moving);if(rows.isEmpty()||(moving&&!mtpMoveRows(rows))){showOperationError("Select device files or folders to copy; moving requires regular files with known sizes and delete access");return;}
@@ -460,11 +473,12 @@
   if(!mtpListed()||cooperativeMtpOutgoing)return;const auto rows=mtpSelectionRows(true,false);if(rows.isEmpty()){showOperationError("Select device files or folders to copy");return;}
   if(!grid)return;const auto gesture=grid->dragGesture(),tab=activeTabIdentity(),requestGeneration=generation;const auto origin=path;
   const QPointer<Window> owner(this);const QPointer<FileGrid> source(grid);
-  pinMtpRows(rows,[owner,source,gesture,tab,requestGeneration,origin](QString token,QJsonArray rows){
-   if(!owner)return;owner->endMtpWork();
-   if(!source||!owner->mtp||!source->heldDrag(gesture)||owner->mtp->token()!=token||owner->generation!=requestGeneration||owner->path!=origin||owner->activeTabIdentity()!=tab||owner->view!=source.data()){
-    owner->releaseMtpRows(token,rows);return;
-   }
+  const auto admitted=[owner,source,gesture,tab,requestGeneration,origin]{
+   return owner&&!owner->shuttingDown&&source&&owner->mtp&&source->heldDrag(gesture)&&owner->generation==requestGeneration&&owner->path==origin&&owner->activeTabIdentity()==tab&&owner->view==source.data();
+  };
+  pinMtpRows(rows,[owner,source,tab,requestGeneration,origin,admitted](QString token,QJsonArray rows){
+   if(!owner)return;owner->endMtpWork();if(!owner)return;
+   if(!admitted()||owner->mtp->token()!=token){owner->releaseMtpRows(token,rows);return;}
    owner->runCooperativeMtpDrag(source,token,rows,tab,requestGeneration,origin);
-  });
+  },false,admitted);
  }
