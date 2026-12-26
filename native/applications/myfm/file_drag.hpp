@@ -647,8 +647,13 @@ class ArchiveDragJob final : public QObject {
     std::function<bool()> stillHeld;
     std::function<Qt::DropAction(const QList<QUrl>&)> deliver;
     std::function<void(QString)> failed;
+    std::function<void()> preparationEnded;
     void finish(QString error={}){
         if(std::exchange(done,true))return;
+        // Once the preparation ends, retire its presentation even when
+        // there is no delivery/error (release, revoked route or cancellation).
+        // The native QDrag and lease below still independently own their result.
+        if(preparationEnded)preparationEnded();
         if(!error.isEmpty()&&!cancelled&&failed)failed(error);
         const bool accepted=!cancelled&&error.isEmpty()&&stillHeld&&stillHeld()
             &&deliver&&deliver(urls)!=Qt::IgnoreAction;
@@ -676,9 +681,9 @@ class ArchiveDragJob final : public QObject {
 public:
     ArchiveDragJob(QString program,QList<ArchiveDragItem> exports,QByteArray metadata,
         std::function<bool()> held,std::function<Qt::DropAction(const QList<QUrl>&)> drop,
-        std::function<void(QString)> error)
+        std::function<void(QString)> error,std::function<void()> ended={})
         :QObject(qApp),core(std::move(program)),items(std::move(exports)),payload(std::move(metadata)),
-         stillHeld(std::move(held)),deliver(std::move(drop)),failed(std::move(error)){
+         stillHeld(std::move(held)),deliver(std::move(drop)),failed(std::move(error)),preparationEnded(std::move(ended)){
         connect(&worker,&QProcess::finished,this,[this](int code,QProcess::ExitStatus status){
             auto output=worker.readAllStandardOutput().simplified().split(' ');
             auto error=QString::fromUtf8(worker.readAllStandardError()).trimmed();

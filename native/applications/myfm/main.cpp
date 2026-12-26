@@ -24,6 +24,7 @@ using smallthingz::chromeNormal;
 #include "local_launch_fixture.hpp"
 #include "properties_dialog.hpp"
 #include "file_drag.hpp"
+#include "archive_drag_presentation.hpp"
 #include "selection_band.hpp"
 #include "inline_rename.hpp"
 #include "operation_tasks.hpp"
@@ -1059,7 +1060,7 @@ static void retireReadWorker(QProcess*p,QObject*receiver){
 class Window:public QMainWindow{
  OperationTasks operationTasks{this};
  bool closePromptOpen=false,closeAfterOperations=false,closeOperationsPosted=false;QAction*keepWindowOpenAction=nullptr;
- Model model; TrashModel trashModel; QAbstractItemView *view=nullptr; FileGrid *grid=nullptr; QPointer<ArchiveDragJob> archiveDrag; GridDelegate *gridDelegate=nullptr; QTreeView *list=nullptr; QStackedWidget *views=nullptr; QString trashPath;
+ Model model; TrashModel trashModel; QAbstractItemView *view=nullptr; FileGrid *grid=nullptr; QPointer<ArchiveDragJob> archiveDrag; ArchiveDragPresentation archiveDragPresentation; GridDelegate *gridDelegate=nullptr; QTreeView *list=nullptr; QStackedWidget *views=nullptr; QString trashPath;
  struct TrashBrowseRoot{QString stored,identity,label,infoIdentity;};QHash<QString,TrashBrowseRoot> trashBrowseRoots;
  QByteArray trashListingReceipts;quint64 trashReceiptGeneration=0;QString trashReceiptPath;
  struct TrashBrowseTarget{TrashBrowseRoot root;QString token,relative;QStringList parts;};
@@ -1766,7 +1767,16 @@ class Window:public QMainWindow{
    if(shuttingDown)return;if(e==QProcess::FailedToStart){if(task)operationTasks.finish(task,false,p->errorString());finishMtpProbe(p);if(!quiet)showOperationError(p->errorString());if(failed)failed();p->deleteLater();}
   });p->start(core,args);
  }
- void cancelArchiveDrag(){if(archiveDrag){auto job=archiveDrag;archiveDrag.clear();job->cancel();}}
+ void endArchiveDragPreparation(quint64 receipt){
+  if(!archiveDragPresentation.owns(receipt))return;
+  archiveDrag.clear();
+  if(auto previous=archiveDragPresentation.end(receipt,status->text()))status->setText(*previous);
+ }
+ void cancelArchiveDrag(){
+  const auto job=archiveDrag;archiveDrag.clear();
+  endArchiveDragPreparation(archiveDragPresentation.current());
+  if(job)job->cancel();
+ }
  void startFileDrag(){
   if(!stableRows()||!grid||view!=grid||!grid->heldDrag())return;
   hideHover();
@@ -1802,11 +1812,14 @@ class Window:public QMainWindow{
   const auto archivePayload=QJsonDocument(archiveRows).toJson(QJsonDocument::Compact);
   auto owner=QPointer<Window>(this);auto source=QPointer<FileGrid>(grid);
   const auto original=path;const auto tab=activeTabIdentity(),admittedGeneration=generation;const auto gesture=grid->dragGesture();
-  status->setText("Preparing archive items… keep holding to drag");
-  archiveDrag=new ArchiveDragJob(core,std::move(items),archivePayload,
-   [owner,source,original,tab,gesture,admittedGeneration]{return owner&&source&&owner->stableRows()&&owner->path==original&&owner->activeTabIdentity()==tab&&owner->generation==admittedGeneration&&owner->view==source.data()&&source->isVisible()&&owner->visualExposed&&source->heldDrag(gesture);},
-   [owner,source,archivePayload,gesture](const QList<QUrl>&urls){if(!owner||!source||!source->heldDrag(gesture))return Qt::IgnoreAction;owner->archiveDrag.clear();owner->status->setText("Archive items ready to copy");const auto action=source->exportUrls(urls,true,archivePayload);return source&&source->archiveWasCopiedDirectly()?Qt::IgnoreAction:action;},
-   [owner](QString error){if(owner){owner->archiveDrag.clear();owner->showOperationError(error);}});
+  cancelArchiveDrag();
+  const auto presentation=archiveDragPresentation.begin(status->text());
+  status->setText(ArchiveDragPresentation::preparing());
+  const auto admitted=[owner,source,original,tab,gesture,admittedGeneration]{return owner&&source&&owner->stableRows()&&owner->path==original&&owner->activeTabIdentity()==tab&&owner->generation==admittedGeneration&&owner->view==source.data()&&source->isVisible()&&owner->visualExposed&&source->heldDrag(gesture);};
+  archiveDrag=new ArchiveDragJob(core,std::move(items),archivePayload,admitted,
+   [owner,source,archivePayload,gesture](const QList<QUrl>&urls){if(!owner||!source||!source->heldDrag(gesture))return Qt::IgnoreAction;const auto action=source->exportUrls(urls,true,archivePayload);return source&&source->archiveWasCopiedDirectly()?Qt::IgnoreAction:action;},
+   [owner,admitted](QString error){if(owner&&admitted())owner->showOperationError(error);},
+   [owner,presentation]{if(owner)owner->endArchiveDragPreparation(presentation);});
   archiveDrag->start();
  }
  bool stableRows()const{
