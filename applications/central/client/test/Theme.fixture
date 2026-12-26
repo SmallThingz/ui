@@ -1,0 +1,16 @@
+package smallthingz.ui.common
+
+import android.content.Context
+import android.view.View
+
+// Type checking only. No fake UI is rendered or shipped.
+class Colors(val surface: Int, val onSurface: Int)
+class ControlTheme(val colors: Colors) {
+    companion object { fun resolve(context: Context, dark: Boolean): ControlTheme = error("compile only") }
+}
+data class ToggleState(val label: String, val checked: Boolean, val enabled: Boolean, val description: String?)
+class ToggleRow(context: Context, initial: ToggleState, theme: ControlTheme, onChanged: (Boolean) -> Unit) {
+    val view: View get() = error("compile only")
+    fun bind(state: ToggleState, theme: ControlTheme) {}
+    fun close() {}
+}
