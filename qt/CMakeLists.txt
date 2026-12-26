@@ -49,3 +49,6 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 endif()
 
 add_subdirectory(applications/myvid)
+
+# Presentation-only Central panel; no host or provider implementation.
+add_subdirectory(applications/central)
