@@ -3876,6 +3876,14 @@ public:
   const auto ready=plan["ready"].toString(),kind=plan["kind"].toString(),destination=plan["destination"].toString(),label=plan["label"].toString();
   const auto names=plan["names"].toArray();const auto initial=QCoreApplication::arguments().value(1);
   const auto tag=plan["tag"].toString(),dropProof=plan["dropProof"].toString();
+  const auto choiceReady=plan["choiceReady"].toString();
+  auto choiceSnapshot=std::make_shared<QByteArray>();
+  if(!choiceReady.isEmpty()){
+   const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();
+   const QFileInfo proof(choiceReady);
+   if(fixture.isEmpty()||kind!="blank"&&kind!="blank-transit"||!proof.isAbsolute()||
+      !QDir(proof.absolutePath()).canonicalPath().startsWith(fixture+"/")||proof.exists()||proof.isSymLink()){qApp->exit(93);return;}
+  }
   if(!dropProof.isEmpty()){
    const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();
    const QFileInfo proof(dropProof);
@@ -3927,6 +3935,19 @@ public:
   auto*timer=new QTimer(this);timer->setInterval(50);auto ticks=std::make_shared<int>(0);
   connect(timer,&QTimer::timeout,this,[=,this]{
    if(++*ticks>(plan["clipboardTest"].toBool()?1800:600)){qApp->exit(89);return;}
+   // Only report actual modal presentation/focus. The private compositor
+   // must deliver real keyboard events to select an operation itself.
+   if(!choiceReady.isEmpty())if(auto*d=findChild<QMessageBox*>("localDropChoice");d&&d->isVisible()){
+    QJsonArray enabled;for(auto*b:d->buttons())if(b->isEnabled())enabled.append(b->objectName());
+    auto*focus=QApplication::focusWidget();
+    const auto data=QJsonDocument(QJsonObject{{"active",d->isActiveWindow()},
+      {"focused",focus&&d->isAncestorOf(focus)?focus->objectName():QString()},
+      {"default",d->defaultButton()?d->defaultButton()->objectName():QString()},{"enabled",enabled}}).toJson(QJsonDocument::Compact);
+    if(data!=*choiceSnapshot){
+     QSaveFile out(choiceReady);if(!out.open(QIODevice::WriteOnly)||out.write(data)!=data.size()||!out.commit()){qApp->exit(93);return;}
+     *choiceSnapshot=data;
+    }
+   }
    if(!clipboardReady.isEmpty()&&*clipboardReported<*taskReceiptsSeen&&!mtpBusy&&cooperativeMtpClipboard&&
       ownsCooperativeMtpClipboard(cooperativeMtpClipboard)&&cooperativeMtpClipboard->transport&&
       cooperativeMtpClipboard->transport->accepting()&&!cooperativeMtpClipboard->transport->active()){
