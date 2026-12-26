@@ -24,6 +24,7 @@ using smallthingz::chromeNormal;
 #include "local_launch_fixture.hpp"
 #include "properties_dialog.hpp"
 #include "file_drag.hpp"
+#include "local_drop_choice.hpp"
 #include "archive_drag_presentation.hpp"
 #include "selection_band.hpp"
 #include "inline_rename.hpp"
@@ -1090,7 +1091,7 @@ class Window:public QMainWindow{
  myfm_grid::ZoomReleaseObserver zoomRelease{this,[this]{resetWheelZoom();}};
  void resetWheelZoom(){wheelZoom.reset();wheelIdle.invalidate();zoomRelease.watch(false);}
  GestureSettings gestureCurrent,gestureStored;QTimer gestureTimer,gridLayoutTimer; QLabel *status; QLabel *hoverInfo=nullptr; bool layoutDirty=false,gridLayoutForce=false,visualExposed=true,devicesDirty=false,detectDevicesDirty=false,mtpDetectPending=false,trashIconDirty=false,themeDirty=false;
- QPointer<QWindow> exposureWindow;bool nativeDestinationGesture=false;quint64 exposureEpoch=0,blockDeviceGeneration=0;QString deferredDirectory,deferredError;int deviceQueries=0,trashQueries=0; std::shared_ptr<QTemporaryDir> archiveFiles; QHash<QString,QString> archiveOrigins; QFileSystemWatcher watcher,themeWatcher,trashWatcher; DirectorySelfWatch selfWatch{[this](const QString&p){directorySelfChanged(p);}}; QTimer themeDelay; QTimer debounce,deviceDelay,usageDelay,trashIconDelay; bool trashFull=false;quint64 trashIconGeneration=0; QString path; QString pending;bool pendingRecord=false;int pendingCursor=-1; QHash<QString,QByteArray> directoryCache; QStringList cacheLru; qsizetype cacheBytes=0;QString pendingDirectoryWatch,unavailableDirectory,staleDirectoryIdentity;bool pendingDirectoryChanged=false,pendingDirectoryWatchAdmitted=false,pendingDirectoryIdentityLost=false;quint64 pendingDirectorySelfReceipt=0; QStringList history; int pos=-1; quint64 generation=0; QProcess *scan=nullptr; QProcess *deviceMonitor=nullptr; MtpSession*mtp=nullptr;QPointer<QProcess>mtpProbe;UsageSession*usageSession=nullptr;QString core;  QString copied; QStringList clipboardPaths; bool cut=false; bool batchActive=false;bool shuttingDown=false;
+ QPointer<QWindow> exposureWindow;bool nativeDestinationGesture=false,dropChoicePending=false;quint64 exposureEpoch=0,blockDeviceGeneration=0;QString deferredDirectory,deferredError;int deviceQueries=0,trashQueries=0; std::shared_ptr<QTemporaryDir> archiveFiles; QHash<QString,QString> archiveOrigins; QFileSystemWatcher watcher,themeWatcher,trashWatcher; DirectorySelfWatch selfWatch{[this](const QString&p){directorySelfChanged(p);}}; QTimer themeDelay; QTimer debounce,deviceDelay,usageDelay,trashIconDelay; bool trashFull=false;quint64 trashIconGeneration=0; QString path; QString pending;bool pendingRecord=false;int pendingCursor=-1; QHash<QString,QByteArray> directoryCache; QStringList cacheLru; qsizetype cacheBytes=0;QString pendingDirectoryWatch,unavailableDirectory,staleDirectoryIdentity;bool pendingDirectoryChanged=false,pendingDirectoryWatchAdmitted=false,pendingDirectoryIdentityLost=false;quint64 pendingDirectorySelfReceipt=0; QStringList history; int pos=-1; quint64 generation=0; QProcess *scan=nullptr; QProcess *deviceMonitor=nullptr; MtpSession*mtp=nullptr;QPointer<QProcess>mtpProbe;UsageSession*usageSession=nullptr;QString core;  QString copied; QStringList clipboardPaths; bool cut=false; bool batchActive=false;bool shuttingDown=false;
  using Callback=std::function<void(QByteArray)>;
  void cancelInlineRename(){if(!grid||!gridDelegate)return;if(auto*editor=grid->findChild<QWidget*>("myfmInlineRenameEditor"))gridDelegate->cancelRename(editor);}
  QString archiveOuterDisplay(const QString&outer)const{auto it=archiveOrigins.constFind(outer);return it==archiveOrigins.cend()?outer:*it+"/"+QFileInfo(outer).fileName();}
@@ -1700,6 +1701,7 @@ class Window:public QMainWindow{
  static QString operationTitle(const QString&op){
   if(op=="copy"||op=="archive-clipboard-copy"||op=="trash-clipboard-copy")return "Copy files";
   if(op=="move"||op=="trash-clipboard-move")return "Move files";
+  if(op=="link")return "Link files";
   if(op=="trash")return "Move to Trash";
   if(op=="trash-delete-checked")return "Delete from Trash";
   if(op=="delete"||op=="trash-delete"||op=="trash-empty")return "Delete files";
@@ -3127,7 +3129,7 @@ public:
  struct UndoMove{QString from,to,identity;bool copied=false,trashed=false;QString trashInfo;};QVector<UndoMove> undoMoves;
  void recordUndoIdentity(QString from,QString to,QByteArray b){auto identity=QString::fromUtf8(b).trimmed();if(!identity.isEmpty())undoMoves.append({from,to,identity});}
  bool undoBusy=false;void undoLast(){if(mtpBusy||batchActive||undoBusy||undoMoves.isEmpty())return;undoBusy=true;const auto undoIndex=undoMoves.size()-1;auto u=undoMoves.at(undoIndex);auto*p=new QProcess(this);const auto task=operationTasks.begin("Undo file operation",u.from);connect(p,&QProcess::finished,this,[this,p,u,undoIndex,task](int code,QProcess::ExitStatus st){undoBusy=false;auto error=QString::fromUtf8(p->readAllStandardError());operationTasks.finish(task,!code&&st==QProcess::NormalExit,error);if(!code&&st==QProcess::NormalExit){undoMoves.removeAt(undoIndex);if(usageSession){usageSession->invalidate(u.from,true);usageSession->invalidate(u.to,true);}if(!activeUsage())refresh();}else showOperationError(error);p->deleteLater();});connect(p,&QProcess::errorOccurred,this,[this,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){undoBusy=false;operationTasks.finish(task,false,p->errorString());showOperationError(p->errorString());p->deleteLater();}});p->start(core,u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity});}
- bool batch(QString op,QString dest,QStringList paths,bool clipboardMove=false,bool destinationDrop=false){
+ bool batch(QString op,QString dest,QStringList paths,bool clipboardMove=false,bool destinationDrop=false,QByteArray checkedDrop={}){
   if(shuttingDown||mtpBusy||(op!="trash-delete-checked"&&(!stableRows()||(!destinationDrop&&trashBrowsePath(path))))||paths.isEmpty())return false;
   if(batchActive){showOperationError("Another file operation is still running. See Tasks.");return false;}
   batchActive=true;
@@ -3197,7 +3199,7 @@ public:
    // This runs only for a still-active registry row, never after the
    // normal finished/FailedToStart path. No worker/pid is touched here.
    batchActive=false;
-   if(op=="move"||op=="copy"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy")undoMoves+=*recorded;
+   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy")undoMoves+=*recorded;
    if(dest.startsWith('/')){invalidate(dest);if(usageSession)usageSession->invalidate(dest,true);}
    if(op=="move"||op=="trash"||op=="delete")for(const auto&source:paths)if(source.startsWith('/')){
     invalidate(source);invalidate(QFileInfo(source).absolutePath());if(usageSession)usageSession->invalidate(source,true);
@@ -3233,7 +3235,7 @@ public:
    const bool taskFailed=terminalTask&&terminalTask->state==OperationTasks::State::Failed;
    const auto taskError=taskFailed?terminalTask->error:error;
    p->deleteLater();
-   if(op=="move"||op=="copy"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy"){
+   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy"){
     undoMoves+=*recorded;
    }
    // A drag-move is not a clipboard operation. For a paste, retain any
@@ -3272,7 +3274,11 @@ public:
     p->deleteLater();
    }
   });
-  if(op=="trash-delete-checked"){
+  if(!checkedDrop.isEmpty()){
+   const auto payload=checkedDrop+"\n";
+   if(payload.size()>1024*1024){batchActive=false;operationTasks.finish(task,false,"Drop selection is too large");p->deleteLater();return false;}
+   p->start(core,{"drop-batch-task"});if(p->write(payload)!=payload.size())p->closeWriteChannel();
+  }else if(op=="trash-delete-checked"){
    // Receipt line precedes any task-control command. No ARG_MAX limit on a
    // large Empty Trash snapshot; the worker validates every row first.
    const auto payload=dest.toUtf8()+"\n";
@@ -3418,10 +3424,8 @@ protected:
   QStringList files;QSet<QString> seen;qsizetype bytes=0;
   if(!m||!m->hasUrls())return {};
   for(const auto&url:m->urls()){
-   if(!url.isLocalFile()||!url.host().isEmpty()||url.hasQuery()||url.hasFragment())return {};
-   auto file=url.toLocalFile();if(!file.startsWith('/')||file.contains(QChar(0)))return {};
-   const auto raw=QByteArray::fromPercentEncoding(url.path(QUrl::FullyEncoded).toLatin1());
-   if(raw!=QFile::encodeName(file))return {}; // no lossy filename alias
+   const auto local=localDropUrlPath(url);if(!local)return {};
+   auto file=*local;
    while(file.size()>1&&file.endsWith('/'))file.chop(1);
    const auto name=QFileInfo(file).fileName();if(file=="/"||name.isEmpty()||name=="."||name=="..")return {};
    if(seen.contains(file))continue;
@@ -3443,6 +3447,42 @@ protected:
   }
   return rows;
  }
+ bool chooseLocalDrop(LocalDropSelection selection){
+  if(dropChoicePending||QJsonDocument(selection.receipt("copy")).toJson(QJsonDocument::Compact).size()+1>1024*1024)return false;
+  dropChoicePending=true;
+  const auto openedPath=path;const auto openedTab=activeTabIdentity(),openedGeneration=generation;
+  // Return the native drop first, acknowledging transport Copy only. The
+  // source is never asked to delete anything; even a later Cancel owns no
+  // file operation. No event/MIME pointer survives this callback.
+  QTimer::singleShot(0,this,[this,selection=std::move(selection),openedPath,openedTab,openedGeneration]{
+   const auto ownerCurrent=[this,openedPath,openedTab,openedGeneration]{
+    return !shuttingDown&&isVisible()&&stableRows()&&path==openedPath&&activeTabIdentity()==openedTab&&generation==openedGeneration&&
+      !batchActive&&!mtpBusy;
+   };
+   if(!ownerCurrent()||!selection.current("copy")){dropChoicePending=false;if(!shuttingDown)showOperationError("Drop selection changed; drag again");return;}
+   auto*dialog=new QMessageBox(QMessageBox::Question,tr("Drop files"),tr("Choose what to do with %1 selected item(s).").arg(selection.entries.size()),QMessageBox::NoButton,this);
+   dialog->setObjectName("localDropChoice");dialog->setAttribute(Qt::WA_DeleteOnClose);
+   dialog->setTextFormat(Qt::PlainText);
+   dialog->setInformativeText(selection.destination);
+   auto*copy=dialog->addButton(tr("Copy"),QMessageBox::AcceptRole);copy->setObjectName("localDropCopy");
+   auto*move=dialog->addButton(tr("Move"),QMessageBox::AcceptRole);move->setObjectName("localDropMove");move->setEnabled(selection.canMove);
+   auto*link=dialog->addButton(tr("Link"),QMessageBox::AcceptRole);link->setObjectName("localDropLink");link->setEnabled(selection.canLink);
+   auto*cancel=dialog->addButton(QMessageBox::Cancel);cancel->setObjectName("localDropCancel");
+   dialog->setDefaultButton(cancel);dialog->setEscapeButton(cancel);
+   connect(dialog,&QMessageBox::finished,this,[this,dialog,copy,move,link,selection,ownerCurrent](int){
+    dropChoicePending=false;
+    auto*chosen=dialog->clickedButton();QString op;
+    if(chosen==copy)op="copy";else if(chosen==move)op="move";else if(chosen==link)op="link";else return;
+    if(!ownerCurrent()||!selection.current(op)){
+     if(!shuttingDown)showOperationError("Drop selection changed; drag again");return;
+    }
+    const auto receipt=QJsonDocument(selection.receipt(op)).toJson(QJsonDocument::Compact);
+    batch(op,selection.destination,selection.paths(),false,true,receipt);
+   });
+   dialog->open();
+  });
+  return true;
+ }
  bool admitDestinationDrop(QDropEvent*e,const QString&dest,bool commit){
   const auto reject=[&](const QString&why=QString()){e->ignore();if(commit&&!why.isEmpty())showOperationError(why);return false;};
   const auto accept=[&]{e->setDropAction(Qt::CopyAction);e->accept();return true;};
@@ -3451,8 +3491,8 @@ protected:
   const bool archive=m->hasFormat(archiveClipboardMime),trash=m->hasFormat(trashClipboardMime),device=m->hasFormat(mtpClipboardMime)||m->hasFormat(MtpDragCapability::mime);
   const int privateKinds=int(archive)+int(trash)+int(device);
   const bool local=trustedLocalDrag(e)&&!privateKinds&&!m->hasFormat(FileGrid::archiveMarker);
-  const bool ctrl=e->modifiers().testFlag(Qt::ControlModifier),shift=e->modifiers().testFlag(Qt::ShiftModifier);
-  if(privateKinds>1||(!privateKinds&&!m->hasUrls())||(local&&ctrl&&shift))return reject();
+  const bool ctrl=e->modifiers().testFlag(Qt::ControlModifier);
+  if(privateKinds>1||(!privateKinds&&!m->hasUrls()))return reject();
   if(dest==trashPath){
    // The named Trash target is an intentional recoverable move only for
    // verified in-process local originals. Foreign/private exports stay copy-only.
@@ -3489,18 +3529,9 @@ protected:
    return accept();
   }
   const auto files=strictDropUrls(m);if(files.isEmpty())return reject("Drop contains unsupported, missing or nonlocal files");
-  const auto canonicalDest=QFileInfo(dest).canonicalFilePath();if(canonicalDest.isEmpty())return reject("Drop destination changed");
-  const bool moving=local&&shift&&!ctrl;
-  for(const auto&file:files){
-   QFileInfo source(file);const auto parent=QFileInfo(source.absolutePath()).canonicalFilePath();
-   if(parent.isEmpty())return reject("Drag source changed");
-   if(local&&parent==canonicalDest&&(moving||!ctrl))return reject(); // ordinary same-folder drag is not duplicate
-   if(source.isDir()&&!source.isSymLink()){
-    const auto canonicalSource=source.canonicalFilePath();
-    if(canonicalSource.isEmpty()||canonicalDest==canonicalSource||canonicalDest.startsWith(canonicalSource+"/"))return reject("Cannot drop a folder into itself or its descendants");
-   }
-  }
-  return batch(moving?"move":"copy",dest,files,false,true)?accept():reject();
+  auto selection=LocalDropSelection::capture(dest,files);
+  if(!selection)return reject("Drop selection or destination changed, or folder contains itself");
+  return chooseLocalDrop(std::move(*selection))?accept():reject("Finish the current drop choice first");
  }
  void clearDestinationDropFeedback(){
   if(gridDelegate)gridDelegate->setDropTarget({});
@@ -3633,6 +3664,42 @@ protected:
   }
  }if(side&&obj==side->viewport()&&event->type()==QEvent::MouseButtonRelease){auto*m=static_cast<QMouseEvent*>(event);auto i=side->indexAt(m->position().toPoint());if(m->button()==Qt::LeftButton&&DeviceDelegate::ejectable(i)&&sidebarDelegate->ejectRect(side->visualRect(i),side->layoutDirection()).contains(m->position().toPoint())){auto d=i.data(Qt::UserRole+1).toString();job({"unmount",d},[this](auto){devices();});return true;}}return QMainWindow::eventFilter(obj,event);}
 public:
+ int localDropChoiceFixture(const QString&scratch){
+  const auto source=scratch+"/source",dest=scratch+"/destination";
+  auto settle=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+  auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<10000)settle(10);return predicate();};
+  if(!until([&]{return path==dest&&stableRows()&&!batchActive;}))return 570;
+  auto newFile=[](const QString&name,const QByteArray&body){QFile f(name);return f.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&f.write(body)==body.size()&&f.flush();};
+  auto contents=[](const QString&name){QFile f(name);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();};
+  auto dialog=[&](){return findChild<QMessageBox*>("localDropChoice");};
+  auto offer=[&](const QString&name){
+   QMimeData mime;mime.setUrls({QUrl::fromLocalFile(source+"/"+name)});
+   QDropEvent event(QPointF(),Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+   return admitDestinationDrop(&event,dest,true)&&event.isAccepted()&&event.dropAction()==Qt::CopyAction&&
+      until([&]{auto*d=dialog();return d&&d->isVisible();})&&!batchActive;
+  };
+  auto choose=[&](const char*name){auto*d=dialog();auto*b=d?d->findChild<QPushButton*>(name):nullptr;if(!b||!b->isEnabled())return false;b->click();
+   return until([&]{return !dropChoicePending&&!batchActive&&stableRows()&&!dialog();});};
+  const QByteArray body("exact local drop fixture");
+  if(!newFile(source+"/cancel.txt",body)||!offer("cancel.txt")||QFileInfo::exists(dest+"/cancel.txt")||
+     dialog()->defaultButton()!=dialog()->findChild<QPushButton*>("localDropCancel")||
+     !choose("localDropCancel")||contents(source+"/cancel.txt")!=body||QFileInfo::exists(dest+"/cancel.txt"))return 571;
+  if(!newFile(source+"/stale.txt",body)||!offer("stale.txt")||
+     !QFile::rename(source+"/stale.txt",source+"/retired.txt")||!newFile(source+"/stale.txt","replacement")||
+     !choose("localDropMove")||contents(source+"/stale.txt")!="replacement"||contents(source+"/retired.txt")!=body||
+     QFileInfo::exists(dest+"/stale.txt"))return 572;
+  if(!newFile(source+"/copy.txt",body)||!offer("copy.txt")||QFileInfo::exists(dest+"/copy.txt")||
+     !choose("localDropCopy")||contents(dest+"/copy.txt")!=body||contents(source+"/copy.txt")!=body)return 573;
+  if(!newFile(source+"/link.txt",body)||!offer("link.txt")||QFileInfo::exists(dest+"/link.txt")||
+     !choose("localDropLink")||!QFileInfo(dest+"/link.txt").isSymLink()||QFileInfo(dest+"/link.txt").symLinkTarget()!=source+"/link.txt"||
+     contents(dest+"/link.txt")!=body||contents(source+"/link.txt")!=body)return 574;
+  if(!newFile(source+"/move.txt",body)||!offer("move.txt")||QFileInfo::exists(dest+"/move.txt")||
+     !choose("localDropMove")||QFileInfo::exists(source+"/move.txt")||contents(dest+"/move.txt")!=body)return 575;
+  auto localhost=QUrl::fromLocalFile(source+"/cancel.txt");localhost.setHost("localhost");
+  const auto local=localDropUrlPath(localhost);if(!local||*local!=source+"/cancel.txt")return 576;
+  localhost.setHost("remote.invalid");if(localDropUrlPath(localhost))return 577;
+  fprintf(stderr,"LOCAL_DROP_CHOICE PASS deferred Copy transport, explicit Cancel/stale refusal/Copy/Link/Move, exact local authority\n");return 0;
+ }
  bool trashDropClipboardFixture(const QString&dest){
   // Use a separate MIME owner for the drop. A clipboard read could
   // otherwise synchronously call an unrelated application.
@@ -5488,6 +5555,21 @@ if(app.arguments().contains("--dnd-points-test")){
     QFileInfo(root+"/lib/myfm/myfm-core").exists()||QFileInfo(mock.fileName()).canonicalFilePath()!=mock.fileName()||
     !mock.open(QIODevice::ReadOnly)||mock.read(2)!="#!"||!QFileInfo(plan["ready"].toString()).absolutePath().startsWith(fixture+"/"))return 91;
 }
+const bool localDropChoiceTest=app.arguments().contains("--local-drop-choice-test");
+QString localDropScratch;
+if(localDropChoiceTest){
+ const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ localDropScratch=QDir(qEnvironmentVariable("MYFM_PRIVATE_LOCAL_DROP_ROOT")).canonicalPath();
+ QFile mock(root+"/target/release/myfm-core");
+ if(app.platformName()!="offscreen"||qEnvironmentVariable("MYFM_PRIVATE_DRAG_TEST")!="1"||
+    root.isEmpty()||localDropScratch.isEmpty()||!localDropScratch.startsWith(root+"/.tmp/")||
+    app.arguments().value(1)!=localDropScratch+"/destination"||QDir(localDropScratch+"/source").canonicalPath()!=localDropScratch+"/source"||
+    QDir(localDropScratch+"/destination").canonicalPath()!=localDropScratch+"/destination"||
+    !QDir(localDropScratch+"/source").entryList(QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty()||
+    !QDir(localDropScratch+"/destination").entryList(QDir::AllEntries|QDir::Hidden|QDir::System|QDir::NoDotAndDotDot).isEmpty()||
+    QFileInfo(root+"/lib/myfm/myfm-core").exists()||QFileInfo(mock.fileName()).canonicalFilePath()!=mock.fileName()||
+    !mock.open(QIODevice::ReadOnly)||mock.read(2)!="#!")return 569;
+}
 const bool closePendingTest=app.arguments().contains("--close-pending-operations-test");
 if(closePendingTest&&(qEnvironmentVariable("MYFM_PRIVATE_CLOSE_PENDING_TEST")!="1"||app.platformName()!="offscreen"))return 210;
 Window w;
@@ -5497,6 +5579,7 @@ if(app.arguments().contains("--external-drag-ui-test")){
  w.setGeometry(0,0,1000,750);
 }
 std::unique_ptr<UsageIpc> usageIpc;if(!testLaunch||app.arguments().contains("--usage-ipc-test"))usageIpc=std::make_unique<UsageIpc>([&w](QString p){w.openUsage(p,true);w.show();w.raise();w.activateWindow();},&w);w.show();
+if(localDropChoiceTest)return w.localDropChoiceFixture(localDropScratch);
 if(app.arguments().contains("--session-fallback-test"))return w.sessionFallbackFixture();
 if(app.arguments().contains("--system-palette-test"))QTimer::singleShot(400,&w,[&]{
  const auto root=QDir(QCoreApplication::applicationDirPath()+"/../.tmp").canonicalPath(),scratch=QDir(qEnvironmentVariable("MYFM_PRIVATE_SYSTEM_PALETTE")).canonicalPath();
