@@ -1,0 +1,37 @@
+--- a/src/widgets/itemviews/qabstractitemview.cpp
++++ b/src/widgets/itemviews/qabstractitemview.cpp
+@@ -1965,13 +1965,31 @@
+ 
+         // Do the normalize ourselves, since QRect::normalized() is flawed
+         QRect selectionRect = QRect(topLeft, bottomRight);
++        const QPointer<QAbstractItemView> guard(this);
++        const QPointer<QItemSelectionModel> selection(d->selectionModel);
++        const QPointer<QAbstractItemModel> model(d->model);
++        const auto sameDragSelection = [&] {
++            return guard && selection && model && state() == DragSelectingState
++                    && d->selectionModel.data() == selection.data() && d->model == model.data();
++        };
+         setSelection(selectionRect, command);
++        if (!sameDragSelection())
++            return;
+ 
+         // set at the end because it might scroll the view
+-        if (index.isValid() && (index != d->selectionModel->currentIndex()) && d->isIndexEnabled(index))
+-            d->selectionModel->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+-        else if (d->shouldAutoScroll(event->pos()) && !d->autoScrollTimer.isActive())
++        if (index.isValid() && index.model() == model.data()
++            && index != selection->currentIndex() && d->isIndexEnabled(index))
++            selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
++        if (!sameDragSelection())
++            return;
++
++        // Changing the current item can scroll the view, but must not defer
++        // edge autoscroll until another mouse move. Rebase the saved pointer
++        // to the new content offset before arming the existing native timer.
++        if (d->shouldAutoScroll(bottomRight) && !d->autoScrollTimer.isActive()) {
++            d->draggedPosition = bottomRight + d->offset();
+             startAutoScroll();
++        }
+     }
+ }
+ 
