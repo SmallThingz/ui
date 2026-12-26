@@ -7,6 +7,7 @@ import smallthingz.ui.email.ReaderActionScope
 import smallthingz.ui.email.admittedReaderPage
 import smallthingz.ui.email.RendererLease
 import smallthingz.ui.email.ReaderLinkStyle
+import smallthingz.ui.email.ReaderLinkReceipt
 import smallthingz.ui.email.ReaderPane
 import smallthingz.ui.email.ReaderResponsiveReceipt
 import androidx.core.graphics.ColorUtils
@@ -194,6 +195,8 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private var revision = 0L
     private var restoreOffset = 0
     @Volatile private var document: Document? = null
+    // Main-thread receipt of the exact visually committed WebView document.
+    private var committedDocument: Document? = null
 
     private val textScale = ui.mailSettings.fontPercent / 100f
     private val text = NativeText(ui, colors.pageControls, NativeTextStyle(16f * textScale, 24f * textScale)).apply {
@@ -229,13 +232,21 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (browser !== view) return true
-                if (request.hasGesture() && request.url.scheme in listOf("http", "https")) {
-                    MailSheet(ui).setTitle("Open link?").setMessage(request.url.toString())
-                        .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
-                            runCatching { ui.startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
-                        }.show()
-                }
+                if (browser !== view || !request.isForMainFrame || !request.hasGesture()) return true
+                val url = request.url
+                if (url.scheme !in listOf("http", "https")) return true
+                val page = activePage(ReaderActionScope.Presentation) ?: return true
+                val source = document ?: return true
+                val receipt = ReaderLinkReceipt(page, view, source, viewEpoch)
+                fun admits() = receipt.admits(
+                    activePage(ReaderActionScope.Presentation), browser, document, committedDocument, viewEpoch,
+                    view.isShown && !plain.isVisible && view.alpha > 0f &&
+                        ui.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                if (!admits()) return true
+                MailSheet(ui).setTitle("Open link?").setMessage(url.toString())
+                    .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+                        if (admits()) runCatching { ui.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                    }.show()
                 return true
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -246,16 +257,33 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                     mapOf("Cache-Control" to "no-store"), source.open())
             }
 
-            override fun onPageCommitVisible(view: WebView, url: String?) {
-                if (browser !== view || url == null || document?.url != url) return
+            private fun reveal(view: WebView) {
                 view.alpha = 1f
                 view.scrollTo(0, restoreOffset)
                 header.translationY = -view.scrollY.toFloat()
             }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                val source = document ?: return
+                if (browser !== view || url == null || source.url != url) return
+                committedDocument = source
+                reveal(view)
+            }
             override fun onPageFinished(view: WebView, url: String?) {
-                if (browser !== view) return
-                if (view.alpha == 0f) onPageCommitVisible(view, url)
-                if (document?.url == url) view.clearHistory()
+                val source = document ?: return
+                if (browser !== view || source.url != url) return
+                if (view.alpha == 0f) reveal(view)
+                view.clearHistory()
+                // Keep the existing finished fallback, but do not grant a link
+                // from old pixels until Chromium confirms the new visual state.
+                if (committedDocument !== source) {
+                    view.postVisualStateCallback(revision, object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            if (browser === view && document === source && view.url == source.url)
+                                committedDocument = source
+                        }
+                    })
+                }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -266,6 +294,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                     pending?.cancel()
                     pending = null
                     document = null
+                    committedDocument = null
                     payload = null
                     documentInset = -1
                     restoreOffset = 0
@@ -553,10 +582,15 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
           <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">
           <style>body{background:${color(colors.surface)};color:${color(colors.onSurface)};font:16px/1.5 sans-serif;
           margin:0 16px 24px;padding-top:${inset}px;overflow-wrap:anywhere}${ReaderLinkStyle.css(colors.primary)}
-          img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{padding:5px 9px;text-align:start}
-          th{background:${color(colors.surfaceContainerHigh)}}</style><body>"""
+          img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}
+          td,th{padding:5px 9px}td:not([align]),th:not([align]){text-align:start}
+          @media(max-width:400px){td,th{padding:5px 4px}}
+          pre{white-space:pre-wrap}
+          blockquote{margin-inline:0;padding-inline-start:.75em;border-inline-start:3px solid currentColor}
+          th:not([bgcolor]){background:${color(colors.surfaceContainerHigh)}}</style><body>"""
         revision++
         val url = "https://reader.invalid/message/$revision"
+        committedDocument = null
         document = Document(url, prefix, source)
         web.loadUrl(url)
     }
@@ -592,6 +626,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         pending?.cancel()
         pending = null
         document = null
+        committedDocument = null
         payload = null
         documentInset = -1
         restoreOffset = 0
