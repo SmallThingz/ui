@@ -337,6 +337,105 @@ public:
         e.redo();if(!same("{"+unicode+"}",{{int(unicode.size()+1),1}},"wrap redo direction"))return false;
         reset("ab cd",{{5,3},{0,2}});key('[');
         if(!same("[ab] [cd]",{{8,6},{1,3}},"unsorted primary and secondary wrap"))return false;
+        auto layoutKey=[&](int code,Qt::KeyboardModifiers mods,const QString &text){
+            QKeyEvent event(QEvent::KeyPress,code,mods,text);
+            QApplication::sendEvent(&e,&event);
+        };
+        reset("ab cd",{{5,5},{2,2}});
+        layoutKey(Qt::Key_Left,Qt::ControlModifier|Qt::ShiftModifier,{});
+        if(!same("ab cd",{{5,3},{2,0}},"extend both words backwards"))return false;
+        layoutKey(Qt::Key_8,Qt::GroupSwitchModifier,"[");
+        if(!same("[ab] [cd]",{{8,6},{3,1}},"layout wrap both words"))return false;
+        e.undo();
+        if(!same("ab cd",{{5,3},{2,0}},"layout undo restores both anchors"))return false;
+        e.redo();
+        if(!same("[ab] [cd]",{{8,6},{3,1}},"layout redo restores direction"))return false;
+        reset("abc",{{3,0}});
+        layoutKey(Qt::Key_7,Qt::GroupSwitchModifier|Qt::ShiftModifier,"{");
+        if(!same("{abc}",{{4,1}},"shifted layout wrap"))return false;
+        reset(" ",{{0,0},{1,1}});
+        layoutKey(Qt::Key_8,Qt::GroupSwitchModifier,"[");
+        if(!same("[] []",{{1,1},{4,4}},"layout pairs"))return false;
+        const auto nodes=e.historyJson()["nodes"].toArray().size();
+        layoutKey(Qt::Key_9,Qt::GroupSwitchModifier,"]");
+        if(!same("[] []",{{2,2},{5,5}},"layout skip")||
+           e.historyJson()["nodes"].toArray().size()!=nodes)return false;
+        reset(" ",{{0,0},{1,1}});
+        QInputMethodEvent literal;literal.setCommitString("[");
+        QApplication::sendEvent(&e,&literal);
+        if(!same("[ [",{{1,1},{3,3}},"layout delimiter via IME stays literal"))return false;
+        reset(" ",{{0,0},{1,1}});
+        auto preedit=[&]{return e.textCursor().block().layout()->preeditAreaText();};
+        const auto beforeCompose=e.historyJson()["nodes"].toArray().size();
+        QInputMethodEvent prior(QStringLiteral("old"),{});
+        QApplication::sendEvent(&e,&prior);
+        if(preedit()!=QStringLiteral("old")||!same(" ",{{0,0},{1,1}},"IME prior segment transient")||
+           e.historyJson()["nodes"].toArray().size()!=beforeCompose)return false;
+        const auto composing=QStringLiteral("かな");
+        QTextCharFormat marked;marked.setFontUnderline(true);marked.setForeground(QColor(173,41,127));
+        auto attributes=[&](int end){
+            return QList<QInputMethodEvent::Attribute>{
+                {QInputMethodEvent::TextFormat,1,1,QVariant::fromValue(QTextFormat(marked))},
+                {QInputMethodEvent::Cursor,end,1}};
+        };
+        QInputMethodEvent segment(composing,attributes(0));
+        segment.setCommitString("[");
+        QApplication::sendEvent(&e,&segment);
+        if(!same("[ [",{{1,1},{3,3}},"IME commit once per caret")||
+           preedit()!=composing)return false;
+        const auto formatted=e.textCursor().block().layout()->formats();
+        const int formatStart=e.textCursor().position()-e.textCursor().block().position()+1;
+        if(std::none_of(formatted.cbegin(),formatted.cend(),[&](const auto &f){
+            return f.start==formatStart&&f.length==1&&f.format.fontUnderline()&&
+                   f.format.foreground().color()==marked.foreground().color();
+        }))return false;
+        auto imeCursorX=[&]{
+            QInputMethodQueryEvent query(Qt::ImCursorRectangle);
+            QApplication::sendEvent(&e,&query);
+            return query.value(Qt::ImCursorRectangle).toRectF().x();
+        };
+        const auto leadingX=imeCursorX();
+        const auto beforeCursor=e.historyJson()["nodes"].toArray().size();
+        QInputMethodEvent cursorMove(composing,attributes(int(composing.size())));
+        QApplication::sendEvent(&e,&cursorMove);
+        if(preedit()!=composing||imeCursorX()<=leadingX||
+           !same("[ [",{{1,1},{3,3}},"IME cursor stays transient")||
+           e.historyJson()["nodes"].toArray().size()!=beforeCursor)return false;
+        QInputMethodEvent finalSegment;finalSegment.setCommitString("]");
+        QApplication::sendEvent(&e,&finalSegment);
+        if(!preedit().isEmpty()||!same("[] []",{{2,2},{5,5}},"IME final commit clears old segment"))return false;
+        QInputMethodEvent cancelSegment(QStringLiteral("discard"),{});
+        QApplication::sendEvent(&e,&cancelSegment);
+        if(preedit()!=QStringLiteral("discard"))return false;
+        const auto beforeCancel=e.historyJson()["nodes"].toArray().size();
+        QInputMethodEvent cancel;
+        QApplication::sendEvent(&e,&cancel);
+        if(!preedit().isEmpty()||!same("[] []",{{2,2},{5,5}},"cancel only preedit")||
+           e.historyJson()["nodes"].toArray().size()!=beforeCancel)return false;
+        // Selection offsets refer to the surrounding text after the native
+        // primary commit, not to a preedit or shifted secondary insertion.
+        reset("ab cd",{{5,5},{1,1}});
+        const QList<QInputMethodEvent::Attribute> select{{QInputMethodEvent::Selection,2,2}};
+        QInputMethodEvent selectionCommit(QString{},select);selectionCommit.setCommitString("X");
+        QApplication::sendEvent(&e,&selectionCommit);
+        if(!same("ab cdX",{{2,4},{1,1}},"IME commit-only selection is primary")||!preedit().isEmpty())return false;
+#if QT_VERSION >= QT_VERSION_CHECK(6,12,0)
+        reset("ab cd",{{5,5},{1,1}});
+        QMimeData mime;mime.setText("X");
+        auto selectionMime=select;
+        selectionMime.append({QInputMethodEvent::MimeData,0,0,QVariant::fromValue(&mime)});
+        QInputMethodEvent mimeCommit(QString{},selectionMime);mimeCommit.setCommitString("X");
+        QApplication::sendEvent(&e,&mimeCommit);
+        if(!same("ab cdX",{{2,4},{1,1}},"IME MIME selection bypasses multi-paste"))return false;
+#endif
+        reset("ab cd",{{5,5},{1,1}});
+        const auto beforeReadOnly=e.historyJson()["nodes"].toArray().size();
+        e.setReadOnly(true);
+        QInputMethodEvent readOnly(composing,select);readOnly.setCommitString("Y");
+        QApplication::sendEvent(&e,&readOnly);
+        e.setReadOnly(false);
+        if(!preedit().isEmpty()||!same("ab cd",{{5,5},{1,1}},"read-only IME is inert")||
+           e.historyJson()["nodes"].toArray().size()!=beforeReadOnly)return false;
         reset(") x ",{{0,0},{4,4}});key(')');
         if(!same(") x )",{{1,1},{5,5}},"mixed skip and literal"))return false;
         reset("x ",{{2,2},{0,0}});key('(');
@@ -1352,10 +1451,10 @@ public:
         auto *v=e->verticalScrollBar(),*h=e->horizontalScrollBar();
         QList<bool> pages;
         e->pageScroll=[&](bool next){pages.append(next);};
-        auto wheel=[&](int dy,bool pixel,Qt::KeyboardModifiers mods,Qt::ScrollPhase phase){
+        auto wheel=[&](int dy,bool pixel,Qt::KeyboardModifiers mods,Qt::ScrollPhase phase,int dx=0){
             QPointF pos(20,40);
             QWheelEvent event(pos,e->viewport()->mapToGlobal(pos.toPoint()),
-                pixel?QPoint(0,dy):QPoint(),pixel?QPoint():QPoint(0,dy),
+                pixel?QPoint(dx,dy):QPoint(),pixel?QPoint():QPoint(0,dy),
                 Qt::NoButton,mods,phase,false);
             QApplication::sendEvent(e->viewport(),&event);QApplication::processEvents();
         };
@@ -1369,6 +1468,17 @@ public:
         };
         if(h->maximum()-h->minimum()<32)return false;
         for(bool bottom:{false,true}){
+            pages.clear();if(!boundary(bottom))return false;
+            h->setValue((h->minimum()+h->maximum())/2);
+            const int dx=bottom?-3:3;
+            for(auto phase:{Qt::ScrollUpdate,Qt::ScrollMomentum}){
+                const int x=h->value(),y=e->displayVerticalBar()->value();
+                wheel(0,true,Qt::NoModifier,phase,dx);
+                if(h->value()!=x-dx||e->displayVerticalBar()->value()!=y||!pages.isEmpty()){
+                    fprintf(stderr,"PAGED_SHIFT_WHEEL horizontal pixel delta expected %d got %d\n",-dx,h->value()-x);
+                    return false;
+                }
+            }
             for(bool pixel:{false,true}){
                 pages.clear();if(!boundary(bottom))return false;
                 h->setValue((h->minimum()+h->maximum())/2);
@@ -2461,6 +2571,97 @@ static int benchmark() {
     fprintf(stderr, "99000 regex replacements ms %lld\n", (long long)timer.elapsed());
     return n == 99000 ? 0 : 34;
 }
+// Exact production Rust FFI and real widget routes for the grouped
+// scalar-safe clipboard and borrowed history-record changes. These are
+// embedded in the one packaged executable, not a separate Cargo harness.
+static int packagedScalarClipboardSmoke() {
+    const QString sample=QStringLiteral("a😀bXY");
+    std::unique_ptr<void,decltype(&history_free)> model(history_new(),history_free);
+    const int initial[2]={0,0};
+    constexpr auto stamp="2026-12-26T00:00:00Z";
+    if(!model||!history_record(model.get(),sample.utf16(),size_t(sample.size()),-1,0,
+       size_t(sample.size()),stamp,initial,1))return 245;
+    auto check=[&](std::initializer_list<int> input,const QString &text,const QJsonArray &ranges){
+        if(input.size()%2!=0)return false;
+        auto *raw=editor_command(model.get(),input.begin(),input.size()/2,"clipboard");
+        if(!raw)return false;
+        return object(raw)==QJsonObject{{"text",text},{"ranges",ranges},{"linewise",false}};
+    };
+    // Explicit raw UTF-16 offsets: do not rely on Qt's cursor to retain a
+    // deliberately split surrogate input. Exact same four Rust test cases.
+    if(!check({1,2,3,2},QStringLiteral("😀"),QJsonArray{QJsonArray{1,3}})||
+       !check({0,2,4,2},QStringLiteral("a😀b"),QJsonArray{QJsonArray{0,4}})||
+       !check({5,6,3,2,1,2,4,4,0,1},QStringLiteral("a\n😀\nY"),
+              QJsonArray{QJsonArray{5,6},QJsonArray{1,3},QJsonArray{0,1}})||
+       !check({4,2,1,3,0,2,3,5},QStringLiteral("a😀bX"),QJsonArray{QJsonArray{0,5}}))return 246;
+    // Also exercise the actual widget with overlapping representable
+    // scalar selections. Return QMimeData directly, never system clipboard.
+    Editor e;
+    e.setPlainText(sample);e.selectMatches({{1,3},{1,4}});
+    auto cut=e.clipboardData(true);
+    if(!cut||cut->text()!=QStringLiteral("😀b")||cut->hasFormat(Editor::linewiseMime)||
+       e.toPlainText()!=QStringLiteral("aXY")||e.textCursor().position()!=1||!e.extra.isEmpty())return 247;
+    e.undo();
+    if(e.toPlainText()!=sample||e.textCursor().anchor()!=1||e.textCursor().position()!=3||
+       e.extra.size()!=1||e.extra.first().anchor!=1||e.extra.first().pos!=4)return 248;
+    e.redo();
+    if(e.toPlainText()!=QStringLiteral("aXY")||e.textCursor().position()!=1||
+       e.textCursor().hasSelection()||!e.extra.isEmpty())return 249;
+    e.setPlainText("one\ntwo\nthree");e.selectMatches({{5,5},{13,13}});
+    auto suffix=e.clipboardData(true);
+    if(!suffix||suffix->text()!="two\nthree\n"||suffix->data(Editor::linewiseMime)!="1"||
+       e.toPlainText()!="one"||e.textCursor().position()!=3||!e.extra.isEmpty())return 250;
+    e.undo();
+    if(e.toPlainText()!="one\ntwo\nthree"||e.textCursor().position()!=5||
+       e.textCursor().hasSelection()||e.extra.size()!=1||e.extra.first().anchor!=13||e.extra.first().pos!=13)return 251;
+    fprintf(stderr,"PACKAGED_SCALAR_CLIPBOARD PASS 4 raw UTF16 groups, widget overlap cut/undo/redo and EOF suffix\n");
+    return 0;
+}
+static int packagedBorrowedHistorySmoke() {
+    const QString before=QStringLiteral("a😀z"), after=QStringLiteral("a日🌱z");
+    constexpr auto stamp="2026-12-26T00:00:00Z";
+    // history_record consumes a raw Rust slice: use a non-null aligned
+    // pair even when n=0, matching the empty cursor list in the Rust test.
+    const int noCursors[2]={0,0};
+    std::unique_ptr<void,decltype(&history_free)> full(history_new(),history_free),incremental(history_new(),history_free);
+    auto text=[&](const void *h){
+        size_t len=0;const auto *data=history_text(h,&len);
+        return QString::fromUtf16(reinterpret_cast<const char16_t *>(data),qsizetype(len));
+    };
+    auto exported=[](void *h){return object(history_export(h,nullptr,0));};
+    for(auto *h:{full.get(),incremental.get()}){
+        if(!h||!history_record(h,before.utf16(),size_t(before.size()),-1,0,
+            size_t(before.size()),stamp,noCursors,0)||text(h)!=before)return 252;
+        const auto root=exported(h);
+        const QString invalid=QStringLiteral("X");
+        // offset2 is the low surrogate of 😀: even a zero-removal splice
+        // there must fail before changing retained text or revision bytes.
+        if(root.isEmpty()||history_record(h,invalid.utf16(),1,2,0,size_t(before.size()+1),stamp,noCursors,0)||
+           text(h)!=before||exported(h)!=root)return 253;
+    }
+    {
+        QString input=after;input.detach();
+        if(!history_record(incremental.get(),input.utf16()+1,3,1,2,size_t(input.size()),stamp,noCursors,0)||
+           !history_record(full.get(),input.utf16(),size_t(input.size()),-1,0,size_t(input.size()),stamp,noCursors,0))return 254;
+        // Reuse the caller buffer before export; neither retained revision
+        // nor canonical history may borrow it beyond history_record.
+        input.fill(QChar('X'));
+    }
+    const auto fullExport=exported(full.get());
+    if(fullExport.isEmpty()||fullExport!=exported(incremental.get())||
+       fullExport["nodes"].toArray().size()!=2||fullExport["current"].toInt()!=1||
+       text(full.get())!=after||text(incremental.get())!=after)return 254;
+    for(auto *h:{full.get(),incremental.get()}){
+        for(int revision:{0,1}){
+            HistoryJump result{};
+            if(!history_jump(h,revision,noCursors,0,nullptr,0,&result)||!result.state)return 255;
+            const auto state=object(result.state);
+            if(state.isEmpty()||text(h)!=(revision==0?before:after))return 255;
+        }
+    }
+    fprintf(stderr,"PACKAGED_BORROWED_HISTORY PASS full/incremental owned parity, split scalar refusal and root/revision reconstruction\n");
+    return 0;
+}
 static int linewiseClipboardSmoke() {
     // Linewise clipboard semantics through actual editor/production Rust,
     // without using the system clipboard. Retain plain text for other apps.
@@ -3147,6 +3348,8 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         QtChecks checks;
         if(!checks.pairedDelimiterSmoke())return 165;
         if(const int result=linewiseClipboardSmoke())return result;
+        if(const int result=packagedScalarClipboardSmoke())return result;
+        if(const int result=packagedBorrowedHistorySmoke())return result;
         if(!checks.smartReturnSmoke())return 166;
         if(!checks.repeatedSelectionSmoke())return 167;
         fprintf(stderr,"EDITING_GROUP PASS paired delimiters, linewise clipboard, smart Return, repeated selection\n");

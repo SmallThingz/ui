@@ -108,6 +108,7 @@ class Highlight : public QObject {
         queueRefresh();
     }
     int requestedStart = 0, runningStart = 0, coveredStart = -1, coveredEnd = -1;
+    bool viewportAnchorNeedsRefresh = false;
     // Ordinary ranged highlighting keeps the same logical suffix across
     // local edits. A fixed absolute 32K end discards one trailing character
     // per insertion, defeating the Rust parser's exact suffix convergence.
@@ -352,6 +353,7 @@ public:
         ordinaryWindow.clear();
         doc = d;
         requestedStart = 0;
+        viewportAnchorNeedsRefresh = false;
         coveredStart = coveredEnd = -1;
         languageSource.clear();languageSourceValid=false;
         deferredRefresh=deferredSlice=false;
@@ -370,6 +372,9 @@ public:
                 // splice. QTextDocument sometimes includes its final sentinel
                 // in bulk changes; reject those and resnapshot safely.
                 const int units=doc->characterCount()-1;
+                // Remember even a full-mode edit while a ranged worker owns
+                // the cache. A later ranged dispatch may be the next dispatch.
+                if(!windowed())viewportAnchorNeedsRefresh=true;
                 ordinaryWindow.edit(pos,removed,added,units);
                 if(mirrorValid&&!windowed()&&pos>=0&&removed>=0&&added>=0
                    &&pos<=mirroredUnits&&removed<=mirroredUnits-pos
@@ -399,8 +404,8 @@ public:
         });
     }
     void viewportAt(int position) {
-        if (!document() || !windowed())
-            return;
+        if (!document())return;
+        if(!windowed()){viewportAnchorNeedsRefresh=true;return;}
         if(!requestedMulti.empty()){
             requestedMulti.clear();ordinaryWindow.clear();
             requestedStart=qMax(0,position-8192);
@@ -418,7 +423,8 @@ public:
     }
     void viewportAtMany(const Positions &positions,int count){
         if(count<2){viewportAt(positions[0]);return;}
-        if(!doc||!windowed())return;
+        if(!doc)return;
+        if(!windowed()){viewportAnchorNeedsRefresh=true;return;}
         auto windows=multiWindows(positions,count);
         if(windows.empty()){viewportAt(positions[0]);return;}
         if(windows==requestedMulti)return;
@@ -433,8 +439,8 @@ public:
         invalidate();
     }
 private:
-    bool dispatchMulti(QByteArray source,bool theme){
-        if(requestedMulti.empty())return false;
+    bool dispatchMulti(QByteArray source,bool theme,bool refreshAnchor){
+        if(requestedMulti.empty()&&!refreshAnchor)return false;
         // Edits can move either giant block. Re-read current native geometry
         // after the event batch, not stale pre-edit integer coordinates.
         if(giantPositions){
@@ -504,13 +510,23 @@ private:
         auto source = (overrideLanguage.isEmpty() ? path : "syntax:" + overrideLanguage).toUtf8();
         runningSource=source;
         bool theme = dark;
-        if(dispatchMulti(source,theme))return;
+        // Full snapshots ignore scroll events. A stationary edit can cross
+        // either windowing threshold while an older worker is still busy.
+        // Sample the settled viewport once here, outside contentsChange.
+        const bool ranged=windowed();
+        if(!ranged){
+            requestedMulti.clear();
+            viewportAnchorNeedsRefresh=true;
+        }else{
+            const bool refreshAnchor=viewportAnchorNeedsRefresh;
+            viewportAnchorNeedsRefresh=false;
+            if(dispatchMulti(source,theme,refreshAnchor))return;
+        }
         coveredMulti.clear();
         QString text;
         std::vector<Delta> changes;
         runningStart = 0;
         int length=0;
-        const bool ranged=windowed();
         const bool delta=!ranged&&mirrorValid;
         if(ranged){
             forgetMirror();
@@ -576,6 +592,17 @@ private:
         }));
     }
 public:
+    // Native fixture only: admit the actual ranged worker, then run a
+    // synchronous edit/viewport sequence before its main-thread completion.
+    bool verifyPendingViewportTransition(const std::function<bool()> &transition) {
+        if(!doc||pending||!presented||!windowed())return false;
+        timer.stop();formatting.stop();
+        dispatch();
+        if(!pending)return false;
+        const auto admitted=running;
+        const bool exercised=transition();
+        return exercised&&pending&&running==admitted;
+    }
     bool verifyForegroundRepaintGating() {
         timer.stop(); formatting.stop();
         if (pending) { worker.waitForFinished(); QApplication::processEvents(); }

@@ -183,6 +183,89 @@ static int liveHighlightSmoke() {
         e.highlight->setPresented(false);
         if(e.highlight->visualTimerActive())return 205;
     }
+    // Cross each full-document limit with the viewport well beyond the
+    // default window. No viewportAt, refresh or explicit wait after editing.
+    for(bool byRows:{false,true}){
+        Editor edge;
+        edge.resize(900,300);
+        edge.setLineWrapMode(QPlainTextEdit::NoWrap);
+        edge.highlight->path="edge.log";
+        const int width=byRows?30:64, rows=byRows?2048:1024;
+        const QString row=QStringLiteral("ERROR ")+QString(width-7,'x');
+        auto text=(row+'\n').repeated(rows-1)+row;
+        const int at=(rows-64)*width;
+        if(!byRows)text[at+4]=' '; // ERRO followed by space
+        edge.setPlainText(text);
+        edge.show();
+        edge.highlight->setPresented(true);
+        QTextCursor caret(edge.document());
+        caret.setPosition(at+4);
+        edge.setTextCursor(caret);
+        edge.centerCursor();
+        auto settled=[&]{
+            QElapsedTimer t;t.start();
+            do {
+                pump();
+                if(edge.highlight->revisionStyled()&&!edge.highlight->visualWorkPending())return true;
+            } while(t.elapsed()<5000);
+            return false;
+        };
+        if(!settled()||edge.highlight->viewportWindowed()||edge.highlightViewportStart()<=32768)return 224;
+        const auto error=colorAt(edge,at-width),before=colorAt(edge,at);
+        if(!error.isValid()||!before.isValid()||(before==error)!=byRows)return 225;
+        // Split ERROR into two normal rows, or complete ERRO with R.
+        QKeyEvent key(QEvent::KeyPress,byRows?Qt::Key_Return:Qt::Key_R,
+                      Qt::NoModifier,byRows?QString("\r"):QString("R"));
+        QApplication::sendEvent(&edge,&key);
+        if(!edge.highlight->viewportWindowed()||!settled())return 226;
+        const auto bounds=edge.highlight->ordinarySnapshotBounds();
+        const auto after=colorAt(edge,at);
+        if(bounds.first<0||bounds.first>at||bounds.second<=at||bounds.second-bounds.first>32768||
+           !after.isValid()||after==before||(after==error)==byRows)return 227;
+    }
+    // A full document may exist only between edits, without getting a
+    // dispatch of its own. Keep the actual old ranged worker pending while
+    // the middle full-mode viewport movement is intentionally ignored.
+    {
+        Editor transient;
+        transient.resize(900,300);
+        transient.setLineWrapMode(QPlainTextEdit::NoWrap);
+        transient.highlight->path="transient.log";
+        const int width=64,rows=1024,at=(rows-64)*width;
+        const QString row=QStringLiteral("ERROR ")+QString(width-7,'x');
+        auto text=(row+'\n').repeated(rows-1)+row+'!';
+        text[at+4]=' '; // ERRO, not ERROR, in the distant row.
+        transient.setPlainText(text);
+        transient.show();
+        transient.highlight->setPresented(true);
+        transient.highlight->waitForHighlight();
+        const auto original=transient.highlight->ordinarySnapshotBounds();
+        const auto error=colorAt(transient,0);
+        if(!transient.highlight->viewportWindowed()||!transient.highlight->revisionStyled()||
+           original.first<0||original.second>=at||!error.isValid())return 228;
+        transient.highlight->refresh();
+        if(!transient.highlight->verifyPendingViewportTransition([&]{
+            QTextCursor tail(transient.document());
+            tail.movePosition(QTextCursor::End);
+            tail.deletePreviousChar();
+            if(transient.highlight->viewportWindowed())return false;
+            QTextCursor caret(transient.document());caret.setPosition(at+4);
+            transient.setTextCursor(caret);
+            transient.centerCursor();
+            if(transient.highlightViewportStart()<=32768)return false;
+            // Synchronous real viewport request in the full regime.
+            transient.highlight->viewportAt(transient.highlightViewportStart());
+            QKeyEvent key(QEvent::KeyPress,Qt::Key_R,Qt::NoModifier,QString("R"));
+            QApplication::sendEvent(&transient,&key);
+            return transient.highlight->viewportWindowed()&&
+                transient.highlightViewportStart()>32768;
+        }))return 229;
+        transient.highlight->waitForHighlight();
+        const auto bounds=transient.highlight->ordinarySnapshotBounds();
+        if(!transient.highlight->revisionStyled()||bounds.first<0||bounds.first>at||
+           bounds.second<=at||bounds.second-bounds.first>32768||
+           colorAt(transient,at)!=error)return 230;
+    }
     // Compare every foreground range with a fresh complete parse after
     // multiline and supplementary-character edits. Retain an earlier
     // unchanged block and make sure hidden edits do not schedule work.

@@ -47,6 +47,7 @@ class Editor : public QPlainTextEdit {
     QWidget *gutter;
     QTimer caretHold;
     bool retired_=false, visualExposed_=false, highlightViewportQueued_=false;
+    bool nativeImePrimary_=false;
     bool extraOrdered_=true, extraContainsSelection_=false;
     QPointer<QAbstractItemView> completionPopup;
     QPointer<QLineEdit> renameField;
@@ -1157,7 +1158,10 @@ public:
 
 protected:
     void insertFromMimeData(const QMimeData *data) override {
-        pasteMime(data);
+        // Native IME events may provide MIME commit data (Qt 6.12).
+        // Do not turn a primary surrounding-text edit into a multi-paste.
+        if(nativeImePrimary_)QPlainTextEdit::insertFromMimeData(data);
+        else pasteMime(data);
     }
     void contextMenuEvent(QContextMenuEvent *e) override {
         if(retired_)return;
@@ -1201,8 +1205,10 @@ protected:
         if(pageScroll&&dy!=0&&((dy<0&&bar->value()==bar->maximum())||(dy>0&&bar->value()==bar->minimum()&&clippedRows().first==0))){
             pageScroll(dy<0);e->accept();return;
         }
-        if(pixelScroll&&dy!=0){
-            pixelScroll(-dy);e->accept();
+        const bool horizontalPixels=byPixel&&pixel.x()!=0&&horizontalScrollBar()->maximum()>0;
+        if(pixelScroll&&(dy!=0||horizontalPixels)){
+            if(dy!=0)pixelScroll(-dy);
+            e->accept();
             if(pixel.x()!=0||angle.x()!=0){auto *h=horizontalScrollBar();h->setValue(h->value()-(byPixel?pixel.x():angle.x()*h->singleStep()/120));}
             return;
         }
@@ -1287,13 +1293,38 @@ protected:
         QPlainTextEdit::mouseReleaseEvent(e);
     }
     void inputMethodEvent(QInputMethodEvent *e) override {
-        if(retired_){e->accept();return;}
+        if(retired_||isReadOnly()){e->accept();return;}
         if (!extra.isEmpty() && !e->commitString().isEmpty() && e->replacementLength() == 0 &&
             e->replacementStart() == 0) {
-            insertAll(e->commitString());
-            e->accept();
-            return;
+            // Only attributes relative to the preedit can be retained after
+            // inserting at every caret. Selection addresses surrounding
+            // text; MIME commits and other attributes belong to native Qt.
+            const bool relative=std::all_of(e->attributes().cbegin(),e->attributes().cend(),[](const auto &a){
+                return a.type==QInputMethodEvent::TextFormat||a.type==QInputMethodEvent::Cursor||
+                       a.type==QInputMethodEvent::Language||a.type==QInputMethodEvent::Ruby;
+            });
+            const auto primary=textCursor();
+            auto *layout=primary.block().layout();
+            const bool composing=layout&&!layout->preeditAreaText().isEmpty();
+            // A surrounding selection during an existing composition also
+            // belongs to the native combined event, not a separate clear.
+            if(relative&&!(composing&&primary.hasSelection())){
+                // Clear only the transient old segment before moving any
+                // caret. No commit payload, so it cannot be replayed.
+                if(composing){
+                    QInputMethodEvent clear;
+                    QPlainTextEdit::inputMethodEvent(&clear);
+                }
+                insertAll(e->commitString());
+                // The event can finish composition or begin the next
+                // segment. Qt owns that primary preedit and its attributes.
+                QInputMethodEvent next(e->preeditString(),e->attributes());
+                QPlainTextEdit::inputMethodEvent(&next);
+                e->accept();
+                return;
+            }
         }
+        QScopedValueRollback<bool> primary(nativeImePrimary_,true);
         QPlainTextEdit::inputMethodEvent(e);
     }
     // Physical Delete may carry DEL (U+007f) in its native text.
@@ -1379,10 +1410,13 @@ protected:
                     insertAll("\t");
                 return;
             }
-            if (physicalKeyText(e->text())) {
-                if(e->text().size()==1&&typeDelimiter(e->text().front())){e->accept();return;}
-                insertAll(e->text());e->accept();return;
-            }
+        }
+        // A layout-selected delimiter (e.g. AltGr+8 for '[') is also a
+        // physical key. Leave other group-switch text on its native path.
+        if (!(mods & ~(Qt::ShiftModifier|Qt::KeypadModifier|Qt::GroupSwitchModifier)) &&
+            physicalKeyText(e->text())) {
+            if(e->text().size()==1&&typeDelimiter(e->text().front())){e->accept();return;}
+            if(!mods.testFlag(Qt::GroupSwitchModifier)){insertAll(e->text());e->accept();return;}
         }
         // Do not hand malformed text to Qt's fallback insertion path.
         // Preserve non-text special keys and their native navigation.
