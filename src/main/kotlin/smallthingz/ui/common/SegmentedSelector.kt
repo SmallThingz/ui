@@ -6,14 +6,6 @@ import smallthingz.ui.components.NativeChoice
 import smallthingz.ui.components.NativeLabeledSegmentedLayout
 import smallthingz.ui.components.NativeSegmentedControl
 
-/** Stable identity and display text for a segment. [disabledReason] is announced only while disabled. */
-data class SegmentOption<T : Any>(
-    val value: T,
-    val label: String,
-    val enabled: Boolean = true,
-    val disabledReason: String? = null,
-)
-
 /** Retained single-selection capsule. Owners bind the authoritative selection through [bind]. */
 class SegmentedSelector<T : Any> internal constructor(
     private val capsule: NativeSegmentedControl,
@@ -29,47 +21,33 @@ class SegmentedSelector<T : Any> internal constructor(
         options, selected, theme, onSelectionRequest)
 
     val view: View get() = capsule
-    private var closed = false
-    private var lastOptions: List<SegmentOption<T>>? = null
-    private var nativeOptions: List<NativeChoice> = emptyList()
-    private var ids: Map<T, String> = emptyMap()
-    private var values: Map<String, T> = emptyMap()
-    private var nextId = 0L
+    private var bindings: SegmentBindings<T, NativeChoice>? = SegmentBindings { id, option ->
+        val description = option.disabledReason?.takeIf { !option.enabled }?.let { "${option.label}. $it" }
+        NativeChoice(id, option.label, enabled = option.enabled, contentDescription = description)
+    }
 
     init {
-        capsule.onSelectionRequest = { id -> values[id]?.let(onSelectionRequest) == true }
+        capsule.onSelectionRequest = { id -> bindings?.value(id)?.let(onSelectionRequest) == true }
         bind(options, selected, theme)
     }
 
     fun bind(options: List<SegmentOption<T>>, selected: T, theme: ControlTheme) {
-        if (closed) return
-        if (lastOptions != options) {
-            val nextIds = options.associate { it.value to (ids[it.value] ?: (++nextId).toString()) }
-            require(nextIds.size == options.size) { "Segment values must be unique" }
-            require(selected in nextIds) { "Selected value must be an option" }
-            ids = nextIds
-            values = ids.entries.associate { (value, id) -> id to value }
-            nativeOptions = options.map { option ->
-                val description = option.disabledReason?.takeIf { !option.enabled }?.let { reason ->
-                    "${option.label}. $reason"
-                }
-                NativeChoice(ids.getValue(option.value), option.label, enabled = option.enabled,
-                    contentDescription = description)
-            }
-            lastOptions = options.toList()
-        }
-        capsule.bind(nativeOptions, ids.getValue(selected), theme.colors.settingsControls, theme.density.density)
+        val current = bindings ?: return
+        val id = current.bind(options, selected)
+        capsule.bind(current.rows, id, theme.colors.settingsControls, theme.density.density)
+    }
+
+    /** Publish an accepted value and palette using the last bound options. */
+    fun bindSelection(selected: T, theme: ControlTheme) {
+        val current = bindings ?: return
+        capsule.bind(current.rows, current.selectionId(selected), theme.colors.settingsControls, theme.density.density)
     }
 
     fun layoutWithTitle(title: View) = NativeLabeledSegmentedLayout(title, capsule)
 
     override fun close() {
-        if (closed) return
-        closed = true
+        if (bindings == null) return
+        bindings = null
         capsule.close()
-        lastOptions = null
-        ids = emptyMap()
-        values = emptyMap()
-        nativeOptions = emptyList()
     }
 }

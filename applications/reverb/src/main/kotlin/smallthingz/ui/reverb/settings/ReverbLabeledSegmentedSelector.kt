@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import smallthingz.ui.common.SegmentOption
+import smallthingz.ui.common.withSelectorEnabled
 import smallthingz.ui.components.acceptsNativeInput
 import smallthingz.ui.reverb.ReverbEnvironment
 import smallthingz.ui.reverb.ReverbGlyphView
@@ -51,7 +52,7 @@ class ReverbLabeledSegmentedSelector<T : Any>(
     private val reason = createReverbSupportingParagraph(context, "", NativeTypographyRole.BODY_SMALL,
         environment.theme)
     private val selector = ReverbSegmentedSelector(context, environment.theme,
-        availableOptions(options, enabled, visibleReason(enabled, disabledReason)), selected,
+        options.withSelectorEnabled(enabled, disabledReason), selected,
         inputAllowed, onSelectionRequest)
     private val content = selector.layoutWithTitle(titleRow)
 
@@ -98,7 +99,7 @@ class ReverbLabeledSegmentedSelector<T : Any>(
         bindHelp(rebind = helpChanged)
         bindReason(enabled)
         if (!enabled) selector.view.findFocus()?.clearFocus()
-        selector.bind(availableOptions(options, enabled, visibleReason(enabled, disabledReason)), selected,
+        selector.bind(options.withSelectorEnabled(enabled, disabledReason), selected,
             environment.theme)
         // Text, Help/reason visibility and capsule option changes request their own layout.
         // Selection-only binds retain the capsule's existing geometry and animation bounds.
@@ -196,15 +197,6 @@ class ReverbLabeledSegmentedSelector<T : Any>(
     private fun unspecified() = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
 
     private fun visibleReason(enabled: Boolean, reason: String?) = reason?.takeIf { !enabled && it.isNotBlank() }
-
-    private fun availableOptions(options: List<SegmentOption<T>>, enabled: Boolean, visibleReason: String?) =
-        if (enabled) options else options.map { option ->
-            // A selector-wide reason has its own paragraph, so don't repeat it on every disabled chip.
-            val ownReason = option.disabledReason?.takeIf {
-                !option.enabled && it.isNotBlank() && it.trim() != visibleReason?.trim()
-            }
-            option.copy(enabled = false, disabledReason = ownReason)
-        }
 
     /** Keep Help's standard footprint before wrapping the title; the shared layout reflows the capsule. */
     private inner class TitleRow(context: Context) : ViewGroup(context) {

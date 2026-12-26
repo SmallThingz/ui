@@ -31,8 +31,7 @@ open class ReverbRetentionSection(
     private val title = settingsSectionTitle(context, titleText(), environment)
     private var selectedMode = mode
     private var optionLocales = resources.configuration.locales
-    private var modeOptions = loadModeOptions()
-    private val modes = ReverbSegmentedSelector(context, environment.theme, modeOptions, mode,
+    private val modes = ReverbSegmentedSelector(context, environment.theme, loadModeOptions(), mode,
         appearance = environment.appearance, inputAllowed = { inputAllowed(this) }, onSelectionRequest = onMode)
     private val fields = environment.appearance.pairedFields
     private val error = environment.paragraph(context, "", ReverbTextRole.BODY_SMALL, environment.palette.error).apply {
@@ -100,10 +99,12 @@ open class ReverbRetentionSection(
         val locales: LocaleList = resources.configuration.locales
         if (optionLocales != locales) {
             optionLocales = locales
-            modeOptions = loadModeOptions()
+            val modeOptions = loadModeOptions()
             title.setText(titleText())
+            modes.bind(modeOptions, mode, environment.theme)
+        } else {
+            modes.bindSelection(mode, environment.theme)
         }
-        modes.bind(modeOptions, mode, environment.theme)
     }
 
     private fun loadModeOptions() = listOf(

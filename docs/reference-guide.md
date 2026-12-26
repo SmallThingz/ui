@@ -520,3 +520,40 @@ Omitting the action makes it informational again. A command announces title, det
 together. Use a separate appended control for an independent action. The host closes controls
 such as `notifications` when retired. Generated rows filter obscured touches by default.
 Appended controls keep their own input policy.
+
+## Segmented settings
+
+Use `smallthingz.ui.common.SegmentedSelector` for one accepted setting among
+named options. Keep domain values stable and unique. Labels may repeat.
+For example, a retention setting can use localized time and size labels.
+
+```kotlin
+val options = listOf(
+    SegmentOption(Mode.TIME, timeLabel),
+    SegmentOption(Mode.SIZE, sizeLabel),
+)
+val modes = SegmentedSelector(context, theme, options, currentMode,
+    onSelectionRequest = ::requestMode)
+section.append(modes.view)
+```
+
+The request handler returns whether it handled the request. The owner publishes
+the accepted mode with `modes.bindSelection(acceptedMode, theme)`. A rejected
+request needs no rollback. Rebind labels, ordering or availability with
+`modes.bind(updatedOptions, acceptedMode, theme)`. Both calls require the
+selected value to exist. A missing value raises `IllegalArgumentException`,
+including when the options are unchanged.
+
+When the whole setting is unavailable, keep its original options. If a separate
+paragraph explains why, pass that text to avoid repeating it on each chip.
+
+```kotlin
+import smallthingz.ui.common.withSelectorEnabled
+
+val available = options.withSelectorEnabled(canEdit, displayedReason = reasonText)
+modes.bind(available, currentMode, theme)
+```
+
+An already disabled option keeps its distinct reason. Derive each update from
+the original options so enabling the setting restores individual availability.
+Call `modes.close()` when the owner retires the control.

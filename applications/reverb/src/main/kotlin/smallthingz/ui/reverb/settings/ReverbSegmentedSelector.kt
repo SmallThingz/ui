@@ -31,6 +31,8 @@ class ReverbSegmentedSelector<T : Any> internal constructor(
     fun bind(options: List<SegmentOption<T>>, selected: T, theme: ReverbTheme) =
         control.bind(options, selected, theme.controls)
 
+    fun bindSelection(selected: T, theme: ReverbTheme) = control.bindSelection(selected, theme.controls)
+
     fun layoutWithTitle(title: View) = control.layoutWithTitle(title)
     override fun close() = control.close()
 }
