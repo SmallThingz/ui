@@ -99,7 +99,7 @@
   const auto offer=work->transport->listen();
   // Failed abstract listener admission leaves the ordinary same-window
   // private MIME available, without pretending a remote file URI exists.
-  const auto action=source->exportVirtualItems(mtpClipboardMime,work->payload,{},MtpDragCapability::mime,offer);
+  const auto action=source->exportVirtualItems(mtpClipboardMime,work->payload,work->rows.size(),{},MtpDragCapability::mime,offer);
   if(!owner||owner->shuttingDown)return;
   work->nativeDone=true;
   if(work->direct||offer.isEmpty()||work->handshakeClosed){

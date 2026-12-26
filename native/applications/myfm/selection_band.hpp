@@ -1,5 +1,6 @@
 #pragma once
 #include <QtWidgets>
+#include "drag_appearance.hpp"
 #include <functional>
 #include <utility>
 
@@ -16,10 +17,11 @@ class SelectionBandTree final : public QTreeView {
     // rubber-band behavior. Usage/ordinary trees leave the callback empty.
     QPersistentModelIndex dragAnchor;
     QItemSelection dragPrevious;
+    QIcon admittedDragIcon;
     QPoint dragOrigin;
     bool dragTracking=false,dragConsumed=false,dragPressed=false,dragRevoked=false;
     quint64 dragGesture_=1;
-    void advanceDragGesture(){if(++dragGesture_==0)++dragGesture_;}
+    void advanceDragGesture(){admittedDragIcon=QIcon();if(++dragGesture_==0)++dragGesture_;}
     void clearDragTracking(){dragTracking=false;dragAnchor=QPersistentModelIndex();dragPrevious.clear();}
     QPoint contentOffset() const {return {horizontalOffset(),verticalOffset()};}
     void updateBand(){
@@ -65,6 +67,7 @@ protected:
                 if(!dragPrevious.isEmpty())selectionModel()->select(dragPrevious,QItemSelectionModel::ClearAndSelect);
                 dragPrevious.clear();
                 if(!selectionModel()->isSelected(dragAnchor))selectionModel()->select(dragAnchor,QItemSelectionModel::Select|QItemSelectionModel::Rows);
+                admittedDragIcon=MyfmDragAppearance::representative(*this,dragAnchor);
                 setState(QAbstractItemView::NoState);event->accept();beginFileDrag();return;
             }
         }
@@ -116,9 +119,10 @@ public:
     quint64 dragGesture()const{return dragGesture_;}
     bool heldDrag(quint64 expected)const{return expected==dragGesture_&&dragPressed&&dragConsumed&&!dragRevoked&&(QApplication::mouseButtons()&Qt::LeftButton);}
     void cancelDragGesture(){cancelBand();advanceDragGesture();clearDragTracking();dragRevoked=true;dragConsumed=dragPressed||dragConsumed;setState(QAbstractItemView::NoState);}
-    Qt::DropAction exportVirtualItems(const char*type,const QByteArray&payload,const QList<QUrl>&urls={}){
+    Qt::DropAction exportVirtualItems(const char*type,const QByteArray&payload,qsizetype itemCount,const QList<QUrl>&urls={}){
         if(payload.isEmpty()||!heldDrag(dragGesture_))return Qt::IgnoreAction;
         auto*drag=new QDrag(this);auto*mime=new QMimeData;mime->setData(type,payload);if(!urls.isEmpty())mime->setUrls(urls);drag->setMimeData(mime);
+        MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,itemCount);admittedDragIcon=QIcon();
         setState(QAbstractItemView::NoState);return drag->exec(Qt::CopyAction,Qt::CopyAction);
     }
     void reset()override{cancelBand();if(beginFileDrag)cancelDragGesture();QTreeView::reset();}

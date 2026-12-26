@@ -2986,7 +2986,7 @@ class Window:public QMainWindow{
    if(!(gridSource&&owner->view==gridSource.data()&&gridSource->heldDrag(gesture))&&!(listSource&&owner->view==listSource.data()&&listSource->heldDrag(gesture)))return;
    const auto rows=QJsonDocument::fromJson(bytes).array();if(rows.size()!=count){owner->showOperationError("Cannot prepare Trash drag");return;}
    const auto urls=trashDragUrls(rows);const auto payload=QJsonDocument(rows).toJson(QJsonDocument::Compact);
-   if(gridSource)gridSource->exportVirtualItems(trashClipboardMime,payload,urls);else if(listSource)listSource->exportVirtualItems(trashClipboardMime,payload,urls);
+   if(gridSource)gridSource->exportVirtualItems(trashClipboardMime,payload,count,urls);else if(listSource)listSource->exportVirtualItems(trashClipboardMime,payload,count,urls);
   });
  }
  void copyTrashSelection(bool moving){

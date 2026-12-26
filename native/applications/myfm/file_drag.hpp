@@ -1,5 +1,6 @@
 #pragma once
 #include <QtWidgets>
+#include "drag_appearance.hpp"
 #include <QtConcurrent>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -24,6 +25,7 @@
 class FileGrid final : public QListView {
     QPersistentModelIndex anchor, clickIndex, renameCandidate, previousClick;
     QItemSelection previous;
+    QIcon admittedDragIcon;
     QPoint origin, clickOrigin;
     QElapsedTimer clickAge;
     bool tracking=false, consumed=false, directArchiveDrop=false, leftPress=false, revoked=false;
@@ -41,7 +43,7 @@ class FileGrid final : public QListView {
         bandTracking=bandMoved=false;
         if(!band.isEmpty()){const auto old=band;band={};viewport()->update(old);}
     }
-    void advanceDragGesture(){if(++dragGesture_==0)++dragGesture_;}
+    void advanceDragGesture(){admittedDragIcon=QIcon();if(++dragGesture_==0)++dragGesture_;}
     bool soleSelected(const QModelIndex&i)const{
         if(!i.isValid()||!selectionModel()->isSelected(i))return false;
         const auto selection=selectionModel()->selection();
@@ -81,12 +83,13 @@ public:
         if(archive&&!archiveItems.isEmpty())
             mime->setData("application/x-myfm-archive-items+json",archiveItems);
         drag->setMimeData(mime);
+        MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,urls.size());admittedDragIcon=QIcon();
         // No deletion based on an external application's reported action.
         // Internal explicit Shift-drop can move an original local file.
         setState(QAbstractItemView::NoState);
         return drag->exec(Qt::CopyAction,Qt::CopyAction);
     }
-    Qt::DropAction exportVirtualItems(const char*type,const QByteArray&payload,const QList<QUrl>&urls={},
+    Qt::DropAction exportVirtualItems(const char*type,const QByteArray&payload,qsizetype itemCount,const QList<QUrl>&urls={},
                                      const char*extraType=nullptr,const QByteArray&extraPayload={}) {
         if(payload.isEmpty()||!heldDrag())return Qt::IgnoreAction;
         auto*drag=new QDrag(this);auto*mime=new QMimeData;
@@ -95,6 +98,7 @@ public:
         // source deletion from an external drop.
         mime->setData(type,payload);if(extraType&&!extraPayload.isEmpty())mime->setData(extraType,extraPayload);
         if(!urls.isEmpty())mime->setUrls(urls);drag->setMimeData(mime);
+        MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,itemCount);admittedDragIcon=QIcon();
         setState(QAbstractItemView::NoState);
         return drag->exec(Qt::CopyAction,Qt::CopyAction);
     }
@@ -154,6 +158,7 @@ protected:
             previous.clear();
             if(!selectionModel()->isSelected(anchor))
                 selectionModel()->select(anchor,QItemSelectionModel::Select);
+            admittedDragIcon=MyfmDragAppearance::representative(*this,anchor);
             setState(QAbstractItemView::NoState);
             event->accept();
             if(beginFileDrag)beginFileDrag();
