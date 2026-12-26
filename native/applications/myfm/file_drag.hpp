@@ -388,9 +388,27 @@ struct DragLease {
         cleanupAttempted=true;
         const auto args=cleanupArgs();if(args.isEmpty())return false;
         QProcess process;process.setWorkingDirectory(QStringLiteral("/"));
-        process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
+        process.setStandardErrorFile(QProcess::nullDevice());
+        // archive_retire::run flushes admission before sleeping until the
+        // lease deadline. Lease::retire starts its own 30 s budget after
+        // that sleep, so neither phase may consume the traversal budget.
+        constexpr int admissionMs=30000, traversalMs=30000, exitGraceMs=2000;
+        QDeadlineTimer admission(admissionMs,Qt::PreciseTimer);
         process.start(core,args);
-        if(!process.waitForFinished(30000)){process.kill();process.waitForFinished(2000);return false;}
+        auto stop=[&]{
+            if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(exitGraceMs);}
+            return false;
+        };
+        while(!process.canReadLine()){
+            if(admission.hasExpired()||process.bytesAvailable()>64)return stop();
+            if(!process.waitForReadyRead(int(admission.remainingTime()))&&!process.canReadLine())return stop();
+        }
+        if(process.readLine(64)!="ARCHIVE_RETIRE_ADMITTED 1\n")return stop();
+        const auto now=monotonicMs();
+        if(now<0||retireDeadline>now+retentionMs)return stop();
+        const int sleepMs=retireDeadline>now?int(retireDeadline-now):0;
+        if(process.state()!=QProcess::NotRunning&&
+           !process.waitForFinished(sleepMs+traversalMs+exitGraceMs))return stop();
         return process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0;
     }
     ~DragLease(){

@@ -60,6 +60,15 @@ public:
  // listing receipts. A real selection/operation can be admitted behind
  // it, instead of waiting for the entire folder contents calculation.
  bool busy()const{return (active&&active->op!="unpin"&&!metadataOp(active->op))||queued.has_value();}
+ // Transfer admission allows a download to wait behind metadata or unpin.
+ // Only a request still in the queue is known never to have reached the worker.
+ Failed withdrawQueuedDownload(quint64 task){
+  if(!task||groupedTask!=task||!queued||!queued->grouped||queued->task!=task||
+     (queued->op!="get"&&queued->op!="get-tree")||!queued->failed)return {};
+  auto pending=std::move(*queued);queued.reset();
+  discard(pending);
+  return std::move(pending.failed);
+ }
  bool metadataAvailable()const{return process&&ready&&!closing&&!retired&&!active&&!queued&&unpins.isEmpty()&&!groupedTask;}
  quint64 listingReceipt(const QString&uri)const{return ready&&!closing&&latestListingUri==uri?latestListing:0;}
  // Closing a tab must not let its waiting scan consume the next

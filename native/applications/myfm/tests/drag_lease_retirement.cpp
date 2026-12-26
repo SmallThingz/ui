@@ -11,7 +11,7 @@ int main(int argc,char**argv){
     bool durationOk=false,countOk=false;
     const auto duration=QString::fromLocal8Bit(argv[2]).toLongLong(&durationOk);
     const int count=QString::fromLocal8Bit(argv[3]).toInt(&countOk);
-    if(!durationOk||duration<100||duration>10000||!countOk||count<1||count>2||(!mode.isEmpty()&&count!=1))return 2;
+    if(!durationOk||duration<100||duration>(mode==QStringLiteral("live")?35000:10000)||!countOk||count<1||count>2||(!mode.isEmpty()&&count!=1))return 2;
     const auto core=QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteFilePath();
     auto*manager=new DragLeases(&app);
     if(mode==QStringLiteral("pre-create")){

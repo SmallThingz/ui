@@ -120,7 +120,16 @@
   if(mtp)mtp->groupedTask=mtpTaskId;
   if(stoppable){
    const auto task=mtpTaskId;
-   operationTasks.setCancelHandler(task,[this,task]{if(!mtpBusy||mtpTaskId!=task)return false;mtpCancelPending=true;return true;},
+   operationTasks.setCancelHandler(task,[this,task]{
+    if(!mtpBusy||mtpTaskId!=task||mtpCancelPending)return false;
+    mtpCancelPending=true;
+    if(mtp)if(auto stopped=mtp->withdrawQueuedDownload(task)){
+     // finishMtpGet publishes the exact count and retires this task.
+     mtpCancelledClean=true;
+     stopped(QStringLiteral("Stopped before the next device item"));
+    }
+    return true;
+   },
     QStringLiteral("Cancelling after current selected item"));
   }
  }

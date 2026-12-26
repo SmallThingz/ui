@@ -3130,7 +3130,7 @@ public:
   auto recorded=std::make_shared<QVector<UndoMove>>();
   auto consumed=std::make_shared<QSet<int>>();
   const bool trashTransfer=op=="trash-clipboard-copy"||op=="trash-clipboard-move";
-  const auto trashPayload=trashTransfer&&QApplication::clipboard()->mimeData()?QApplication::clipboard()->mimeData()->data(trashClipboardMime):QByteArray();
+  const auto trashPayload=op=="trash-clipboard-move"&&QApplication::clipboard()->mimeData()?QApplication::clipboard()->mimeData()->data(trashClipboardMime):QByteArray();
   const auto transferClipboardGeneration=clipboardGeneration;
   const auto clipboardUrls=clipboardMove&&QApplication::clipboard()->mimeData()?QApplication::clipboard()->mimeData()->urls():QList<QUrl>();
   const bool currentCopyEligible=op=="copy";
@@ -3619,6 +3619,31 @@ protected:
   }
  }if(side&&obj==side->viewport()&&event->type()==QEvent::MouseButtonRelease){auto*m=static_cast<QMouseEvent*>(event);auto i=side->indexAt(m->position().toPoint());if(m->button()==Qt::LeftButton&&DeviceDelegate::ejectable(i)&&sidebarDelegate->ejectRect(side->visualRect(i),side->layoutDirection()).contains(m->position().toPoint())){auto d=i.data(Qt::UserRole+1).toString();job({"unmount",d},[this](auto){devices();});return true;}}return QMainWindow::eventFilter(obj,event);}
 public:
+ bool trashDropClipboardFixture(const QString&dest){
+  // Use a separate MIME owner for the drop. A clipboard read could
+  // otherwise synchronously call an unrelated application.
+  struct LazyClipboard final:QMimeData{
+   mutable int reads=0;
+   QVariant retrieveData(const QString&format,QMetaType type)const override{
+    if(format=="application/x-myfm-trash-items+json")++reads;
+    return QMimeData::retrieveData(format,type);
+   }
+  };
+  auto*clipboard=QApplication::clipboard();
+  if(!clipboard->mimeData())return false;
+  QMimeData drag;drag.setData(trashClipboardMime,clipboard->mimeData()->data(trashClipboardMime));
+  QPointer<LazyClipboard> lazy=new LazyClipboard;
+  lazy->setData(trashClipboardMime,"[]");clipboard->setMimeData(lazy.data());
+  if(!lazy||lazy->data(trashClipboardMime)!="[]"||lazy->reads==0)return false;
+  lazy->reads=0;
+  QDropEvent event(QPointF(),Qt::CopyAction,&drag,Qt::LeftButton,Qt::NoModifier);
+  if(!admitDestinationDrop(&event,dest,true)||!event.isAccepted()||!lazy||lazy->reads)return false;
+  QElapsedTimer elapsed;elapsed.start();
+  while((batchActive||!stableRows())&&elapsed.elapsed()<4200){
+   QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();
+  }
+  return !batchActive&&stableRows()&&QFileInfo::exists(dest+"/a.txt")&&QFileInfo::exists(dest+"/b.txt");
+ }
  int sessionFallbackFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/../.tmp").canonicalPath();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_SESSION_FALLBACK_FIXTURE")).canonicalPath();
@@ -4475,7 +4500,30 @@ public:
   receipts->started=[observed]{++observed->starts;return true;};
   if(!downloadMtpPayload(ownedMtpDrag,local,true,destination.identity(),receipts)||!until([&]{return observed->terminals==4&&!mtpBusy;}))return 573;
   if(observed->starts!=2||!observed->success||observed->cancelled||observed->done!=2||!observed->error.isEmpty()||observed->progress!=QList<int>({1,2})||mtp->token()!=token)return 574;
-  ownedMtpDrag.clear();releaseMtpRows(token,rows);mtp->retainDrag({});
+  // Release one ticket, then enqueue the remaining pinned item before
+  // yielding to QProcess. The unpin reply cannot dispatch in this turn.
+  const QJsonArray first{rows.at(0)},remaining{rows.at(1)};
+  ownedMtpDrag=mtpPayload(token,remaining,false);
+  MtpSession::DirectoryPin empty(held);if(!empty.matches(held))return 577;
+  observed->progress.clear();
+  releaseMtpRows(token,first);
+  if(!downloadMtpPayload(ownedMtpDrag,held,true,empty.identity(),receipts)||!mtpBusy||!mtpTaskId)return 578;
+  const auto waiting=mtpTaskId;
+  // A terminal receipt can synchronously reenter the source. Neither
+  // another owner nor a repeated cancellation may settle this task twice.
+  if(mtp->withdrawQueuedDownload(waiting+1))return 580;
+  const auto report=receipts->finished;
+  receipts->finished=[this,waiting,report](bool ok,bool stop,int n,QString why){
+   operationTasks.cancel(waiting);
+   report(ok,stop,n,std::move(why));
+  };
+  operationTasks.cancel(waiting);
+  operationTasks.cancel(waiting);
+  const auto*terminal=operationTasks.row(waiting);
+  if(!terminal||terminal->state!=OperationTasks::State::Cancelled||mtpBusy||observed->starts!=3||
+     observed->terminals!=5||observed->success||!observed->cancelled||observed->done!=0||
+     !observed->progress.isEmpty()||mtp->token()!=token)return 579;
+  ownedMtpDrag.clear();releaseMtpRows(token,remaining);mtp->retainDrag({});
   const auto audit=QFileInfo(qEnvironmentVariable("MYFM_MTP_RW_AUDIT")).canonicalFilePath();
   if(audit.isEmpty()||!audit.startsWith(root+"/"))return 576;
   QSet<QString> expected;for(const auto&v:rows)expected.insert(v.toObject()["ticket"].toString());
@@ -6952,6 +7000,8 @@ if(app.arguments().contains("--trash-clipboard-test"))QTimer::singleShot(850,&w,
  auto location=[&](const QString&target){if(!action("Ctrl+L"))return false;address->setText(target);QMetaObject::invokeMethod(address,"returnPressed");return true;};
  auto clipboard=[&](int count,bool cut){return wait([&]{auto*m=QApplication::clipboard()->mimeData();if(!m||!m->hasFormat("application/x-myfm-trash-items+json"))return false;auto rows=QJsonDocument::fromJson(m->data("application/x-myfm-trash-items+json")).array();return rows.size()==count&&m->data("application/x-kde-cutselection")==QByteArray(cut?"1":"0")&&!m->hasUrls();});};
  if(!wait([&]{return trash->isVisible()&&find(trash,"a.txt").isValid();})||!select(trash,"a.txt")||!select(trash,"b.txt",true)||!action("Ctrl+C")||!clipboard(2,false)||!location(dst)||!wait([&]{return grid->isVisible()&&address->text()==dst;})||!action("Ctrl+V")||!wait([&]{return find(grid,"a.txt").isValid()&&find(grid,"b.txt").isValid();})){app.exit(302);return;}
+ const auto dropDir=QDir(fixture).filePath("drop");
+ if(!QDir().mkdir(dropDir)||!w.trashDropClipboardFixture(dropDir)){app.exit(306);return;}
  if(!QFile::remove(QDir(dst).filePath("b.txt"))||!location("Trash")||!wait([&]{return trash->isVisible()&&find(trash,"folder").isValid();})){app.exit(303);return;}
  auto folder=find(trash,"folder");trash->selectionModel()->setCurrentIndex(folder,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);if(!QMetaObject::invokeMethod(trash,"doubleClicked",Q_ARG(QModelIndex,folder))||!wait([&]{return grid->isVisible()&&find(grid,"nested.txt").isValid();})||!select(grid,"nested.txt")||!action("Ctrl+X")||!clipboard(1,true)||!location(dst)||!wait([&]{return grid->isVisible()&&address->text()==dst;})||!action("Ctrl+V")||!wait([&]{return find(grid,"nested.txt").isValid();})){app.exit(304);return;}
  if(!location("Trash")||!wait([&]{return trash->isVisible()&&find(trash,"b.txt").isValid();})||!select(trash,"b.txt")||!action("Ctrl+X")||!clipboard(1,true)||!location(dst)||!wait([&]{return grid->isVisible()&&address->text()==dst;})||!action("Ctrl+V")||!wait([&]{return find(grid,"b.txt").isValid();})){app.exit(305);return;}
