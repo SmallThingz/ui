@@ -84,10 +84,20 @@ class NativeMailToolbar @JvmOverloads constructor(
     private var mailboxActions = emptyList<Int>()
     private var mailboxInlineCapacity = -1
 
-    /** Mailbox-only native allocation. AppCompat's screen-width heuristics do not
+    /** Mailbox and selection allocation. AppCompat's screen-width heuristics do not
      * know our retained native heading or its actual measured toolbar width. */
     fun setMailboxActions(searchId: Int? = null, sortId: Int? = null) {
-        val next = listOfNotNull(searchId, sortId).distinct()
+        setMeasuredActions(listOfNotNull(searchId, sortId).distinct())
+    }
+
+    /** Selection commands are built conditionally in priority order. Keep text
+     * commands (including Select all) in overflow even on wide screens. */
+    fun setSelectionActions() {
+        val model = menuModel ?: return
+        setMeasuredActions(visibleItems(model).filter { it.icon != null }.map { it.itemId })
+    }
+
+    private fun setMeasuredActions(next: List<Int>) {
         if (mailboxActions == next) return
         mailboxActions = next
         mailboxInlineCapacity = -1
@@ -291,7 +301,7 @@ class NativeMailToolbar @JvmOverloads constructor(
 
     private fun allocatedItems(model: Menu, visible: List<MenuItem>): List<MenuItem> {
         val allocated = if (mailboxActions.isNotEmpty()) {
-            // Search precedes Sort, Settings remains in the distinct overflow.
+            // Preserve mailbox or batch command priority and a separate overflow.
             // At genuinely narrow widths spill the later action first; do not
             // duplicate inline items in the overflow's retained exclusion set.
             mailboxActions.mapNotNull { id -> visible.firstOrNull { it.itemId == id } }

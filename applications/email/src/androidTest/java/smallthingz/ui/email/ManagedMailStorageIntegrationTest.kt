@@ -53,6 +53,11 @@ class ManagedMailStorageIntegrationTest {
             assertEquals(5L, snapshot.totals[ManagedMailStorage.Category.IMAGES])
             assertEquals(9L, snapshot.totals[ManagedMailStorage.Category.ATTACHMENTS])
             assertEquals(7L, snapshot.totals[ManagedMailStorage.Category.OTHER])
+            for (category in ManagedMailStorage.Category.entries) {
+                val expected = snapshot.items.filter { it.category == category }.sortedByDescending { it.modifiedMillis }
+                assertEquals(expected, snapshot.entries(category))
+            }
+            assertEquals(listOf("recent.txt", "old.txt"), snapshot.entries(ManagedMailStorage.Category.ATTACHMENTS).map { it.label })
             assertEquals(3, snapshot.items.count { it.removable })
             val msg = snapshot.items.single { it.category == ManagedMailStorage.Category.MESSAGES }
             val img = snapshot.items.single { it.category == ManagedMailStorage.Category.IMAGES }

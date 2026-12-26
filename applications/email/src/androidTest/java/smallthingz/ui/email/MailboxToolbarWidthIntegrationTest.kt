@@ -24,6 +24,44 @@ class MailboxToolbarWidthIntegrationTest {
 
     @Test fun hiddenSearchLeavesTheSingleSlotForSort() = checkToolbar(showSearch = false)
 
+    @Test fun selectionActionsSpillInMenuOrderAndReturnAfterResize() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val base = instrumentation.targetContext
+            val context = base.createConfigurationContext(Configuration(base.resources.configuration).apply {
+                fontScale = 2f
+            })
+            val density = context.resources.displayMetrics.density
+            fun px(dp: Int) = (dp * density).roundToInt()
+            val toolbar = NativeMailToolbar(context)
+            toolbar.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            toolbar.navigationIcon = ColorDrawable(android.graphics.Color.WHITE)
+            toolbar.setNavigationOnClickListener { }
+            toolbar.setHeading("123")
+            val ids = listOf(101, 105, 108)
+            ids.forEach { id ->
+                toolbar.menu.add(0, id, 0, "Action $id").apply {
+                    icon = ColorDrawable(android.graphics.Color.WHITE)
+                    setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                }
+            }
+            toolbar.menu.add(0, R.id.select_all, 0, "Select all")
+            toolbar.setSelectionActions()
+            try {
+                for ((width, count) in listOf(360 to 3, 224 to 0, 256 to 1, 320 to 2, 360 to 3)) {
+                    toolbar.measure(View.MeasureSpec.makeMeasureSpec(px(width), View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(px(96), View.MeasureSpec.AT_MOST))
+                    toolbar.layout(0, 0, toolbar.measuredWidth, toolbar.measuredHeight)
+                    assertTrue("count space at ${width}dp", toolbar.folderAnchor.width >= px(96))
+                    assertEquals(ids.take(count), ids.filter { toolbar.findViewById<View>(it) is NativeTopBarAction })
+                    assertTrue(toolbar.canShowOverflowMenu())
+                }
+            } finally {
+                toolbar.close()
+            }
+        }
+    }
+
     private fun checkToolbar(
         fontScale: Float = 1f,
         direction: Int = View.LAYOUT_DIRECTION_LTR,

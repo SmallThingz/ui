@@ -20,6 +20,19 @@ class MessageListProjectionTest {
         .put("owner", JSONArray().put("fixture.invalid").put(owner)).put("warmed", warmed)
     private val labels = listOf("Fixture")
 
+    @Test fun samePageReplayKeepsLocalSelectionButUnrelatedReplacementDropsIt() {
+        val projection = MessageListProjection()
+        val selected = linkedSetOf<Int>()
+        val original = page(row(0, "first", "First"))
+        projection.update(original, "", labels, selected)
+        selected.add(0)
+        projection.update(original, "", labels, selected)
+        assertFalse(projection.update(original, "", labels, selected))
+        assertEquals(setOf(0), selected)
+        projection.update(page(row(0, "first", "First")), "", labels, selected)
+        assertTrue(selected.isEmpty())
+    }
+
     @Test fun searchUpdatesEmptyStateWithoutReprojectingIdenticalInput() {
         val projection = MessageListProjection()
         val selection = linkedSetOf<Int>()

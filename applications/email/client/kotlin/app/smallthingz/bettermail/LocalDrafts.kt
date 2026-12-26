@@ -1,9 +1,11 @@
 package app.smallthingz.bettermail
 
 import android.text.format.DateUtils
+import smallthingz.ui.email.awaitMailDraftRead
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import smallthingz.ui.components.NativeSettingsRow
@@ -12,7 +14,7 @@ import smallthingz.ui.components.NativeTextStyle
 
 /** Local device-only drafts, deliberately separate from an account's IMAP Drafts folder. */
 internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
-    if (model.busy.value || model.localDraftBusy.value || !model.ownsLocalDraft(owner)) return
+    if (!model.ownsLocalDraft(owner)) return
     val rows = column()
     val summary = NativeText(this, palette.pageControls, NativeTextStyle(14f,20f)).apply {
         text = "Saved on this device only. These drafts are not synced to your mail server."
@@ -27,12 +29,24 @@ internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
     rows.addView(status,-1,-2)
     var job: Job? = null
     showPage("Local drafts",rows,route="local-drafts",cleanup={job?.cancel()})
-    fun current() = rows.isAttachedToWindow && model.route=="local-drafts" && model.ownsLocalDraft(owner)
+    fun current(): Boolean {
+        if (!rows.isAttachedToWindow || model.route != "local-drafts") return false
+        if (model.ownsLocalDraft(owner)) return true
+        while (rows.childCount > 2) rows.removeViewAt(2)
+        status.text = "Account changed. Reopen Local drafts."
+        return false
+    }
     fun load() {
         if (job?.isActive == true) return
         job = lifecycleScope.launch {
             try {
+                if (model.busy.value || model.localDraftBusy.value) {
+                    status.text = "Waiting for mail activity to finish…"
+                }
+                if (!awaitMailDraftRead(model.busy, model.localDraftBusy) { current() }) return@launch
+                status.text = "Loading…"
                 val result=model.localDraftRequest("draft-list",owner)
+                ensureActive()
                 if (!current()) return@launch
                 while (rows.childCount>2) rows.removeViewAt(2)
                 val entries=result.getJSONArray("drafts")
@@ -50,6 +64,7 @@ internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
                             job=lifecycleScope.launch {
                                 try {
                                     val opened=model.localDraftRequest("draft-read",owner,item)
+                                    ensureActive()
                                     if(!current())return@launch
                                     val exact=opened.getJSONObject("draft")
                                     check(exact.getString("id")==item.getString("id"))

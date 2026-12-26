@@ -52,10 +52,10 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     }
     // Appearance and interactions are ordinary inline rows, without
     // nested section destinations or section-surface chrome.
-    fun addInline(view: View, title: String) {
+    fun addInline(view: View, title: String, detail: String? = null) {
         view.filterTouchesWhenObscured = true
         body.addView(view, -1, -2)
-        search?.add(title) { view.revealSetting() }
+        search?.add(title, detail) { view.revealSetting() }
     }
     fun toggle(title: String, key: String, initial: Boolean) {
         val state = ToggleState(title, initial, true)
@@ -84,7 +84,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
             field.bind(content.copy(selected = selected))
         }
         cleanup += field
-        addInline(field.view, title)
+        addInline(field.view, title, options.joinToString(" · ", transform = content.optionLabel))
     }
     fun open(action: () -> Unit) {
         if (body.isAttachedToWindow) action()
@@ -119,14 +119,14 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         if(android.os.Build.VERSION.SDK_INT>=37)
             destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
         destination("Storage used", Glyph.Folder) { storageSettings() }
-        val labels = model.accounts.value
+        val labels = model.accounts.value.toList()
         if (labels.isNotEmpty()) {
             val accounts = group()
             (accounts.view.layoutParams as LinearLayout.LayoutParams).topMargin = dp(spacing.stackedGapDp)
             labels.forEachIndexed { index, label ->
                 val user = label.substringBeforeLast(" · ")
                 val host = label.substringAfterLast(" · ")
-                accounts.row(user, host, icon = getDrawable(MailUi.drawable.ic_group)) {
+                val openAccount: () -> Unit = {
                     open {
                         if (model.accounts.value == labels) {
                             model.settingsIndex = index
@@ -134,6 +134,8 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
                         }
                     }
                 }
+                accounts.row(user, host, icon = getDrawable(MailUi.drawable.ic_group), onClick = openAccount)
+                search?.addAccount(user, host, openAccount)
             }
         }
     }

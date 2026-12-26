@@ -27,8 +27,13 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
     internal data class Receipt(val file: File, val stamp: Stamp, val parents: List<Pair<File, DirectoryId>>, val item: Item)
     class Snapshot internal constructor(val items: List<Item>, val partial: Boolean,
                                         internal val owner: Any, internal val receipts: Map<String, Receipt>) {
+        // Index once on the scan worker, so paging never sorts the inventory on the UI thread.
+        private val categories = items.groupBy { it.category }.mapValues { (_, rows) ->
+            rows.sortedByDescending { it.modifiedMillis }
+        }
+        fun entries(category: Category): List<Item> = categories[category].orEmpty()
         val totals: Map<Category, Long> = Category.entries.associateWith { category ->
-            items.asSequence().filter { it.category == category }.fold(0L) { sum, item -> sum.saturated(item.bytes) }
+            entries(category).fold(0L) { sum, item -> sum.saturated(item.bytes) }
         }
         val bytes: Long = totals.values.fold(0L) { sum, size -> sum.saturated(size) }
         companion object { private fun Long.saturated(n: Long): Long = if (n > Long.MAX_VALUE - this) Long.MAX_VALUE else this + n }

@@ -3,6 +3,7 @@ package app.smallthingz.bettermail
 import smallthingz.ui.email.NativeMailToolbar
 import smallthingz.ui.email.NativeSearchView
 import smallthingz.ui.email.NativeMessageItemView
+import smallthingz.ui.email.launchMailAuthorization
 import smallthingz.ui.email.MailAccountCounts
 import smallthingz.ui.email.MessageListProjection
 import smallthingz.ui.email.PassiveNoticeOwnership
@@ -119,7 +120,7 @@ class MainActivity : AppCompatActivity() {
         val recipe = buttons.tonal.copy(surface = buttons.largeRaisedIcon.surface)
         NativeMaterialButtonView(this, recipe, Density(this), actionFonts) {
             if (model.page.value.optBoolean("unified")) {
-                val labels = model.accounts.value
+                val labels = model.accounts.value.toList()
                 val connected = labels.indices.filterNot { labels[it].endsWith(" · Sign in") }
                 if (connected.isEmpty()) accounts()
                 else if (connected.size == 1) model.composeFrom(connected.single())
@@ -224,14 +225,13 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.page.collect {
-                    // The model's current explicit refresh receipt allows
-                    // the projection to rebind exact keys, never old IDs.
-                    if (it === model.page.value) {
-                        if (!it.optBoolean("warmed") && model.refreshSelectionOrigin(it) == null) rows.selection.clear()
-                        render()
-                    }
+                    // Projection owns exact-page replay and refresh identity checks.
+                    if (it === model.page.value) render()
                 } }
-                launch { model.accounts.collect { render() } }
+                launch { model.accounts.collect {
+                    drawer.onAccountsChanged(model.accounts.value)
+                    render()
+                } }
                 launch { model.accountCounts.collect { drawer.refreshAccountCounts() } }
                 launch { model.localDraftBusy.collect { busy -> editor?.enable(!busy) } }
                 launch { model.busy.collect { busy ->
@@ -312,20 +312,15 @@ class MainActivity : AppCompatActivity() {
                 render()
                 val url = Uri.parse(event.getString("authorize"))
                 lifecycleScope.launch {
-                    var launched = false
                     fun visible() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
                         !isFinishing && !isDestroyed
-                    try {
-                        if (url.scheme != "https" || !visible() ||
-                            !OAuthForeground.promoteAndClaimBrowser(this@MainActivity, lease) || !visible()) {
-                            notice("Could not keep sign-in active. Try again.")
-                            return@launch
-                        }
-                        launched = runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }.isSuccess
-                        if (!launched) notice("Cannot open sign-in")
-                    } finally {
-                        if (!launched) model.stopPolling(lease)
-                    }
+                    val launched = launchMailAuthorization(
+                        eligible = { url.scheme == "https" && visible() && OAuthForeground.leases.find(lease) != null },
+                        promote = { OAuthForeground.promoteAndClaimBrowser(this@MainActivity, lease) },
+                        launchBrowser = { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }.isSuccess },
+                        cancelLease = { model.stopPolling(lease) },
+                    )
+                    if (!launched && visible()) notice("Could not open sign-in. Try again.")
                 }
             }
             event.has("editor") -> editor = Composer(this, event.getJSONObject("editor"))
@@ -474,7 +469,7 @@ class MainActivity : AppCompatActivity() {
         if (!reading || rows.selection.isNotEmpty()) refreshListProjection()
         val selecting = !unified && rows.selection.isNotEmpty()
         back.isEnabled = reading || selecting || model.searching
-        if (reading || selecting || !mailbox) toolbar.setMailboxActions()
+        if (reading || !mailbox) toolbar.setMailboxActions()
         toolbar.menu.clear()
         if (reading || selecting || !mailbox) drawer.bind(null, null)
         toolbar.setHeadingView(if (reading) reader().senderHeading else null)
@@ -512,6 +507,7 @@ class MainActivity : AppCompatActivity() {
             if (page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash(entries) }
             action(if (allStarred) "Remove stars" else "Star") { actions.batch(entries, if (allStarred) "unstar" else "star") }
             action("Select all") { rows.items.forEach { rows.selection.add(it.getInt("id")) }; render() }
+            toolbar.setSelectionActions()
         } else if (reading) {
             toolbar.setNavigationIcon(glyph(Glyph.ArrowBack))
             toolbar.navigationContentDescription = "Back"
@@ -685,7 +681,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun accounts() {
-        val labels = model.accounts.value
+        val labels = model.accounts.value.toList()
         if (labels.isEmpty()) return signIn()
         val page = model.page.value
         val unified = page.optBoolean("unified")

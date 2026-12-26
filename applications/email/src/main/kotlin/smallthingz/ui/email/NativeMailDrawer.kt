@@ -78,9 +78,22 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         toolbar.setFolderClickListener(scopedChoice)
     }
 
+    private var openAccounts: MailAccountMenu? = null
+
+    fun onAccountsChanged(current: List<String>) {
+        val menu = openAccounts ?: return
+        if (!menu.matches(current)) {
+            openAccounts = null
+            accountMenu.close()
+            fallbackMenu.close()
+        }
+    }
+
     fun accounts(labels: List<String>, selected: Int, counts: (Int) -> MailAccountCounts,
                  add: () -> Unit, unified: () -> Unit, select: (Int) -> Unit) {
         close()
+        val snapshot = MailAccountMenu(labels)
+        openAccounts = snapshot
         val chooser = if (toolbar.navigationAnchor.isShown) accountMenu else fallbackMenu
         val users = labels.map { it.substringBefore(" · ") }
         val duplicate = users.groupingBy { it }.eachCount()
@@ -96,7 +109,9 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
             else accountOption(previous?.leading ?: avatar(users[i], true), counts(i), previous)
         }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
             if (chooser.admitsInput()) add()
-        }), showSelectionMark = false) { i ->
+        }), showSelectionMark = false, onTerminal = {
+            if (openAccounts === snapshot) openAccounts = null
+        }) { i ->
             if (i == all) unified() else select(i)
         }
     }
@@ -205,6 +220,7 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     }
 
     override fun close() {
+        openAccounts = null
         accountMenu.close()
         fallbackMenu.close()
         folderMenu.close()

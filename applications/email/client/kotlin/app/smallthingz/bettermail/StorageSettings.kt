@@ -3,6 +3,8 @@ package app.smallthingz.bettermail
 import smallthingz.ui.dsl.SettingsSection
 import android.text.format.Formatter
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import smallthingz.ui.email.MailStorageDrilldown
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -22,13 +24,11 @@ internal fun MainActivity.storageSettings() {
     val categoryColors = ManagedMailStorage.Category.entries.map { EmailStorageChart.categoryColor(it.ordinal, colors) }
     val spacing = NativeUiAppearance.Default.settingsSelectors.retentionSection
     var current: ManagedMailStorage.Snapshot? = null
-    var category: ManagedMailStorage.Category? = null
-    var page = 0
+    val drilldown = MailStorageDrilldown<ManagedMailStorage.Category>()
     var working = true
     var closed = false
     var job: Job? = null
     var confirmation: MailSheet? = null
-    val pageSize = 40
     fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
     fun group() = SettingsSection(body.context, colors, recipe).also {
         body.addView(it.view, LinearLayout.LayoutParams(-1, -2).apply {
@@ -36,6 +36,10 @@ internal fun MainActivity.storageSettings() {
         })
     }
     lateinit var render: () -> Unit
+    fun navigate() {
+        render()
+        (body.parent as? ScrollView)?.scrollTo(0, 0)
+    }
     fun refresh() {
         if (closed) return
         working = true
@@ -92,46 +96,47 @@ internal fun MainActivity.storageSettings() {
             "Partial inventory • at least ${size(snapshot.bytes)}" else "Logical file sizes in managed storage",
             if (!working && snapshot != null && !snapshot.partial) size(snapshot.bytes) else null)
         if (snapshot != null) {
-            val chart = EmailStorageChart(body.context).apply {
-                bind(ManagedMailStorage.Category.entries.map { snapshot.totals.getValue(it) }, colors, categoryColors)
-            }
-            body.addView(chart, LinearLayout.LayoutParams(-1, dp(144)))
-            val categories = group()
-            for (entry in ManagedMailStorage.Category.entries) {
-                val count = snapshot.items.count { it.category == entry }
-                val quantity = when (count) {
-                    0 -> if (snapshot.partial) "No items found in partial scan" else "No items"
-                    1 -> "1 item"
-                    else -> "$count items"
+            val selected = drilldown.category
+            if (selected == null) {
+                val chart = EmailStorageChart(body.context).apply {
+                    bind(ManagedMailStorage.Category.entries.map { snapshot.totals.getValue(it) }, colors, categoryColors)
                 }
-                categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
-                    icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
-                    onClick = if (!working) ({ category = entry; page = 0; render() }) else null)
-            }
-            val selected = category
-            if (selected != null) {
-                val entries = snapshot.items.filter { it.category == selected }.sortedByDescending { it.modifiedMillis }
-                val last = ((entries.size - 1).coerceAtLeast(0)) / pageSize
-                page = page.coerceIn(0, last)
+                body.addView(chart, LinearLayout.LayoutParams(-1, dp(144)))
+                val categories = group()
+                for (entry in ManagedMailStorage.Category.entries) {
+                    val count = snapshot.entries(entry).size
+                    val quantity = when (count) {
+                        0 -> if (snapshot.partial) "No items found in partial scan" else "No items"
+                        1 -> "1 item"
+                        else -> "$count items"
+                    }
+                    categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
+                        icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
+                        onClick = if (!working) ({ drilldown.open(entry); navigate() }) else null)
+                }
+            } else {
+                val entries = snapshot.entries(selected)
+                val page = drilldown.window(entries)
                 val items = group()
                 items.row(selected.label, if (entries.isEmpty()) {
                     if (snapshot.partial) "No items found in partial scan" else "No items"
-                } else "Showing ${page * pageSize + 1}–${minOf(entries.size, (page + 1) * pageSize)} of ${entries.size}")
-                items.row("Hide items", onClick = { category = null; page = 0; render() })
-                entries.drop(page * pageSize).take(pageSize).forEach { item ->
-                    val date = android.text.format.DateFormat.getDateFormat(this).format(Date(item.modifiedMillis))
+                } else "Showing ${page.start + 1}–${page.end} of ${page.total}", size(snapshot.totals.getValue(selected)))
+                items.row("All categories", onClick = { drilldown.back(); navigate() })
+                val dateFormat = android.text.format.DateFormat.getDateFormat(this)
+                page.rows.forEach { item ->
+                    val date = dateFormat.format(Date(item.modifiedMillis))
                     val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"
                     items.row(item.label, detail, size(item.bytes), onClick = if (!working && item.removable) ({ confirm(item, snapshot) }) else null)
                 }
-                if (page > 0) items.row("Previous items", onClick = { --page; render() })
-                if (page < last) items.row("Next items", onClick = { ++page; render() })
+                if (page.hasPrevious) items.row("Previous items", onClick = { drilldown.move(-1); navigate() })
+                if (page.hasNext) items.row("Next items", onClick = { drilldown.move(1); navigate() })
             }
         }
         val info = group()
         info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected.")
         info.row("Refresh storage", onClick = if (!working) ({ refresh() }) else null)
     }
-    showPage("Storage", body, "storage", onBack = { settings() }) {
+    showPage("Storage", body, "storage", onBack = { if (drilldown.back()) navigate() else settings() }) {
         closed = true
         confirmation?.dismiss()
         confirmation = null

@@ -12,6 +12,7 @@ import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.email.NativeSearchView
+import smallthingz.ui.email.MailSettingResult as Result
 
 internal fun View.revealSetting() {
     post {
@@ -28,7 +29,6 @@ internal fun View.revealSetting() {
 
 internal class SettingsSearch(private val ui: MainActivity, private val body: LinearLayout) :
     NativeSearchView.OnQueryTextListener, MenuItem.OnActionExpandListener, AutoCloseable {
-    private data class Result(val title: String, val detail: String?, val open: () -> Unit)
     private val entries = mutableListOf<Result>()
     private val history = SettingsSearchHistory(ui)
     private val editor = NativeSearchView(ui).apply { queryHint = "Search settings" }
@@ -43,7 +43,11 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
     private var active = false
 
     fun add(title: String, detail: String? = null, action: () -> Unit) {
-        entries += Result(title, detail, action)
+        entries += Result(title, detail, open = action)
+    }
+
+    fun addAccount(user: String, host: String, action: () -> Unit) {
+        entries += Result(user, host, account = true, open = action)
     }
 
     fun attach() {
@@ -85,13 +89,7 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
         return true
     }
 
-    private fun matches(query: String): List<Result> {
-        val words = query.split(Regex("""\s+"""))
-        return entries.filter { entry ->
-            val text = entry.title + " " + entry.detail.orEmpty()
-            words.all { text.contains(it, ignoreCase = true) }
-        }
-    }
+    private fun matches(query: String) = entries.filter { it.matches(query) }
 
     private fun refresh() {
         val query = editor.query.toString().trim()
@@ -113,8 +111,7 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
                 if (active && body.isAttachedToWindow) {
                     if (query.isEmpty()) result.open()
                     else if (collapse()) {
-                        history.remember(query)
-                        result.open()
+                        result.activate(query, history::remember)
                     }
                 }
             })

@@ -19,6 +19,17 @@ class MailboxPresentationTest {
         assertFalse(shouldStackMailHeader(112, 14f) { error("unnecessary text measurement") })
     }
 
+    @Test fun selectionReservesCountAndOverflowBeforeThreeBatchActions() {
+        for (density in listOf(1f, 1.5f, 2.625f, 3f)) {
+            val heading = mailboxHeadingWidth(density, 2f)
+            val slot = (48 * density).toInt()
+            for ((width, expected) in listOf(360 to 3, 224 to 0, 256 to 1, 320 to 2, 360 to 3)) {
+                val available = ((width - 8) * density).toInt() - heading
+                assertEquals(expected, mailboxSlots(available, slot, navigation = true, actions = 3))
+            }
+        }
+    }
+
     @Test fun reserveNavigationAndOverflowBeforeInlineActions() {
         for (d in 1..4) {
             val regular = mailboxHeadingWidth(d.toFloat(), 1f)
