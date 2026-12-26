@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      APPROVED_SOURCE_COMMIT: 5f01e9c177b63785e2470c8d90b097ee0b46f17b
-      APPROVED_SOURCE_TREE: fbf1f4dc222ee3f7b59dd05a03205309edfe2e37
-      APPROVED_INPUT_MANIFEST: d95aa830547db9473b03a5b61ffd91f0de9431cb6851f4767c7ef535e4aef59c
-      APPROVED_COLLECTOR: 68355e64a72c262092bfb5157adc778b964d846638a771ddbef0aa209eff2fab
+      APPROVED_SOURCE_COMMIT: 7fdbe5293eaafcdd396ed324b473dfbe49bc02e8
+      APPROVED_SOURCE_TREE: 06156ecfd7626f9d1fb3f98f9eee891f090bcea6
+      APPROVED_INPUT_MANIFEST: 64e7c1d43328c8e42baa7c3c19aada565e7aeb2949aaf3bf73f8de488750edac
+      APPROVED_COLLECTOR: e0ab3f5fe18f5f4016507f600be5b2eb8a895fbb033e3ad4ec9c733524aeb97d
     steps:
       - name: Require explicit public manual configure only
         shell: bash
@@ -52,14 +52,14 @@ jobs:
           mkdir -m700 "$work/input" "$work/host" "$work/out" "$work/out/evidence"
           # These literal source anchors are populated only after independent
           # review of the complete public source commit and exact recipe.
-          git show "$APPROVED_SOURCE_COMMIT:$path/configure-input-v2.sha256" >"$work/input/input.sha256"
+          git show "$APPROVED_SOURCE_COMMIT:$path/configure-input-v3.sha256" >"$work/input/input.sha256"
           printf '%s  %s\n' "$APPROVED_INPUT_MANIFEST" "$work/input/input.sha256"|sha256sum --strict -c -
           for f in configure.sh closure319.txt closure-signed319.txt PKGBUILD.arch dev.conf qt6-base-cflags.patch qt6-base-nostrip.patch 11155d6.patch rebased.patch qt6-itemview-native-edge-autoscroll-v2.patch prior-config-flags.txt prior-config-headers.txt base166.txt exclude17.txt;do
-            source_name="$f"; [[ "$f" != configure.sh ]]||source_name=configure-v7.sh
+            source_name="$f"; [[ "$f" != configure.sh ]]||source_name=configure-v8.sh
             git show "$APPROVED_SOURCE_COMMIT:$path/recipe/$source_name" >"$work/input/$f"
           done
           (cd "$work/input";sha256sum --strict -c input.sha256)
-          git show "$APPROVED_SOURCE_COMMIT:$path/recipe/collect-configure-v5.py" >"$work/collector.py"
+          git show "$APPROVED_SOURCE_COMMIT:$path/recipe/collect-configure-v6.py" >"$work/collector.py"
           printf '%s  %s\n' "$APPROVED_COLLECTOR" "$work/collector.py"|sha256sum --strict -c -
           cp "$work/input/input.sha256" "$work/host/input.sha256"
           printf '%s %s\n' "$APPROVED_SOURCE_COMMIT" "$APPROVED_SOURCE_TREE" >"$work/host/source.pin"
