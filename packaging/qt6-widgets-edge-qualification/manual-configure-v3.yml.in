@@ -1,0 +1,107 @@
+name: Manual QtWidgets native edge qualification (configure only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qtwidgets-native-edge-configure
+  cancel-in-progress: false
+jobs:
+  configure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APPROVED_SOURCE_COMMIT: REVIEWED_PUBLIC_SOURCE_COMMIT
+      APPROVED_SOURCE_TREE: REVIEWED_PUBLIC_SOURCE_TREE
+      APPROVED_INPUT_MANIFEST: REVIEWED_LITERAL_INPUT_MANIFEST
+      APPROVED_COLLECTOR: REVIEWED_LITERAL_COLLECTOR_SHA
+    steps:
+      - name: Require explicit public manual configure only
+        shell: bash
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = SmallThingz/ui
+          test "$GITHUB_REPOSITORY_ID" = 1431360510
+          test "$GITHUB_REF" = refs/heads/main
+          test "$IS_PRIVATE" = false
+          test "$RUNNER_KIND" = github-hosted
+          [[ "$APPROVED_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ && "$APPROVED_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$APPROVED_INPUT_MANIFEST" =~ ^[0-9a-f]{64}$ && "$APPROVED_COLLECTOR" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.APPROVED_SOURCE_COMMIT }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Exact trusted recipe projection and real resource gate
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$APPROVED_SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$APPROVED_SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          path=packaging/qt6-widgets-edge-qualification
+          work=$(mktemp -d "$RUNNER_TEMP/qtwidgets-configure.XXXXXXXX")
+          mkdir -m700 "$work/input" "$work/host" "$work/out" "$work/out/evidence"
+          # These literal source anchors are populated only after independent
+          # review of the complete public source commit and exact recipe.
+          git show "$APPROVED_SOURCE_COMMIT:$path/configure-input-v3.sha256" >"$work/input/input.sha256"
+          printf '%s  %s\n' "$APPROVED_INPUT_MANIFEST" "$work/input/input.sha256"|sha256sum --strict -c -
+          for f in configure.sh closure319.txt closure-signed319.txt PKGBUILD.arch dev.conf qt6-base-cflags.patch qt6-base-nostrip.patch 11155d6.patch rebased.patch qt6-itemview-native-edge-autoscroll-v2.patch prior-config-flags.txt prior-config-headers.txt base166.txt exclude17.txt;do
+            source_name="$f"; [[ "$f" != configure.sh ]]||source_name=configure-v8.sh
+            git show "$APPROVED_SOURCE_COMMIT:$path/recipe/$source_name" >"$work/input/$f"
+          done
+          (cd "$work/input";sha256sum --strict -c input.sha256)
+          git show "$APPROVED_SOURCE_COMMIT:$path/recipe/collect-configure-v6.py" >"$work/collector.py"
+          printf '%s  %s\n' "$APPROVED_COLLECTOR" "$work/collector.py"|sha256sum --strict -c -
+          cp "$work/input/input.sha256" "$work/host/input.sha256"
+          printf '%s %s\n' "$APPROVED_SOURCE_COMMIT" "$APPROVED_SOURCE_TREE" >"$work/host/source.pin"
+          { df -Pk "$work"; grep '^MemAvailable:' /proc/meminfo; nproc; } >"$work/host/host-resources.log"
+          [[ $(df -Pk "$work"|awk 'END{print $4}') -ge 31457280 && $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) -ge 8388608 && $(nproc) -ge 4 ]]
+          printf 'work=%s\n' "$work" >>"$GITHUB_OUTPUT"
+      - name: Configure only and query actual native dependency graph
+        shell: bash
+        env:
+          WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          set -euo pipefail
+          umask 077
+          image=docker.io/archlinux/archlinux@sha256:613150716391086bf7646b7d88e1db59ce11b4f608cb9f78c5b0ea1a77431181
+          docker pull "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' >"$WORK/host/image-digests.log"
+          grep -Fq sha256:613150716391086bf7646b7d88e1db59ce11b4f608cb9f78c5b0ea1a77431181 "$WORK/host/image-digests.log"
+          rc=0
+          docker run --rm --init --pull never --security-opt=no-new-privileges --memory=8g --memory-swap=8g --cpus=4 --shm-size=512m \
+            --mount "type=bind,src=$WORK/input,dst=/input,readonly" \
+            --mount "type=bind,src=$WORK/out,dst=/out" \
+            --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)" \
+            "$image" /usr/bin/bash /input/configure.sh bootstrap >"$WORK/host/container.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" >"$WORK/host/container.status"
+          test "$rc" = 0
+      - name: Validate bounded configure receipts after container retirement
+        id: collect
+        if: always() && steps.prepare.outputs.work != ''
+        env:
+          WORK: ${{ steps.prepare.outputs.work }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$APPROVED_COLLECTOR" "$WORK/collector.py"|sha256sum --strict -c -
+          python3 -I -B "$WORK/collector.py" "$WORK"
+          printf 'validated=true\n' >>"$GITHUB_OUTPUT"
+      - name: Preserve reviewed graph and resource receipts (no package or library)
+        if: always() && steps.collect.outputs.validated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qtwidgets-configure-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.work }}/upload/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

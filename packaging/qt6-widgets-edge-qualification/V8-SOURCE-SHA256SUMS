@@ -1,0 +1,5 @@
+1d06dc9d57c246826538952a673b5b1fb00e5d285acfb5dcb0756a11d3702327  ./V8-BOOTSTRAP.md
+64e7c1d43328c8e42baa7c3c19aada565e7aeb2949aaf3bf73f8de488750edac  ./configure-input-v3.sha256
+517f1fa9613c3041ab5288dd5270762e4e167a8846dde6150283c9f3fcc3b3dc  ./manual-configure-v3.yml.in
+e0ab3f5fe18f5f4016507f600be5b2eb8a895fbb033e3ad4ec9c733524aeb97d  ./recipe/collect-configure-v6.py
+16f70a2b86062aa95e74ac1d0a12ca3842bbdb0b7c36e3ee468f79260bc6f49e  ./recipe/configure-v8.sh
