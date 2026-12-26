@@ -1,0 +1,230 @@
+name: Public Arch artifact qualification
+on:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: public-arch-artifact-${{ github.repository_id }}
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # Fixed reviewed build plan, independent of the later manual-dispatch caller
+    # commit. This exact source was frozen and independently reviewed before
+    # this allowlist was populated. A later manual caller never changes it.
+    env:
+      APPROVED_COMMIT: e5367f50a7e4d6706c47c670edbb4517c800075c
+      APPROVED_TREE: aa1bf1f31983de480e5990eb40ad5c7c142284d6
+      APPROVED_TREE_MANIFEST: 2f29ea59929126754fa32f259cdc772f0bc15c356ddfa1b917ee0a019f3b1bfe
+      APPROVED_PKGBUILD: 0cb77f92c552590ece2f85c54d05b9f74802e043d4baf42a50dcfb0d91985d34
+      APPROVED_SRCINFO: e6e6fdfe4e357fdd2d9a8f66d4b7fed074ad5424fc42cc6db7bcb0d82cfc6af8
+      APPROVED_LOCK: ff449029b3cb644977489ce8b49e75d7be46a65e83deb14513a5fddcf68de16a
+      APPROVED_UI_PIN: 461a730f3fb05f42aa6eacdb31ea2fc4d69331e387d9b96feb247a11ba3224f4
+      APPROVED_RECIPE: bf222c7106b86469c030162ce51706ffecacf7c62793000c803e45f50528ae5e
+      APPROVED_CLOSURE: e67b0ad5ba7432e3184484b04bacac310eff75c8f981449591adb7962ef7fc78
+      APPROVED_VERIFIER: a392c5eb0cde70b8ef824a7c1a0248aca37f12aa0dea1d707b41fec696592092
+    steps:
+      - name: Require manually dispatched public consumer main
+        shell: bash
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$IS_PRIVATE" = false
+          test "$RUNNER_KIND" = github-hosted
+          test "$GITHUB_REPOSITORY" = ItsMeSamey/myfm
+          test "$GITHUB_REPOSITORY_ID" = 1508178492
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          for v in APPROVED_COMMIT APPROVED_TREE; do
+            [[ "${!v}" =~ ^[0-9a-f]{40}$ ]]
+          done
+          for v in APPROVED_TREE_MANIFEST APPROVED_PKGBUILD APPROVED_SRCINFO APPROVED_LOCK APPROVED_UI_PIN APPROVED_RECIPE APPROVED_CLOSURE APPROVED_VERIFIER; do
+            [[ "${!v}" =~ ^[0-9a-f]{64}$ ]]
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.APPROVED_COMMIT }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Project exact tracked source and isolated output
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$APPROVED_TREE"
+          # These are reviewed literal trust anchors, not hashes calculated
+          # from whichever scripts a new caller commit happens to contain.
+          printf '%s  %s\n' "$APPROVED_PKGBUILD" PKGBUILD "$APPROVED_SRCINFO" .SRCINFO "$APPROVED_LOCK" ui.lock "$APPROVED_UI_PIN" ci/ui-selection.pin "$APPROVED_RECIPE" ci/myfm-arch-qualification.sh "$APPROVED_CLOSURE" ci/arch-package-closure.txt "$APPROVED_VERIFIER" ci/verify-source.py | sha256sum --strict -c -
+          test -z "$(git status --porcelain --untracked-files=all)"
+          work=$(mktemp -d "$RUNNER_TEMP/myfm-qualification.XXXXXXXX")
+          mkdir "$work/input" "$work/host" "$work/out" "$work/out/evidence" "$work/out/package"
+          git ls-tree -r "$APPROVED_COMMIT" > "$work/input/source.git-tree"
+          test "$(wc -l < "$work/input/source.git-tree")" -eq 272
+          printf '%s  %s\n' "$APPROVED_TREE_MANIFEST" "$work/input/source.git-tree" | sha256sum --strict -c -
+          git rev-parse "$APPROVED_COMMIT^{tree}" > "$work/input/source.tree"
+          printf '%s\n' "$APPROVED_COMMIT" > "$work/input/source.commit"
+          git archive --format=tar "$APPROVED_COMMIT" > "$work/input/source.tar"
+          for f in myfm-arch-qualification.sh verify-source.py arch-package-closure.txt ui-selection.pin; do
+            git show "$APPROVED_COMMIT:ci/$f" > "$work/input/$f"
+          done
+          (cd "$work/input"; sha256sum source.git-tree source.tree source.commit source.tar myfm-arch-qualification.sh verify-source.py arch-package-closure.txt ui-selection.pin > input.sha256)
+          # Root-facing bytes must match the reviewed independent anchors.
+          (cd "$work/input";printf '%s  %s\n' "$APPROVED_RECIPE" myfm-arch-qualification.sh "$APPROVED_CLOSURE" arch-package-closure.txt "$APPROVED_VERIFIER" verify-source.py "$APPROVED_UI_PIN" ui-selection.pin|sha256sum --strict -c -)
+          cp "$work/input/"{source.commit,source.tree,input.sha256} "$work/host/"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+      - name: Build and run supported deterministic tests in ordinary Arch container
+        shell: bash
+        env:
+          WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          set -euo pipefail
+          umask 077
+          image=docker.io/archlinux/archlinux@sha256:613150716391086bf7646b7d88e1db59ce11b4f608cb9f78c5b0ea1a77431181
+          [[ "$(df -Pk "$WORK" | awk 'END{print $4}')" -ge 8388608 ]]
+          docker pull "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' | tee "$WORK/host/image-digests.log"
+          grep -Fq 'sha256:613150716391086bf7646b7d88e1db59ce11b4f608cb9f78c5b0ea1a77431181' "$WORK/host/image-digests.log"
+          rc=0
+          docker run --rm --init --pull never --security-opt=no-new-privileges --memory=10g --cpus=4 --shm-size=512m \
+            --mount "type=bind,src=$WORK/input,dst=/input,readonly" \
+            --mount "type=bind,src=$WORK/out,dst=/out" \
+            --env "BUILD_UID=$(id -u)" --env "BUILD_GID=$(id -g)" \
+            "$image" /usr/bin/bash /input/myfm-arch-qualification.sh bootstrap \
+            >"$WORK/host/container.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" >"$WORK/host/container.status"
+          test "$rc" = 0
+      - name: Validate and copy bounded host artifacts after container retirement
+        id: collect
+        if: always() && steps.prepare.outputs.work != ''
+        shell: bash
+        env:
+          WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          set -euo pipefail
+          # No container-provided scripts or manifest paths are executed/used.
+          # Source, image, container stdout and exit status live exclusively in
+          # the never-mounted host directory. Only the collector reads /out.
+          # Trusted host collector creates a new unmounted artifact directory
+          # only after ordinary container invocation has returned.
+          python3 -I -B - "$WORK" <<'PY'
+          import pathlib as P, os, stat, sys, hashlib
+          base=P.Path(sys.argv[1])
+          uid=os.getuid()
+          def owned_dir(name,parent=None):
+              fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
+              st=os.fstat(fd)
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077
+              return fd
+          root=owned_dir(base)
+          host=owned_dir('host',root)
+          mounted=owned_dir('out',root)
+          ev=owned_dir('evidence',mounted)
+          packages=owned_dir('package',mounted)
+          expected_host={'source.commit','source.tree','input.sha256','image-digests.log','container.log','container.status'}
+          expected=set("""
+          resource.log pkg-db.log pkg-db.sha256.log pkg-install.log toolchain-closure.log source-verify.log
+          tools.log actual.SRCINFO ui-archive.log ui-module.digest stage-ui.log cargo-fetch.log
+          core-static-build.log retained-myfm-core retained-libmyfm_ui.a core-static.sha256 core-test.jsonl core-test-build.log
+          usage-test.jsonl usage-test-build.log qmake.log qt-build.log retained-myfm gui.sha256
+          task-panel-build.log grid-build.log lease-build.log unqualified.txt
+          myfm.dynamic myfm.ldd myfm-core.dynamic myfm-core.ldd package.log package.BUILDINFO actual-package-closure.txt qualification.status
+          """.split())
+          tags="""self_copy-controlled_tests delete-tests copy_child_wait_tests self_copy operation_tasks
+          controlled_regular_copy controlled_directory unknown_copy_progress partial_transfer_invalidation
+          refresh_reuses_sorted_slots_and_handles_external_entries checked_pause_before_resolution_waits_for_verified_begin
+          explicit_stop_rejects_late_parent_listing_without_losing_child task-panel grid-interaction archive-retirement
+          ui_grid_gesture ui_history_selection ui_mtp_navigation ui_tab_identity ui_chrome_scale ui_vow_chrome
+          ui_menu_geometry ui_sidebar_narrow ui_system_palette ui_surface_palette properties-drafts""".split()
+          expected.update(t+s for t in tags for s in ('.log','.status'))
+          pkg='itsmesamey.myfm-0.1.0-55-x86_64.pkg.tar.zst'
+          def members(d,allowed):
+              names=set(os.listdir(d))
+              assert names<=allowed and len(names)<=128,(names-allowed)
+              return names
+          host_found=members(host,expected_host)
+          found=members(ev,expected)
+          packages_found=members(packages,{pkg,'SHA256SUMS'})
+          assert host_found
+          # Use opened identity, exact direct leaf paths only, no aliases.
+          total=0
+          def read(d,name,limit):
+              global total
+              before=os.stat(name,dir_fd=d,follow_symlinks=False)
+              def regular(st):
+                  return (stat.S_ISREG(st.st_mode) and st.st_uid==uid and st.st_nlink==1
+                          and stat.S_IMODE(st.st_mode) in (0o600,0o644) and 0<=st.st_size<=limit)
+              def identity(st):
+                  return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+              assert regular(before)
+              fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d)
+              with os.fdopen(fd,'rb') as f:
+                  a=os.fstat(f.fileno())
+                  assert regular(a) and identity(a)==identity(before)
+                  data=f.read(limit+1)
+                  b=os.fstat(f.fileno())
+                  assert len(data)==a.st_size and identity(b)==identity(a) and identity(os.stat(name,dir_fd=d,follow_symlinks=False))==identity(a)
+              total+=len(data);assert total<=128*1024*1024
+              return data
+          blobs={}
+          for name in sorted(host_found):
+              blobs[name]=read(host,name,8*1024*1024)
+          for name in sorted(found):
+              limit=32*1024*1024 if name.startswith('retained-') else 8*1024*1024
+              blobs[name]=read(ev,name,limit)
+          success=blobs.get('container.status')==b'0\n'
+          pkg_data=None
+          if success:
+              assert found==expected and host_found==expected_host and packages_found=={pkg,'SHA256SUMS'},(expected-found,expected_host-host_found,packages_found)
+              assert blobs['qualification.status']==b'SUPPORTED_OFFSCREEN_PASS\n'
+              assert all(blobs[t+'.status']==b'0\n' for t in tags)
+              assert blobs['source.commit']==(os.environ['APPROVED_COMMIT']+'\n').encode()
+              assert blobs['source.tree']==(os.environ['APPROVED_TREE']+'\n').encode()
+              pkg_data=read(packages,pkg,32*1024*1024)
+              checksum=read(packages,'SHA256SUMS',4096)
+              assert checksum==(hashlib.sha256(pkg_data).hexdigest()+'  '+pkg+'\n').encode()
+          else:
+              # Never upload a failed or incomplete package. On a failed
+              # invocation validate any package-directory entries before
+              # retaining the available known evidence subset.
+              for name in sorted(packages_found):
+                  read(packages,name,32*1024*1024 if name==pkg else 4096)
+          out=base/'upload'
+          out.mkdir(mode=0o700)
+          def write(d,name,data):
+              with (d/name).open('xb') as f:f.write(data)
+          evidence=out/'evidence';evidence.mkdir(mode=0o700)
+          for name,data in blobs.items():write(evidence,name,data)
+          write(evidence,'HOST_SHA256SUMS', ''.join(hashlib.sha256(blobs[n]).hexdigest()+'  '+n+'\n' for n in sorted(blobs)).encode())
+          if pkg_data is not None:
+              dest=out/'package';dest.mkdir(mode=0o700)
+              write(dest,pkg,pkg_data)
+              write(dest,'SHA256SUMS',checksum)
+          print('HOST_ARTIFACT_ALLOWLIST_PASS',len(blobs),total,'package',success)
+          PY
+          printf 'validated=true\n' >> "$GITHUB_OUTPUT"
+      - name: Preserve qualification evidence and completed build outputs
+        if: always() && steps.collect.outputs.validated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: myfm-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.work }}/upload/evidence/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Return artifact only (not release/native qualification)
+        if: success() && steps.collect.outputs.validated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: myfm-arch-artifact-${{ env.APPROVED_COMMIT }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.work }}/upload/package/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
