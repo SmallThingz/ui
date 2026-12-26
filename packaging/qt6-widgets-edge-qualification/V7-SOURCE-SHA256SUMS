@@ -1,0 +1,8 @@
+cda72c610b22b6bedebf307f6b1419cfa3a0e4aee90506566cc1293904a293af  ./V7-BOOTSTRAP.md
+d95aa830547db9473b03a5b61ffd91f0de9431cb6851f4767c7ef535e4aef59c  ./configure-input-v2.sha256
+b973c78d758058d89c14a287d36dae7448a1c0e23aff65cb519c26e522fbe986  ./manual-configure-v2.yml.in
+b53bf3e779662976098a66d348f1a46031a328406df130e2fba7fccb9e016b4b  ./prior-image-proof.txt
+d8ab4212ef78c63da26675c482ab484666866468d98b59a01b3fbe662d405415  ./recipe/base166.txt
+68355e64a72c262092bfb5157adc778b964d846638a771ddbef0aa209eff2fab  ./recipe/collect-configure-v5.py
+0007a62c0366ccac59578826b8d72c7fac2e499b048cce00a7586853e7749c09  ./recipe/configure-v7.sh
+d0f4fceba787c162274a46d53bcc16ae4a7d99b4c410deeedff0f8ebf201595c  ./recipe/exclude17.txt

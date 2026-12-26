@@ -1,0 +1,9 @@
+# Configure-only bootstrap V7
+
+The first public run 52004141086 (attempt 1) failed before any signed package download or Qt source/configure. Its immutable retained receipt is 6d45871bfc0482c5f074f9bf61260275f76d7601b1e1485cbe63dadc22120eab. The resource gate passed and no target compile occurred.
+
+Both previous MyFM CI runs used the identical immutable public Arch image. Their actual package transactions recorded 166 unchanged installed packages and 181 new installations, no replacement/upgrade/downgrade/removal, with exact final 347-member closures; see prior-image-proof.txt. Seventeen image packages are not present in the previously accepted signed historical Qt 319-member closure. The original unconditional subset admission therefore cannot pass.
+
+The V7 recipe validates the complete exact 166-entry initial package inventory, 319 target names, and 17 exclusions, then uses the documented pacman -R --print dependency-checked plan; only the exact 17 planned name/version rows are eligible for removal with ordinary pacman -R. It refuses any additional target or dependency failure, with no cascade, recursive removal, force, ignore, disabled scripts, or alternative privilege. After verifying the exact remaining 149 rows, it verifies and reinstalls each signed 319 package archive, then requires the same exact previously accepted final toolchain closure. All operations occur solely in the same disposable ordinary public runner container. No host or user package is touched. New bounded receipts expose the precise gate and transaction outcome. The 8GiB configure-only guard, no swap, CPU4, disk and source/patch/flag/epoch pins, no library/package artifact, and held 16GiB full-target guard are unchanged. The earlier inert recipe and actual workflow/run receipt remain immutable in history; this V7 source is not activated or run.
+
+Pacman reference: https://man.archlinux.org/man/pacman.8 (transaction print, removal and dependency semantics).
