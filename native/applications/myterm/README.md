@@ -1,8 +1,18 @@
 # MyTerm Qt frontend
 
-MIT, from ItsMeSamey/MyTerm 937191aad7524207853e4f7981e5e133e4ca741f.
-Include qt/widgets.pri and this directory's myterm.pri from the app project.
-The app provides myterm.h, myterm_ui.h and the Rust static
-library. The renderer fragments compile inside the frontend translation unit
-to preserve access to private pane state. Keep the optional Qt Wayland helper
-on its existing private ABI gate. Run MyTerm's tests against the paired app.
+MIT; authoritative frontend imported from
+ItsMeSamey/myterm f1e755ba6a0060e0804913a6a94e0d3b81a37b8f.
+The sole intentional frontend source delta is the live preview readiness
+and exact visible paint coverage receipt, which requires the app's
+`myterm_preview_generation` nonblocking C ABI. Other transferred frontend
+sources and the icon remain byte-identical.
+The terminal app owns its Rust core, C ABI headers, build and package policy.
+
+Include this directory's `myterm.pri` from the app's qmake project and add
+`qt/include` from the verified shared archive plus the app's ABI include
+directory. The app supplies the Rust static library. Terminal glyphs and
+ANSI colors remain app-specific Qt rendering; native desktop chrome uses
+the shared DesktopUi. Keep the optional `wayland_trim.pro` on its existing
+exact Qt private-ABI gate. The app also packages the identical
+`myterm.svg` from this directory. Run MyTerm's native tests against the
+same pinned shared source closure; no duplicate app-local UI is required.
