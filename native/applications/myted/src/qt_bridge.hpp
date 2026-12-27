@@ -5,6 +5,17 @@
 #include <QLockFile>
 #include <QtWidgets>
 #include <QtConcurrent>
+#include <QStringConverter>
+// Rust supplies length-delimited native text, not encoded file streams.
+// Qt's fromUtf16/fromUtf8 strip initial BOMs (and UTF-16 may byte-swap).
+inline QString textFromNativeUtf16(const ushort *data,size_t len){
+    return QString(reinterpret_cast<const QChar*>(data),qsizetype(len));
+}
+inline QString textFromUtf8Payload(const char *data,size_t len){
+    QStringDecoder decoder(QStringDecoder::Utf8,
+        QStringConverter::Flag::ConvertInitialBom|QStringConverter::Flag::Stateless);
+    return decoder(QByteArrayView(data,qsizetype(len)));
+}
 struct Bytes {
     const char *ptr;
     size_t len;
@@ -31,7 +42,7 @@ struct Search {
             auto &out = *static_cast<SearchResult *>(ctx);
             out.count = count;
             if (n) out.ranges = QList<int>(ranges, ranges + n);
-            if (size) out.output = QString::fromUtf8(data, size);
+            if (size) out.output = textFromUtf8Payload(data,size);
         };
         const auto start=cursor.isNull()?0:cursor.selectionStart(),end=cursor.isNull()?0:cursor.selectionEnd();
         // Invalid UTF-16 follows Qt's original UTF-8 replacement behavior.

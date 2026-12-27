@@ -257,6 +257,65 @@ public:
         if(page->toPlainText()!="ac\n"||page->textCursor().position()!=1||!mapped.seek(0)||mapped.readAll()!="abc\n")return false;
         fprintf(stderr,"PHYSICAL_DELETE PASS native-payload, keypad, word/selection, grapheme, UTF16 text/IME and mapped page\n");return true;
     }
+    bool nativeTextPayloadSmoke(){
+        Editor e;e.resize(600,240);e.highlight->overrideLanguage="Plain Text";
+        e.show();QApplication::processEvents();
+        const auto reset=[&](const QString &s,QList<Selection> cursors){
+            e.setPlainText(s);e.selectMatches(std::move(cursors));
+        };
+        for(const QChar marker:{QChar(0xfeff),QChar(0xfffe)}){
+            const QString payload=QString(marker)+"x";
+            reset("ab",{{1,1}});
+            QKeyEvent key(QEvent::KeyPress,Qt::Key_unknown,Qt::NoModifier,payload);
+            QApplication::sendEvent(&e,&key);
+            if(e.toPlainText()!="a"+payload+"b"||e.textCursor().position()!=3)return false;
+            e.undo();if(e.toPlainText()!="ab"||e.textCursor().position()!=1)return false;
+            e.redo();if(e.toPlainText()!="a"+payload+"b")return false;
+            reset("a"+payload,{{0,0}});
+            QKeyEvent single(QEvent::KeyPress,Qt::Key_Delete,Qt::NoModifier,QString(QChar(0x7f)));
+            QApplication::sendEvent(&e,&single);
+            if(e.toPlainText()!=payload||e.textCursor().position()!=0)return false;
+            // Exactly 32 disjoint Delete spans take the combined planner.
+            // The unit immediately after the first erased span is retained
+            // text, not an encoding marker, and must survive unchanged.
+            const QString original="a"+payload+QStringLiteral("ab").repeated(31);
+            QList<Selection> ranges{{0,0}};
+            for(int i=0;i<31;++i)ranges.append({3+2*i,3+2*i});
+            reset(original,ranges);
+            QKeyEvent erase(QEvent::KeyPress,Qt::Key_Delete,Qt::NoModifier,QString(QChar(0x7f)));
+            QApplication::sendEvent(&e,&erase);
+            const QString expected=payload+QStringLiteral("b").repeated(31);
+            if(e.toPlainText()!=expected||e.textCursor().position()!=0||e.extra.size()!=31)return false;
+            e.undo();if(e.toPlainText()!=original)return false;
+            e.redo();if(e.toPlainText()!=expected)return false;
+        }
+        const QString marker(QChar(0xfeff));
+        reset(marker+"x",{{2,2}});
+        if(e.replaceAll(Search("x",false),"y",false)!=1||e.toPlainText()!=marker+"y")return false;
+        // A real mapped clipboard payload can begin with U+FEFF inside a
+        // file, after an unrelated previous line; it is not a file BOM.
+        QTemporaryFile mapped;
+        const QByteArray bytes="before\n"+(marker+"whole\n").toUtf8();
+        if(!mapped.open()||mapped.write(bytes)!=bytes.size()||!mapped.flush()||!openLarge(mapped.fileName()))return false;
+        auto *page=current().editor;
+        page->selectMatches({{8,8}});
+        page->copySelection(false);
+        QElapsedTimer timer;timer.start();
+        while(timer.elapsed()<15000&&page->mappedLinewiseBusy()){
+            QApplication::processEvents();QThread::msleep(2);
+        }
+        const QString line=marker+"whole\n";
+        if(page->mappedLinewiseBusy()||QApplication::clipboard()->text()!=line||
+           !enablePageEdit(current()))return false;
+        page->pasteAll();timer.restart();
+        while(timer.elapsed()<15000&&page->mappedLinewiseBusy()){
+            QApplication::processEvents();QThread::msleep(2);
+        }
+        if(page->mappedLinewiseBusy()||page->toPlainText()!="before\n"+line+line||
+           page->textCursor().position()!=7+line.size()||!page->document()->isModified())return false;
+        fprintf(stderr,"NATIVE_TEXT_PAYLOAD PASS typed BOM-like units, single/combined Delete, Search replace, mapped copy/paste\n");
+        return true;
+    }
     bool nativeDeleteSmoke(){
         if(qEnvironmentVariable("MYTED_PRIVATE_NATIVE_DELETE")!="1"||
            !QGuiApplication::platformName().startsWith("wayland")||
@@ -2744,7 +2803,7 @@ static int packagedBorrowedHistorySmoke() {
     std::unique_ptr<void,decltype(&history_free)> full(history_new(),history_free),incremental(history_new(),history_free);
     auto text=[&](const void *h){
         size_t len=0;const auto *data=history_text(h,&len);
-        return QString::fromUtf16(reinterpret_cast<const char16_t *>(data),qsizetype(len));
+        return textFromNativeUtf16(data,len);
     };
     auto exported=[](void *h){return object(history_export(h,nullptr,0));};
     for(auto *h:{full.get(),incremental.get()}){
@@ -3473,6 +3532,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         fprintf(stderr,"EDITING_GROUP PASS paired delimiters, linewise clipboard, smart Return, repeated selection\n");
         return 0;
     }
+    if(qEnvironmentVariableIsSet("MYTED_NATIVE_TEXT_PAYLOAD_SMOKE"))return QtChecks().nativeTextPayloadSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PHYSICAL_DELETE_SMOKE"))return QtChecks().physicalDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_DELETE_SMOKE"))return QtChecks().nativeDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PAIRED_DELIMITER_SMOKE"))return QtChecks().pairedDelimiterSmoke()?0:165;

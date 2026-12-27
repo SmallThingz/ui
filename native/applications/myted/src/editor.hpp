@@ -925,14 +925,14 @@ public:
         std::unique_ptr<QMimeData> clipboard;
         if(op!=2){
             clipboard=std::make_unique<QMimeData>();
-            const auto text=QString::fromUtf8(view.clipboard,qsizetype(view.clipboardLen));
+            const auto text=textFromUtf8Payload(view.clipboard,view.clipboardLen);
             clipboard->setText(text);
             if(published)*published=text;
             clipboard->setData(linewiseMime,"1");
         }
-        const auto prefix=op!=0?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.prefix),view.prefixLen):QString();
-        const auto suffix=op!=0?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.suffix),view.suffixLen):QString();
-        const auto inserted=view.hasEdit?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.edit.text),view.edit.len):QString();
+        const auto prefix=op!=0?textFromNativeUtf16(view.prefix,view.prefixLen):QString();
+        const auto suffix=op!=0?textFromNativeUtf16(view.suffix,view.suffixLen):QString();
+        const auto inserted=view.hasEdit?textFromNativeUtf16(view.edit.text,view.edit.len):QString();
         QList<Selection> shifted;
         if(op!=0&&(!prefix.isEmpty()||!suffix.isEmpty())){
             shifted.reserve(view.count);
@@ -1051,7 +1051,7 @@ public:
                                                           edit_free);
         if (!owner)
             return;
-        auto text = QString::fromUtf16(reinterpret_cast<const char16_t *>(plan.text), plan.len);
+        auto text = textFromNativeUtf16(plan.text,plan.len);
         applyPreparedEdit(plan,text,positions);
     }
     void applyPreparedEdit(const PlanView &plan,const QString &text,const QVarLengthArray<int,16> &positions){
