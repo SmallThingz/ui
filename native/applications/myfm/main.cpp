@@ -1,6 +1,7 @@
 #include <limits>
 #include <cerrno>
 #include <QtWidgets>
+#include <QtGui/qguiapplication_platform.h>
 #include <QtConcurrent>
 #include <QtEndian>
 #include "grid_interaction.hpp"
@@ -25,6 +26,7 @@ using smallthingz::chromeNormal;
 #include "properties_dialog.hpp"
 #include "file_drag.hpp"
 #include "local_drop_choice.hpp"
+#include "private_drop_choice_observation.hpp"
 #include "archive_drag_presentation.hpp"
 #include "selection_band.hpp"
 #include "inline_rename.hpp"
@@ -1775,6 +1777,7 @@ class Window:public QMainWindow{
   if(auto previous=archiveDragPresentation.end(receipt,status->text()))status->setText(*previous);
  }
  void cancelArchiveDrag(){
+  MyfmPortalDrag::Preparation::cancel(this);
   const auto job=archiveDrag;archiveDrag.clear();
   endArchiveDragPreparation(archiveDragPresentation.current());
   if(job)job->cancel();
@@ -1787,10 +1790,39 @@ class Window:public QMainWindow{
    // receiver handles explicit Shift-move itself, never the drag result.
    std::unique_ptr<QMimeData> data(model.mimeData(grid->selectionModel()->selectedIndexes()));
    auto urls=data->urls();if(urls.size()!=grid->selectionModel()->selectedIndexes().size()){showOperationError("One or more filenames cannot be represented safely");return;}if(!urls.isEmpty()){
-    const QPointer<Window> owner(this);grid->exportUrls(urls,false);
-    // A local QDrag can consume its own terminal native event; the
-    // owned gesture's return is also an exact end of destination feedback.
-    if(owner)owner->clearDestinationDropFeedback();
+    const QPointer<Window> owner(this);const QPointer<FileGrid> source(grid);
+    const auto original=path;const auto tab=activeTabIdentity(),epoch=generation,gesture=grid->dragGesture();
+#if QT_CONFIG(wayland)
+    auto*native=qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    const auto serial=native?native->lastInputSerial():0;auto*seat=native?native->lastInputSeat():nullptr;
+#endif
+    const auto admitted=[owner,source,original,tab,epoch,gesture,urls
+#if QT_CONFIG(wayland)
+     ,native,serial,seat
+#endif
+    ]{
+     if(!owner||!source||!owner->stableRows()||owner->path!=original||owner->activeTabIdentity()!=tab||
+        owner->generation!=epoch||owner->view!=source.data()||!source->isVisible()||!owner->visualExposed||!source->heldDrag(gesture))return false;
+#if QT_CONFIG(wayland)
+     if(native&&(!serial||!seat||native->lastInputSerial()!=serial||native->lastInputSeat()!=seat))return false;
+#endif
+     std::unique_ptr<QMimeData> current(owner->model.mimeData(source->selectionModel()->selectedIndexes()));
+     return current->urls()==urls;
+    };
+    const auto ready=[owner,source,admitted,urls](MyfmPortalDrag::Lease portal,QString limitation,bool allowed){
+     if(!admitted())return;
+     if(!allowed){owner->showOperationError(limitation);return;}
+     // A raw URI recipient can still accept a local file when the standard
+     // FileTransfer service is unavailable. Stock Qt recipients may reject
+     // that offer; never fake a portal receipt or claim the drag succeeded.
+     const auto previous=owner->status->text();
+     const auto notice=limitation.isEmpty()?QString():owner->tr("File sharing service unavailable; some apps may not accept this drag.");
+     if(!notice.isEmpty())owner->status->setText(notice);
+     source->exportUrls(urls,false,{},std::move(portal));
+     if(owner){if(!notice.isEmpty()&&owner->status->text()==notice)owner->status->setText(previous);owner->clearDestinationDropFeedback();}
+    };
+    if(QApplication::platformName().startsWith("wayland"))MyfmPortalDrag::Preparation::start(this,urls,admitted,ready);
+    else ready({}, {},true);
    }
    return;
   }
@@ -3461,6 +3493,7 @@ protected:
    };
    if(!ownerCurrent()||!selection.current("copy")){dropChoicePending=false;if(!shuttingDown)showOperationError("Drop selection changed; drag again");return;}
    auto*dialog=new QMessageBox(QMessageBox::Question,tr("Drop files"),tr("Choose what to do with %1 selected item(s).").arg(selection.entries.size()),QMessageBox::NoButton,this);
+   dialog->setOption(QMessageBox::DontUseNativeDialog,true);
    dialog->setObjectName("localDropChoice");dialog->setAttribute(Qt::WA_DeleteOnClose);
    dialog->setTextFormat(Qt::PlainText);
    dialog->setInformativeText(selection.destination);
@@ -3468,6 +3501,7 @@ protected:
    auto*move=dialog->addButton(tr("Move"),QMessageBox::AcceptRole);move->setObjectName("localDropMove");move->setEnabled(selection.canMove);
    auto*link=dialog->addButton(tr("Link"),QMessageBox::AcceptRole);link->setObjectName("localDropLink");link->setEnabled(selection.canLink);
    auto*cancel=dialog->addButton(QMessageBox::Cancel);cancel->setObjectName("localDropCancel");
+   for(auto*button:{copy,move,link,cancel})button->setAutoDefault(false);
    dialog->setDefaultButton(cancel);dialog->setEscapeButton(cancel);
    connect(dialog,&QMessageBox::finished,this,[this,dialog,copy,move,link,selection,ownerCurrent](int){
     dropChoicePending=false;
@@ -3480,6 +3514,8 @@ protected:
     batch(op,selection.destination,selection.paths(),false,true,receipt);
    });
    dialog->open();
+   QWidget::setTabOrder(cancel,copy);QWidget::setTabOrder(copy,move);QWidget::setTabOrder(move,link);QWidget::setTabOrder(link,cancel);
+   cancel->setFocus(Qt::OtherFocusReason);
   });
   return true;
  }
@@ -3684,6 +3720,20 @@ public:
   if(!newFile(source+"/cancel.txt",body)||!offer("cancel.txt")||QFileInfo::exists(dest+"/cancel.txt")||
      dialog()->defaultButton()!=dialog()->findChild<QPushButton*>("localDropCancel")||
      !choose("localDropCancel")||contents(source+"/cancel.txt")!=body||QFileInfo::exists(dest+"/cancel.txt"))return 571;
+  // Separate offscreen product-safety fixture (not native-input proof):
+  // moving keyboard focus onto a destructive choice must not silently
+  // promote it to the Enter default. Explicit Space/click stays available.
+  if(!newFile(source+"/enter-cancel.txt",body)||!offer("enter-cancel.txt"))return 578;
+  {
+   auto*d=dialog();auto*move=d->findChild<QPushButton*>("localDropMove");auto*cancel=d->findChild<QPushButton*>("localDropCancel");
+   if(!move||!cancel||!cancel->isDefault()||move->autoDefault())return 579;
+   move->setFocus(Qt::TabFocusReason);
+   if(!until([&]{return QApplication::focusWidget()==move;})||move->isDefault()||!cancel->isDefault())return 580;
+   QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+   QApplication::sendEvent(move,&enter);
+   if(!until([&]{return !dropChoicePending&&!batchActive&&!dialog();})||
+      contents(source+"/enter-cancel.txt")!=body||QFileInfo::exists(dest+"/enter-cancel.txt"))return 581;
+  }
   if(!newFile(source+"/stale.txt",body)||!offer("stale.txt")||
      !QFile::rename(source+"/stale.txt",source+"/retired.txt")||!newFile(source+"/stale.txt","replacement")||
      !choose("localDropMove")||contents(source+"/stale.txt")!="replacement"||contents(source+"/retired.txt")!=body||
@@ -3877,12 +3927,13 @@ public:
   const auto names=plan["names"].toArray();const auto initial=QCoreApplication::arguments().value(1);
   const auto tag=plan["tag"].toString(),dropProof=plan["dropProof"].toString();
   const auto choiceReady=plan["choiceReady"].toString();
-  auto choiceSnapshot=std::make_shared<QByteArray>();
+  QPointer<PrivateDropChoiceObservation> choiceObserver;
   if(!choiceReady.isEmpty()){
    const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();
    const QFileInfo proof(choiceReady);
    if(fixture.isEmpty()||kind!="blank"&&kind!="blank-transit"||!proof.isAbsolute()||
       !QDir(proof.absolutePath()).canonicalPath().startsWith(fixture+"/")||proof.exists()||proof.isSymLink()){qApp->exit(93);return;}
+   choiceObserver=new PrivateDropChoiceObservation(choiceReady,this);
   }
   if(!dropProof.isEmpty()){
    const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();
@@ -3937,17 +3988,7 @@ public:
    if(++*ticks>(plan["clipboardTest"].toBool()?1800:600)){qApp->exit(89);return;}
    // Only report actual modal presentation/focus. The private compositor
    // must deliver real keyboard events to select an operation itself.
-   if(!choiceReady.isEmpty())if(auto*d=findChild<QMessageBox*>("localDropChoice");d&&d->isVisible()){
-    QJsonArray enabled;for(auto*b:d->buttons())if(b->isEnabled())enabled.append(b->objectName());
-    auto*focus=QApplication::focusWidget();
-    const auto data=QJsonDocument(QJsonObject{{"active",d->isActiveWindow()},
-      {"focused",focus&&d->isAncestorOf(focus)?focus->objectName():QString()},
-      {"default",d->defaultButton()?d->defaultButton()->objectName():QString()},{"enabled",enabled}}).toJson(QJsonDocument::Compact);
-    if(data!=*choiceSnapshot){
-     QSaveFile out(choiceReady);if(!out.open(QIODevice::WriteOnly)||out.write(data)!=data.size()||!out.commit()){qApp->exit(93);return;}
-     *choiceSnapshot=data;
-    }
-   }
+   if(choiceObserver)if(auto*d=findChild<QMessageBox*>("localDropChoice");d&&d->isVisible())choiceObserver->observe(d);
    if(!clipboardReady.isEmpty()&&*clipboardReported<*taskReceiptsSeen&&!mtpBusy&&cooperativeMtpClipboard&&
       ownsCooperativeMtpClipboard(cooperativeMtpClipboard)&&cooperativeMtpClipboard->transport&&
       cooperativeMtpClipboard->transport->accepting()&&!cooperativeMtpClipboard->transport->active()){

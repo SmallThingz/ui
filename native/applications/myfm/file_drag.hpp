@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include "drag_appearance.hpp"
+#include "portal_drag_transfer.hpp"
 #include <QtConcurrent>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -73,7 +74,7 @@ public:
     void archiveCopiedDirectly(){directArchiveDrop=true;}
     bool archiveWasCopiedDirectly()const{return directArchiveDrop;}
 
-    Qt::DropAction exportUrls(const QList<QUrl>&urls,bool archive,const QByteArray&archiveItems={}) {
+    Qt::DropAction exportUrls(const QList<QUrl>&urls,bool archive,const QByteArray&archiveItems={},MyfmPortalDrag::Lease portal={}) {
         if(urls.isEmpty()||!heldDrag()) return Qt::IgnoreAction;
         directArchiveDrop=false;
         auto*drag=new QDrag(this);
@@ -82,6 +83,7 @@ public:
         mime->setData(archive?archiveMarker:localMarker,"1");
         if(archive&&!archiveItems.isEmpty())
             mime->setData("application/x-myfm-archive-items+json",archiveItems);
+        MyfmPortalDrag::attach(mime,std::move(portal));
         drag->setMimeData(mime);
         MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,urls.size());admittedDragIcon=QIcon();
         // No deletion based on an external application's reported action.

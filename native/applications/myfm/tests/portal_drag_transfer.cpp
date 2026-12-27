@@ -1,0 +1,170 @@
+#include "../portal_drag_transfer.hpp"
+#include <QDBusVirtualObject>
+#include <QDBusServiceWatcher>
+#include <QDir>
+#include <QEventLoop>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <cstdlib>
+
+static void need(bool ok,const char*why){if(!ok){fprintf(stderr,"PORTAL_DRAG_TEST_FAIL %s\n",why);std::exit(1);}}
+static bool wait(const std::function<bool()>&done,int ms=2500){
+    QDeadlineTimer deadline(ms);
+    while(!done()&&!deadline.hasExpired()){
+        QEventLoop loop;QTimer::singleShot(5,&loop,&QEventLoop::quit);loop.exec();
+    }
+    return done();
+}
+// Deliberately synthetic portal implementation. This tests the production
+// client contract under a private test bus; it does not qualify a real
+// document portal, real file grants, FUSE or a desktop drag transfer.
+class SyntheticFileTransfer final: public QDBusVirtualObject {
+public:
+    int starts=0,adds=0,stops=0,retired=0,files=0;
+    QStringList registeredPaths,retrievers;
+    bool rejectSecond=false,delayStart=false,retireOwner=false;
+    QString sender,key,replacePath;
+    QDBusConnection bus;
+    QDBusServiceWatcher watcher;
+    explicit SyntheticFileTransfer(QDBusConnection b):bus(std::move(b)){
+        watcher.setConnection(bus);watcher.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+        connect(&watcher,&QDBusServiceWatcher::serviceUnregistered,this,[this](const QString&s){
+            if(s==sender){++retired;sender.clear();key.clear();}
+        });
+    }
+    QString introspect(const QString&)const override{return QString();}
+    bool handleMessage(const QDBusMessage&m,const QDBusConnection&c)override{
+        if(m.interface()!=MyfmPortalDrag::iface)return false;
+        const auto args=m.arguments();
+        if(m.member()=="StartTransfer"){
+            const auto options=qdbus_cast<QVariantMap>(args.value(0));
+            need(args.size()==1&&options.contains("writable")&&!options.value("writable").toBool()&&
+                 options.contains("autostop")&&!options.value("autostop").toBool(),"read-only persistent transfer options");
+            need(sender.isEmpty(),"single exact sender");sender=m.service();watcher.setWatchedServices({sender});
+            ++starts;key=QString("synthetic-%1").arg(starts);registeredPaths.clear();retrievers.clear();
+            auto reply=m.createReply(QVariantList{key});
+            if(delayStart)QTimer::singleShot(200,this,[c,reply]{c.send(reply);});
+            else c.send(reply);
+            return true;
+        }
+        if(m.member()=="RetrieveFiles"){
+            need(args.size()==2&&args.value(0).toString()==key&&!key.isEmpty()&&
+                 m.service().startsWith(':')&&m.service()!=sender,"read by independent recipient and exact live token");
+            retrievers.append(m.service());
+            c.send(m.createReply(QVariantList{registeredPaths}));
+            return true;
+        }
+        need(args.value(0).toString()==key&&m.service()==sender,"exact source and token");
+        if(m.member()=="AddFiles"){
+            ++adds;const auto fds=qdbus_cast<QList<QDBusUnixFileDescriptor>>(args.value(1));
+            need(args.size()==3&&!fds.isEmpty()&&fds.size()<=16,"bounded actual fd registration");
+            for(const auto&fd:fds){struct stat st{};need(fd.isValid()&&::fstat(fd.fileDescriptor(),&st)==0&&
+                (S_ISREG(st.st_mode)||S_ISDIR(st.st_mode)),"actual regular or directory fd");}
+            if(rejectSecond&&adds==2){c.send(m.createErrorReply(QDBusError::AccessDenied,"synthetic denial"));return true;}
+            files+=int(fds.size());
+            for(const auto&fd:fds){
+                const auto proc=QByteArray("/proc/self/fd/")+QByteArray::number(fd.fileDescriptor());
+                QByteArray path(4096,'\0');const auto n=::readlink(proc.constData(),path.data(),path.size());
+                need(n>0&&n<path.size(),"exact synthetic registered descriptor path");
+                path.resize(n);
+                registeredPaths.append(QFile::decodeName(path));
+            }
+            if(adds==2&&!replacePath.isEmpty()){
+                need(QFile::rename(replacePath,replacePath+".retired"),"replace registered path");
+                QFile f(replacePath);need(f.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&f.write("replacement")==11,"synthetic replacement");
+            }
+            c.send(m.createReply());
+            if(adds==2&&retireOwner)need(bus.unregisterService(MyfmPortalDrag::service),"synthetic owner lost");
+            return true;
+        }
+        if(m.member()=="StopTransfer"){++stops;c.send(m.createReply());return true;}
+        return false;
+    }
+};
+int main(int argc,char**argv){
+    QApplication app(argc,argv);
+    need(qEnvironmentVariable("MYFM_PORTAL_SYNTHETIC_TEST")=="1","explicit private test");
+    const auto testRoot=qEnvironmentVariable("MYFM_PORTAL_TEST_ROOT");
+    need(!testRoot.isEmpty()&&QDir(testRoot).canonicalPath()==testRoot&&testRoot.startsWith("/tmp/")&&
+        qEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS").startsWith("unix:path=/tmp/"),"isolated synthetic root and bus");
+    QTemporaryDir tmp(testRoot+"/portal.XXXXXX");need(tmp.isValid(),"synthetic dir");
+    auto bus=QDBusConnection::sessionBus();need(bus.isConnected(),"private test bus");
+    qDBusRegisterMetaType<QList<QDBusUnixFileDescriptor>>();
+    SyntheticFileTransfer service(bus);
+    need(bus.registerService(MyfmPortalDrag::service)&&bus.registerVirtualObject(MyfmPortalDrag::object,&service),"own synthetic service");
+    QList<QUrl> urls;
+    for(int i=0;i<17;++i){
+        QFile f(tmp.filePath(QString("item-%1").arg(i)));
+        need(f.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&f.write("fixture")==7,"private source");
+        urls.append(QUrl::fromLocalFile(f.fileName()));
+    }
+    QObject route;bool admit=true;int calls=0;MyfmPortalDrag::Lease lease;bool allowed=false;
+    auto start=[&](const QList<QUrl>&selection){
+        MyfmPortalDrag::Preparation::start(&route,selection,[&]{return admit;},
+            [&](MyfmPortalDrag::Lease got,QString,bool ok){++calls;lease=std::move(got);allowed=ok;});
+    };
+    start(urls);
+    need(wait([&]{return calls==1;})&&allowed&&lease&&service.starts==1&&service.adds==2&&service.files==17,"complete two-batch admission");
+    auto*mime=new QMimeData;mime->setUrls(urls);MyfmPortalDrag::attach(mime,std::move(lease));
+    need(mime->urls()==urls&&mime->data(MyfmPortalDrag::mime)=="synthetic-1","standard URI plus exact token");
+    const auto privateAddress=qEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+    auto a=QDBusConnection::connectToBus(privateAddress,"synthetic-recipient-a");
+    auto b=QDBusConnection::connectToBus(privateAddress,"synthetic-recipient-b");
+    need(a.isConnected()&&b.isConnected()&&a.baseService()!=b.baseService()&&
+         a.baseService()!=service.sender&&b.baseService()!=service.sender,"distinct synthetic target connections");
+    auto retrieve=[&](const QDBusConnection&target){
+        auto msg=QDBusMessage::createMethodCall(MyfmPortalDrag::service,MyfmPortalDrag::object,MyfmPortalDrag::iface,"RetrieveFiles");
+        msg.setAutoStartService(false);msg.setArguments({QString::fromUtf8(mime->data(MyfmPortalDrag::mime)),QVariantMap{}});
+        QDBusPendingReply<QStringList> reply=target.asyncCall(msg,250);
+        need(wait([&]{return reply.isFinished();})&&!reply.isError(),"actual synthetic token retrieval");
+        QStringList expected;for(const auto&url:urls)expected.append(url.toLocalFile());
+        need(reply.value()==expected,"all registered paths returned to distinct target");
+        for(const auto&path:reply.value()){
+            QFile f(path);need(f.open(QIODevice::ReadOnly)&&f.readAll()=="fixture","each target only reads exact source bytes");
+        }
+        need(service.retired==0&&service.stops==0&&!service.key.isEmpty(),"MIME-owned key remains active during target reads");
+    };
+    retrieve(a);retrieve(b);
+    need(service.retrievers==QStringList{a.baseService(),b.baseService()}&&
+         service.starts==1&&service.adds==2,"two independent recipient reads, one registration");
+    QDBusConnection::disconnectFromBus("synthetic-recipient-a");
+    QDBusConnection::disconnectFromBus("synthetic-recipient-b");
+    delete mime;
+    need(wait([&]{return service.retired==1;})&&service.sender.isEmpty()&&service.key.isEmpty(),"MIME destruction retires exact sender");
+    const auto link=tmp.filePath("symlink");need(::symlink(QFile::encodeName(urls.first().toLocalFile()).constData(),QFile::encodeName(link).constData())==0,"synthetic symlink");
+    start({urls.first(),QUrl::fromLocalFile(link)});
+    need(wait([&]{return calls==2;})&&!lease&&!allowed&&service.starts==1,"invalid selection no partial portal registration");
+    service.rejectSecond=true;service.adds=0;service.files=0;
+    start(urls);
+    need(wait([&]{return calls==3;})&&!lease&&!allowed&&service.starts==2&&service.adds==2&&service.files==16,"partial refusal never returns lease or retry");
+    need(wait([&]{return service.retired==2;}),"partial failure exact sender retired");
+    service.rejectSecond=false;service.adds=0;service.files=0;service.replacePath=urls.first().toLocalFile();
+    start(urls);
+    need(wait([&]{return calls==4;})&&!lease&&!allowed&&service.starts==3&&service.adds==2,"registered path replacement refuses admission");
+    need(wait([&]{return service.retired==3;}),"replacement sender retired");
+    service.replacePath.clear();service.retireOwner=true;service.adds=0;service.files=0;
+    start(urls);
+    need(wait([&]{return calls==5;})&&!lease&&!allowed&&service.starts==4&&service.adds==2,"service owner disappearance refuses admission");
+    need(wait([&]{return service.retired==4;}),"lost owner sender retired");
+    need(bus.registerService(MyfmPortalDrag::service),"next independent synthetic owner");
+    service.retireOwner=false;service.delayStart=true;service.adds=0;service.files=0;
+    start(urls);
+    need(wait([&]{return service.starts==5;}),"deferred genuine synthetic start admitted");
+    admit=false;MyfmPortalDrag::Preparation::cancel(&route);
+    need(wait([&]{return service.retired==5;})&&calls==5&&service.adds==0,"late token release: no add, no callback or reissue");
+    admit=true;
+    const auto savedAddress=qgetenv("DBUS_SESSION_BUS_ADDRESS");
+    int unknownCalls=5;
+    for(const auto&unknown:QList<QByteArray>{QByteArray{},QByteArray("tcp:host=invalid"),savedAddress+';'+savedAddress,
+          QByteArray("unix:path=")+QFile::encodeName(tmp.filePath("no-session-bus"))}){
+        qputenv("DBUS_SESSION_BUS_ADDRESS",unknown);
+        start({urls.first()});
+        ++unknownCalls;
+        need(wait([&]{return calls==unknownCalls;})&&!lease&&!allowed&&service.starts==5,"unverified bus never permits raw URI fallback");
+    }
+    qputenv("DBUS_SESSION_BUS_ADDRESS",savedAddress);
+    need(bus.unregisterService(MyfmPortalDrag::service),"retire synthetic service");
+    start({urls.first()});
+    need(wait([&]{return calls==unknownCalls+1;})&&!lease&&allowed&&service.starts==5,"explicit NoOwner permits ordinary URI only, never a fake key");
+    fprintf(stderr,"MYFM_SYNTHETIC_PORTAL_CLIENT_CONTRACT_PASS\n");
+}
