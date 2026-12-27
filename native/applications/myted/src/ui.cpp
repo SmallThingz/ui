@@ -96,6 +96,7 @@ class Window : public QMainWindow {
         QString encoding;
         QString newline;
         qint64 largeSize = 0, offset = 0, pageEnd = 0;
+        bool canPrev=false,canNext=false;
     };
     QList<Doc> docs;
     QTabBar *tabs = new QTabBar;
@@ -232,8 +233,8 @@ class Window : public QMainWindow {
             return;
         auto &d = current();
         if(pageEditAction)pageEditAction->setEnabled(d.largeSize&&d.editor->isReadOnly()&&!d.newline.isEmpty());
-        if(pagePreviousAction)pagePreviousAction->setEnabled(d.largeSize&&d.offset>0);
-        if(pageNextAction)pageNextAction->setEnabled(d.largeSize&&d.pageEnd<d.largeSize);
+        if(pagePreviousAction)pagePreviousAction->setEnabled(d.largeSize&&d.canPrev);
+        if(pageNextAction)pageNextAction->setEnabled(d.largeSize&&d.canNext);
         if(pageOffsetAction)pageOffsetAction->setEnabled(d.largeSize);
         setWindowTitle(d.name + (d.editor->document()->isModified() ? " *" : "") + " - MyTed");
         for (int i = 0; i < docs.size(); ++i) {
@@ -359,11 +360,16 @@ class Window : public QMainWindow {
         applyPage(d,page,request);
         return true;
     }
-    void applyPage(Doc &d,const QJsonObject &page,qint64 request,bool textAlready=false){
+    void pageMetadata(Doc &d,const QJsonObject &page){
+        d.canPrev=page["canPrev"].toBool();
+        d.canNext=page["canNext"].toBool();
         d.largeSize = page["size"].toInteger();
         d.offset = page["offset"].toInteger();
         d.pageEnd = page["end"].toInteger();
         d.newline = page["newline"].toString();
+    }
+    void applyPage(Doc &d,const QJsonObject &page,qint64 request,bool textAlready=false){
+        pageMetadata(d,page);
         if (request == SavePage)
             d.editor->markSaved();
         else {
@@ -380,19 +386,24 @@ class Window : public QMainWindow {
     }
     bool loadPage(Doc &d, qint64 offset) { return updatePage(d, qMax(qint64(0), offset)); }
     void navigatePage(Doc &d, bool down) {
-        if (!d.largeSize || (down ? d.pageEnd >= d.largeSize : d.offset == 0))
+        if (!d.largeSize || (down ? !d.canNext : !d.canPrev))
             return;
         if (updatePage(d, down ? NextPage : PreviousPage) && !down) {
             auto *bar = d.editor->verticalScrollBar();
             bar->setValue(bar->maximum());
         }
     }
-    bool openLarge(QString path, qint64 offset = 0) {
+    bool openLarge(QString path, qint64 offset = 0,const QJsonObject *saved=nullptr,bool *same=nullptr) {
         // The first page is the open receipt. Use the actual Pager that
         // will own the new document; do not register a blank placeholder,
         // reopen the file, or persist a rollback on a failed read.
         auto prepared=std::make_unique<Editor>();
-        const auto page=prepared->page(path,qMax(qint64(0),offset));
+        auto page=saved?prepared->reopenPage(path,*saved):prepared->page(path,qMax(qint64(0),offset));
+        if(same)*same=saved&&!page.isEmpty()&&!page.contains("error");
+        if(saved&&(page.isEmpty()||page.contains("error"))){
+            if(saved->value("dirty").toBool())return false;
+            page=prepared->page(path,qMax(qint64(0),offset));
+        }
         if(page.isEmpty()||page.contains("error")){
             notify(page["error"].toString("Unable to open initial page"));
             return false;
@@ -403,6 +414,12 @@ class Window : public QMainWindow {
         auto *editor = d.editor;
         editor->setReadOnly(true);
         const QPointer<Editor> owner(editor);
+        editor->mappedActive=[this,owner]{return owner&&!owner->retired()&&!docs.isEmpty()&&stack->currentIndex()>=0&&current().editor==owner;};
+        editor->mappedError=[this,owner](const QString &error){if(owner&&!owner->retired())notify(error);};
+        editor->mappedChanged=[this,owner](const QJsonObject &metadata){
+            if(!owner||owner->retired())return;
+            for(auto &doc:docs)if(doc.editor==owner){pageMetadata(doc,metadata);updateUi();schedule();break;}
+        };
         editor->pageScroll = [this, owner](bool down) {
             if(!owner||owner->retired())return;
             for (auto &doc : docs)
@@ -446,9 +463,9 @@ class Window : public QMainWindow {
     bool saveMapped(Doc &d) { return !d.editor->document()->isModified() || updatePage(d, SavePage); }
     bool restoreMapped(const QJsonObject &o) {
         auto path = o["path"].toString();
-        if (QFileInfo(path).isFile()&&openLarge(path,o["offset"].toString().toLongLong())){
+        bool same=false;
+        if (QFileInfo(path).isFile()&&openLarge(path,o["offset"].toString().toLongLong(),&o,&same)){
             auto &d = current();
-            bool same = d.editor->restorePages(o);
             d.editor->highlight->overrideLanguage = o["syntax"].toString();
             d.editor->highlight->refresh();
             if (!o["dirty"].toBool()) {

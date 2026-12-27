@@ -2282,6 +2282,107 @@ public:
         restored.editor->undo();
         return restored.editor->toPlainText().startsWith("aa");
     }
+    bool mappedLinewiseSmoke(){
+        QTemporaryFile f;
+        if(!f.open()||!f.resize(33LL*1024*1024))return false;
+        const QByteArray beginning="before\r\nwhole logical line\r\n";
+        const QByteArray rest=QByteArray("next\r\n").repeated(50000);
+        if(!f.seek(0)||f.write(beginning)!=beginning.size()||f.write(rest)!=rest.size()||!f.flush())return false;
+        if(!openLarge(f.fileName(),12))return false;
+        auto &d=current();auto *e=d.editor;
+        auto wait=[&]{
+            QElapsedTimer timer;timer.start();
+            while(timer.elapsed()<15000&&e->mappedLinewiseBusy()){
+                QApplication::processEvents();QThread::msleep(2);
+            }
+            return !e->mappedLinewiseBusy();
+        };
+        auto caret=[&](int pos){auto c=e->textCursor();c.setPosition(pos);e->setTextCursor(c);};
+        const auto original=e->toPlainText();
+        // Cursor leaves and returns before any event loop dispatch: a
+        // completed stale worker still cannot replace the newer clipboard.
+        QApplication::clipboard()->setText("sentinel");caret(2);
+        e->copySelection(false);caret(3);caret(2);
+        if(!wait()||QApplication::clipboard()->text()!="sentinel"||e->toPlainText()!=original)return false;
+        e->copySelection(false);
+        if(!wait()||QApplication::clipboard()->text()!="whole logical line\n"||
+            !QApplication::clipboard()->mimeData()->hasFormat(Editor::linewiseMime)||
+            d.offset!=12||e->toPlainText()!=original||e->document()->isModified())return false;
+        if(!enablePageEdit(d))return false;
+        // Queue dependent paste without processing events. Movement cancels
+        // it explicitly and must never paste the sentinel from the old MIME.
+        QApplication::clipboard()->setText("sentinel");caret(2);
+        QString refusal;const auto notice=e->mappedError;
+        e->mappedError=[&](const QString &error){refusal=error;};
+        e->copySelection(true);e->pasteAll();caret(3);caret(2);
+        if(!wait()||refusal.isEmpty()||QApplication::clipboard()->text()!="sentinel"||
+            e->toPlainText()!=original||e->document()->isModified())return false;
+        e->mappedError=notice;
+        e->copySelection(false);e->pasteAll();
+        if(!wait()||d.offset!=6||!e->toPlainText().startsWith("\nwhole logical line\nwhole logical line\n")||
+            QApplication::clipboard()->text()!="whole logical line\n"||!e->document()->isModified())return false;
+        // Restore the initial visible frame for the independent cut/paste
+        // sequence. Undo retains the expanded frame's ownership.
+        e->undo();
+        if(e->document()->isModified()||!e->toPlainText().startsWith("\nwhole logical line\n"))return false;
+        caret(3);QApplication::clipboard()->setText("old unrelated clipboard");
+        e->copySelection(true);e->pasteAll();
+        if(!wait()||!e->toPlainText().startsWith("\nwhole logical line\nnext\n")||
+            QApplication::clipboard()->text()!="whole logical line\n")return false;
+        // X then V creates two ordinary revisions; Undo twice restores
+        // the prior saved text, including its original backing span.
+        e->undo();e->undo();
+        if(e->document()->isModified()||!e->toPlainText().startsWith("\nwhole logical line\nnext\n"))return false;
+        caret(3);
+        e->copySelection(true);
+        if(!wait()||d.offset!=6||!e->document()->isModified()||
+            !e->toPlainText().startsWith("\nnext\n")||
+            QApplication::clipboard()->text()!="whole logical line\n")return false;
+        e->undo();
+        if(!e->toPlainText().startsWith("\nwhole logical line\nnext\n")||e->document()->isModified())return false;
+        e->redo();
+        if(!e->toPlainText().startsWith("\nnext\n")||!saveMapped(d))return false;
+        QFile check(d.path);
+        if(!check.open(QIODevice::ReadOnly)||check.read(14)!="before\r\nnext\r\n")return false;
+        check.close();
+        if(!enablePageEdit(d))return false;
+        caret(1);e->pasteAll();
+        if(!wait()||!e->toPlainText().startsWith("\nwhole logical line\nnext\n")||!saveMapped(d))return false;
+        if(!check.open(QIODevice::ReadOnly)||check.read(beginning.size())!=beginning)return false;
+        // Without dispatching events, retire the active owner and replace
+        // the one pending request twice. Only the final surviving owner
+        // can publish. No per-document queued worker survives retirement.
+        QTemporaryFile small;
+        if(!small.open()||small.write("first\nsecond\nlast\n")!=18||!small.flush())return false;
+        auto editorAt=[&](int pos){
+            auto widget=std::make_unique<Editor>();
+            const auto page=widget->page(small.fileName(),0);
+            widget->setPlainText(page["text"].toString());
+            auto c=widget->textCursor();c.setPosition(pos);widget->setTextCursor(c);
+            return widget;
+        };
+        auto first=editorAt(1),second=editorAt(7),third=editorAt(7),last=editorAt(14);
+        QApplication::clipboard()->setText("queue sentinel");
+        first->copySelection(false);
+        if(!Editor::mappedLinewiseWorkerBusy()||!first->mappedLinewiseBusy())return false;
+        second->copySelection(false);second->pasteAll();
+        QString retiredNotice;
+        second->mappedError=[&](const QString &message){retiredNotice=message;};
+        third->copySelection(false);
+        if(second->mappedLinewiseBusy()||!third->mappedLinewiseBusy()||retiredNotice.isEmpty())return false;
+        third->retire();
+        if(third->mappedLinewiseBusy())return false;
+        first->retire();first.reset();
+        last->copySelection(false);
+        if(!Editor::mappedLinewiseWorkerBusy()||!last->mappedLinewiseBusy())return false;
+        QElapsedTimer drained;drained.start();
+        while(drained.elapsed()<15000&&Editor::mappedLinewiseWorkerBusy()){
+            QApplication::processEvents();QThread::msleep(2);
+        }
+        if(Editor::mappedLinewiseWorkerBusy()||last->mappedLinewiseBusy()||QApplication::clipboard()->text()!="last\n")return false;
+        fprintf(stderr,"MAPPED_LINEWISE PASS stale owner, rapid C/X-V, bounded retired owners, true logical line copy/cut/paste, undo, redo, CRLF save\n");
+        return true;
+    }
     bool mappedEditSmoke() {
         QTemporaryFile f;
         if (!f.open())
@@ -3419,6 +3520,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         return QtChecks().searchPanelSmoke() ? 0 : 99;
     if (qEnvironmentVariableIsSet("MYTED_SPARSE_EDIT_SMOKE"))
         return QtChecks().sparseEditSmoke() ? 0 : 98;
+    if(qEnvironmentVariableIsSet("MYTED_MAPPED_LINEWISE_SMOKE"))return QtChecks().mappedLinewiseSmoke()?0:167;
     if (qEnvironmentVariableIsSet("MYTED_MAPPED_EDIT_SMOKE"))
         return QtChecks().mappedEditSmoke() ? 0 : 97;
     if (qEnvironmentVariableIsSet("MYTED_LARGE_SMOKE"))

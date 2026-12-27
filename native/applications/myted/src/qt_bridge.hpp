@@ -157,7 +157,21 @@ extern "C" char *decode_file(const char *, size_t);
 extern "C" char *encode_file(const char *, size_t, const char *, const char *, size_t *);
 extern "C" void free_bytes(char *, size_t);
 extern "C" {
+struct LinewiseView {
+    const ushort *prefix; size_t prefixLen;
+    const ushort *suffix; size_t suffixLen;
+    const int *positions; size_t count;
+    const char *clipboard; size_t clipboardLen;
+    PlanView edit; bool hasEdit;
+};
 void *pager_new();
+void *pager_linewise_snapshot(const void *,const void *,const char *,const int *,size_t,int,const ushort *,size_t,char **);
+void pager_linewise_snapshot_free(void *);
+void *pager_linewise_plan(const void *,char **);
+void pager_linewise_view(const void *,LinewiseView *);
+void pager_linewise_free(void *);
+char *pager_linewise_commit(void *,void *,const char *,void *);
+char *pager_reopen_exact(void *,const char *,const char *);
 void pager_free(void *);
 char *pager_run(void *, const char *, qint64, const void *);
 bool pager_restore(void *, const char *);

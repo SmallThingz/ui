@@ -4,6 +4,8 @@
 #include <smallthingz/surface_palette.hpp>
 #include "file_drop.hpp"
 #include <QVarLengthArray>
+#include <optional>
+#include <utility>
 inline void coalesceScrollBar(QScrollBar *bar,QObject *owner,std::function<bool()> alive) {
             auto *frame = new QTimer(bar);
             frame->setObjectName("mytedScrollFrame");
@@ -66,6 +68,7 @@ class Editor : public QPlainTextEdit {
         changeConnection = connect(document(), &QTextDocument::contentsChange, this,
                                  [this,owner](int pos, int removed, int added) {
                                      if(retired_||!owner||owner!=document())return;
+                                     invalidateMapped();
                                      // Programmatic root/document replacement and revision
                                      // restore explicitly seed/synchronize history afterwards.
                                      // Do not copy an inserted Qt document into changeInserted
@@ -96,7 +99,32 @@ class Editor : public QPlainTextEdit {
     void *history = history_new();
     void *pager = pager_new();
     bool switching = false;
-    quint64 graphEpoch=0;
+    quint64 graphEpoch=0, mappedEpoch=0;
+    QString mappedPath;
+    struct MappedResult {std::shared_ptr<void> plan;QString error;};
+    // One process-wide active immutable worker and one replaceable pending
+    // intent. Closing or switching documents cannot fill the global pool
+    // with retained history snapshots from retired editors.
+    struct MappedQueue {
+        QFutureWatcher<MappedResult> *watcher=nullptr;
+        QPointer<Editor> active,pendingOwner;
+        std::function<void()> pending;
+    };
+    static MappedQueue &mappedQueue(){static MappedQueue queue;return queue;}
+    void dropMappedPending(){
+        auto &queue=mappedQueue();
+        if(queue.pendingOwner.data()==this){queue.pending={};queue.pendingOwner.clear();}
+    }
+    std::optional<quint64> mappedClipboardEpoch;
+    bool mappedPasteAfterClipboard=false;
+    void cancelMappedPaste(){
+        if(mappedError)mappedError(tr("Paste cancelled: pending clipboard operation changed"));
+    }
+    void invalidateMapped(){
+        ++mappedEpoch;dropMappedPending();mappedClipboardEpoch.reset();
+        if(std::exchange(mappedPasteAfterClipboard,false))cancelMappedPaste();
+    }
+
     void notifyHistory(){if(historyChanged)historyChanged();}
     QVarLengthArray<int,16> cursorState() const {
         QVarLengthArray<int,16> out;const auto current=textCursor();
@@ -253,7 +281,7 @@ protected:
         setVisualExposure(true);
     }
     void hideEvent(QHideEvent *event) override {
-        setVisualExposure(false);QPlainTextEdit::hideEvent(event);
+        invalidateMapped();setVisualExposure(false);QPlainTextEdit::hideEvent(event);
     }
     void resizeEvent(QResizeEvent *e) override {
         QPlainTextEdit::resizeEvent(e);
@@ -286,7 +314,12 @@ protected:
     }
 
 public:
+    void setReadOnly(bool readOnly){
+        if(readOnly!=isReadOnly())invalidateMapped();
+        QPlainTextEdit::setReadOnly(readOnly);
+    }
     void setPlainText(const QString &text) {
+        invalidateMapped();
         switching = true;
         clearCursors();
         document()->setUndoRedoEnabled(false);
@@ -306,8 +339,16 @@ public:
         return {history, pager, syntaxName.constData(), document()->isModified()};
     }
     QJsonObject page(const QString &path, qint64 request) {
-        return QJsonDocument::fromJson(take(pager_run(pager, path.toUtf8().constData(), request, history)))
-            .object();
+        invalidateMapped();
+        auto result=object(pager_run(pager,path.toUtf8().constData(),request,history));
+        if(!result.contains("error"))mappedPath=path;
+        return result;
+    }
+    QJsonObject reopenPage(const QString &path,const QJsonObject &saved){
+        invalidateMapped();
+        auto result=object(pager_reopen_exact(pager,path.toUtf8().constData(),QJsonDocument(saved).toJson(QJsonDocument::Compact).constData()));
+        if(!result.contains("error"))mappedPath=path;
+        return result;
     }
     bool restorePages(const QJsonObject &o) {
         return pager_restore(pager, QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
@@ -320,6 +361,7 @@ public:
         return QJsonDocument::fromJson(take(history_export(history, c.constData(), c.size() / 2))).object();
     }
     void loadHistory(const QJsonObject &o) {
+        invalidateMapped();
         if (o.isEmpty() ||
             !history_load(history, QJsonDocument(o).toJson(QJsonDocument::Compact).constData()))
             return;
@@ -368,6 +410,7 @@ public:
     // resources may survive until DeferredDelete; no retired UI work can
     // mutate history or notify the replacement tab after this point.
     void retire() {
+        invalidateMapped();
         if(retired_)return;
         retired_=true;
         caretHold.stop();
@@ -387,6 +430,7 @@ public:
         QObject::disconnect(changeConnection);
     }
     ~Editor() override {
+        mappedError={};invalidateMapped();
         QObject::disconnect(changeConnection);
         history_free(history);
         pager_free(pager);
@@ -395,6 +439,7 @@ public:
         if(retired_)return;
         const bool visible=exposed&&isVisible()&&!window()->isMinimized()&&(!window()->windowHandle()||window()->windowHandle()->isExposed());
         const bool changed=visualExposed_!=visible;visualExposed_=visible;
+        if(changed&&!visible)invalidateMapped();
         highlight->setPresented(visible);
         if(!visible){
             caretHold.stop();
@@ -419,6 +464,9 @@ public:
 public:
     std::function<bool(const QStringList &)> fileDrop;
     std::function<void(bool)> pageScroll;
+    std::function<bool()> mappedActive;
+    std::function<void(const QJsonObject &)> mappedChanged;
+    std::function<void(const QString &)> mappedError;
     // A clipped presentation host supplies smooth pixel scrolling while
     // QPlainTextEdit retains its native lazy visual-line layout and hit test.
     QWidget *scrollHost=nullptr;
@@ -523,10 +571,13 @@ public:
         connect(&caretHold, &QTimer::timeout, this, [this] { if(!retired_)viewport()->update(cursorRect()); });
         connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
             if(retired_)return;
+            invalidateMapped();
             updateActiveGutter();
             if(revealClippedCursor)revealClippedCursor();
             if(visualExposed_&&cursorWidth()>0){caretHold.start(qMax(500, QApplication::cursorFlashTime()));viewport()->update(cursorRect());}
         });
+        connect(this,&QPlainTextEdit::selectionChanged,this,[this]{invalidateMapped();});
+        connect(QApplication::clipboard(),&QClipboard::dataChanged,this,[this]{invalidateMapped();});
         updateGutter();
         connect(this, &QPlainTextEdit::textChanged, this, [this] { if(!retired_)recordRevision(); });
         words = new QStringListModel(this);
@@ -666,7 +717,7 @@ public:
     std::function<void()> cursorCountChanged;
     qsizetype lastCount = 0;
     void paintCursors(bool repaint=true,bool orderChanged=true) {
-        if(repaint&&orderChanged)refreshExtraOrder();
+        if(repaint&&orderChanged){invalidateMapped();refreshExtraOrder();}
         if(lastCount!=extra.size()){lastCount=extra.size();if(cursorCountChanged)cursorCountChanged();}
         // Caret-only multicursors do not need selection allocation on a scroll.
         // Rebuild Qt selections only if the visible selected anchors changed;
@@ -713,6 +764,7 @@ public:
     void selectMatches(QList<Selection> all) {
         if (all.isEmpty())
             return;
+        invalidateMapped();
         auto first = all.takeFirst();
         extra = std::move(all);
         // setTextCursor may synchronously scroll before paintCursors().
@@ -780,6 +832,138 @@ public:
     // carries this private hint. A generic clipboard ending in LF is NOT
     // inferred to be linewise.
     static constexpr const char *linewiseMime = "application/x-myted-linewise-v1";
+    bool cursorStateMatches(const QVarLengthArray<int,16> &expected) const {
+        const auto actual=cursorState();
+        return actual.size()==expected.size()&&std::equal(actual.cbegin(),actual.cend(),expected.cbegin());
+    }
+    bool wholeLineCarets() const {
+        return !textCursor().hasSelection() &&
+            std::none_of(extra.cbegin(),extra.cend(),[](auto c){return c.hasSelection();});
+    }
+    void mappedLinewise(int op,const QString &paste={}){
+        invalidateMapped();
+        if(mappedPath.isEmpty()||retired_||switching||changeCount||(op!=0&&isReadOnly())||
+            (mappedActive&&!mappedActive()))return;
+        auto &queue=mappedQueue();
+        if(queue.pendingOwner&&queue.pendingOwner.data()!=this)queue.pendingOwner->invalidateMapped();
+        const auto generation=mappedEpoch;
+        const auto positions=cursorState();
+        const auto path=mappedPath;
+        const bool readonly=isReadOnly();
+        char *error=nullptr;
+        auto snapshot=std::shared_ptr<void>(pager_linewise_snapshot(pager,history,path.toUtf8().constData(),
+            positions.constData(),positions.size()/2,op,paste.utf16(),paste.size(),&error),
+            [](void *p){if(p)pager_linewise_snapshot_free(p);});
+        if(!snapshot){
+            if(error&&mappedError)mappedError(QString::fromUtf8(take(error)));
+            else if(error)take(error);
+            return;
+        }
+        if(op!=2)mappedClipboardEpoch=generation;
+        const QPointer<Editor> owner(this);
+        auto launch=[owner,snapshot,generation,positions,path,readonly,op]{
+            if(!owner||owner->retired_||owner->mappedEpoch!=generation)return;
+            if(owner->mappedActive&&!owner->mappedActive()){owner->invalidateMapped();return;}
+            auto &queue=mappedQueue();
+            auto *watcher=new QFutureWatcher<MappedResult>(QCoreApplication::instance());
+            queue.watcher=watcher;queue.active=owner;
+            QObject::connect(watcher,&QFutureWatcher<MappedResult>::finished,QCoreApplication::instance(),
+                [owner,watcher,generation,positions,path,readonly,op]{
+                const auto result=watcher->result();
+                auto &queue=mappedQueue();
+                queue.watcher=nullptr;queue.active.clear();
+                // Release the completed future's retained plan immediately,
+                // even when the event loop defers QObject destruction.
+                QObject::disconnect(watcher,nullptr,QCoreApplication::instance(),nullptr);
+                watcher->setFuture(QFuture<MappedResult>{});watcher->deleteLater();
+                if(owner)owner->finishMappedLinewise(result,generation,positions,path,readonly,op);
+                if(!queue.watcher&&queue.pending){
+                    auto pending=std::move(queue.pending);queue.pending={};queue.pendingOwner.clear();
+                    pending();
+                }
+            });
+            watcher->setFuture(QtConcurrent::run([snapshot]{
+                char *error=nullptr;
+                auto plan=std::shared_ptr<void>(pager_linewise_plan(snapshot.get(),&error),
+                    [](void *p){if(p)pager_linewise_free(p);});
+                return MappedResult{std::move(plan),error?QString::fromUtf8(take(error)):QString()};
+            }));
+        };
+        if(queue.watcher){queue.pendingOwner=owner;queue.pending=std::move(launch);}else launch();
+    }
+    void finishMappedLinewise(const MappedResult &result,quint64 generation,
+            const QVarLengthArray<int,16> &positions,const QString &path,bool readonly,int op){
+        const bool ownsClipboard=mappedClipboardEpoch==generation;
+        const bool follow=ownsClipboard&&mappedPasteAfterClipboard;
+        if(ownsClipboard){mappedClipboardEpoch.reset();mappedPasteAfterClipboard=false;}
+        const bool current=!retired_&&mappedEpoch==generation&&mappedPath==path&&isReadOnly()==readonly&&
+            cursorStateMatches(positions)&&(!mappedActive||mappedActive());
+        if(current){
+            if(result.plan){
+                QString published;
+                const bool committed=applyMappedLinewise(result.plan.get(),path,op,&published);
+                if(follow){
+                    // The cut's own cursor/document/clipboard signals
+                    // are expected. Only now read the published MIME
+                    // and dispatch at the resulting caret, never the
+                    // older clipboard present when Ctrl+V was pressed.
+                    const auto *mime=QApplication::clipboard()->mimeData();
+                    if(committed&&!retired_&&!isReadOnly()&&mappedPath==path&&wholeLineCarets()&&
+                        (!mappedActive||mappedActive())&&mime&&mime->hasFormat(linewiseMime)&&
+                        mime->data(linewiseMime)=="1"&&mime->text()==published)
+                        mappedLinewise(2,published);
+                    else cancelMappedPaste();
+                }
+            }else{
+                if(mappedError)mappedError(result.error);
+                if(follow)cancelMappedPaste();
+            }
+        }else if(follow)cancelMappedPaste();
+    }
+    bool applyMappedLinewise(void *plan,const QString &path,int op,QString *published){
+        LinewiseView view{};pager_linewise_view(plan,&view);
+        std::unique_ptr<QMimeData> clipboard;
+        if(op!=2){
+            clipboard=std::make_unique<QMimeData>();
+            const auto text=QString::fromUtf8(view.clipboard,qsizetype(view.clipboardLen));
+            clipboard->setText(text);
+            if(published)*published=text;
+            clipboard->setData(linewiseMime,"1");
+        }
+        const auto prefix=op!=0?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.prefix),view.prefixLen):QString();
+        const auto suffix=op!=0?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.suffix),view.suffixLen):QString();
+        const auto inserted=view.hasEdit?QString::fromUtf16(reinterpret_cast<const char16_t*>(view.edit.text),view.edit.len):QString();
+        QList<Selection> shifted;
+        if(op!=0&&(!prefix.isEmpty()||!suffix.isEmpty())){
+            shifted.reserve(view.count);
+            for(size_t i=0;i<view.count;++i)shifted.append({view.positions[2*i],view.positions[2*i+1]});
+        }
+        const auto metadata=object(pager_linewise_commit(pager,history,path.toUtf8().constData(),plan));
+        if(metadata.contains("error")){if(mappedError)mappedError(metadata["error"].toString());return false;}
+        if(op!=0){
+            if(!shifted.isEmpty()){
+                const bool dirty=document()->isModified();
+                switching=true;
+                clearCursors();
+                QTextCursor c(document());c.beginEditBlock();
+                c.movePosition(QTextCursor::End);c.insertText(suffix);
+                c.movePosition(QTextCursor::Start);c.insertText(prefix);c.endEditBlock();
+                selectMatches(std::move(shifted));
+                document()->setModified(dirty);
+                switching=false;++graphEpoch;notifyHistory();
+            }
+            if(view.hasEdit)applyPreparedEdit(view.edit,inserted,cursorState());
+            if(mappedChanged)mappedChanged(metadata);
+        }
+        if(clipboard)QApplication::clipboard()->setMimeData(clipboard.release());
+        return true;
+    }
+    bool mappedLinewiseBusy()const {
+        const auto &queue=mappedQueue();
+        return queue.active.data()==this||queue.pendingOwner.data()==this;
+    }
+    static bool mappedLinewiseWorkerBusy(){return mappedQueue().watcher!=nullptr;}
+    bool hasPendingMappedClipboard()const{return mappedClipboardEpoch==mappedEpoch;}
     void pasteMime(const QMimeData *data) {
         if(!data || !data->hasText() || isReadOnly())return;
         const QString text=data->text();
@@ -787,6 +971,7 @@ public:
             !textCursor().hasSelection() &&
             std::none_of(extra.cbegin(),extra.cend(),[](auto c){return c.hasSelection();});
         if(linewise){
+            if(!mappedPath.isEmpty()){mappedLinewise(2,text);return;}
             auto positions=cursorState();
             // Logical document blocks, not visual wrapped rows. Keep the
             // pre-paste cursor state for undo and dedup duplicate targets in
@@ -798,7 +983,18 @@ public:
             insertAll(text,!extra.isEmpty(),true,&positions);
         }else insertAll(text,!extra.isEmpty());
     }
-    void pasteAll() { pasteMime(QApplication::clipboard()->mimeData()); }
+    void pasteAll() {
+        if(hasPendingMappedClipboard()){
+            if(!retired_&&!isReadOnly()&&wholeLineCarets()&&(!mappedActive||mappedActive())){
+                // One bounded dependent intent. Repeated Ctrl+V while the
+                // same operation runs coalesces rather than reading stale
+                // clipboard data or allocating more file snapshots.
+                mappedPasteAfterClipboard=true;
+            }else cancelMappedPaste();
+            return;
+        }
+        pasteMime(QApplication::clipboard()->mimeData());
+    }
     std::unique_ptr<QMimeData> clipboardData(bool cut) {
         auto result=command("clipboard");
         if(result.isEmpty())return {};
@@ -816,6 +1012,8 @@ public:
         return data;
     }
     void copySelection(bool cut) {
+        invalidateMapped();
+        if(!mappedPath.isEmpty()&&wholeLineCarets()){mappedLinewise(cut&&!isReadOnly()?1:0);return;}
         if(auto data=clipboardData(cut))QApplication::clipboard()->setMimeData(data.release());
     }
 
@@ -853,8 +1051,11 @@ public:
                                                           edit_free);
         if (!owner)
             return;
-        history_sync(history, positions.constData(), positions.size() / 2);
         auto text = QString::fromUtf16(reinterpret_cast<const char16_t *>(plan.text), plan.len);
+        applyPreparedEdit(plan,text,positions);
+    }
+    void applyPreparedEdit(const PlanView &plan,const QString &text,const QVarLengthArray<int,16> &positions){
+        history_sync(history, positions.constData(), positions.size() / 2);
         auto first = plan.edits[0].start;
         clearCursors();
         if (plan.replaceDocument)
@@ -1128,6 +1329,7 @@ public:
         return count;
     }
     void clearCursors() {
+        invalidateMapped();
         extra.clear();
         paintCursors();
     }
@@ -1190,7 +1392,7 @@ protected:
         menu->addSeparator();
         item("edit-cut","Cut",QKeySequence::Cut,editable&&(selected||!document()->isEmpty()),[this]{copySelection(true);});
         item("edit-copy","Copy",QKeySequence::Copy,selected||!document()->isEmpty(),[this]{copySelection(false);});
-        item("edit-paste","Paste",QKeySequence::Paste,editable&&canPaste(),[this]{pasteAll();});
+        item("edit-paste","Paste",QKeySequence::Paste,editable&&(canPaste()||hasPendingMappedClipboard()),[this]{pasteAll();});
         item("edit-delete","Delete",QKeySequence::Delete,editable&&selected,[this]{deleteAll(false,false);});
         menu->addSeparator();
         item("edit-select-all","Select all",QKeySequence::SelectAll,!document()->isEmpty(),[this]{clearCursors();selectAll();});
