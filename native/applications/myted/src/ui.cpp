@@ -1313,17 +1313,25 @@ public:
                [this] { beginRename(stack->currentIndex()); });
         action(file, "Save all", QKeySequence("Ctrl+Alt+S"), [this] {
             auto *active = stack->currentWidget();
+            bool attempted=false;
             for (int i = 0; i < docs.size(); ++i) {
                 if (!docs[i].editor->document()->isModified())
                     continue;
+                attempted=true;
                 stack->setCurrentIndex(i);
                 updateUi();
                 if (!save())
                     break;
             }
-            stack->setCurrentWidget(active);
-            updateUi();
-            schedule();
+            // Each successful save already checkpoints recovery. Only a
+            // restored active tab needs metadata; preserve a pending content
+            // or failed-save checkpoint instead of admitting another write.
+            if(!attempted)return;
+            if(stack->currentWidget()!=active){
+                stack->setCurrentWidget(active);
+                updateUi();
+                schedule(true);
+            }
         });
         file->addSeparator();
         action(file,"Close buffer",QKeySequence::Close,[this]{closeDoc();});

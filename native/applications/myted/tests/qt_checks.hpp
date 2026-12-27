@@ -2090,6 +2090,124 @@ public:
         fprintf(stderr,"MYTED_METADATA_WRITE_COALESCING_PASS\n");
         return true;
     }
+    bool saveAllCheckpointSmoke(){
+        const auto stateRoot=qEnvironmentVariable("XDG_STATE_HOME");
+        if(stateRoot.isEmpty())return false;
+        const auto base=QDir(stateRoot).filePath("myted/session.json");
+        const auto patch=QDir(stateRoot).filePath("myted/session.patch");
+        auto statPath=[](const QString &p,struct stat &s){return ::stat(QFile::encodeName(p).constData(),&s)==0;};
+        auto same=[](const struct stat&a,const struct stat&b){
+            return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&
+                   a.st_mtim.tv_sec==b.st_mtim.tv_sec&&a.st_mtim.tv_nsec==b.st_mtim.tv_nsec;
+        };
+        auto settle=[&]{
+            QDeadlineTimer deadline(5000);
+            while((timer.isActive()||writePoll.isActive())&&!deadline.hasExpired()){
+                QApplication::processEvents();QThread::msleep(2);
+            }
+            return !timer.isActive()&&!writePoll.isActive()&&!contentPending;
+        };
+        auto jsonAt=[](const QString &path){
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject{};
+        };
+        QAction *saveAll=nullptr;
+        for(auto *a:actions())if(a->text()=="Save all"&&a->shortcut()==QKeySequence("Ctrl+Alt+S")){
+            if(saveAll)return false;
+            saveAll=a;
+        }
+        if(!saveAll)return false;
+        show();add({},"clean","Save all checkpoint");
+        if(!persist()||!settle()||QFileInfo::exists(patch))return false;
+        for(const auto &d:docs)if(d.editor->document()->isModified())return false;
+        struct stat before{},after{};
+        if(!statPath(base,before))return false;
+        saveAll->trigger();
+        const bool admitted=timer.isActive()||writePoll.isActive()||contentPending;
+        const bool settled=settle();
+        const bool wrotePatch=QFileInfo::exists(patch);
+        if(admitted||!settled||wrotePatch||!statPath(base,after)||!same(before,after)){
+            fprintf(stderr,"SAVE_ALL_CLEAN FAIL admitted=%d patch=%d settled=%d\n",admitted,wrotePatch,settled);
+            return false;
+        }
+        fprintf(stderr,"SAVE_ALL_CLEAN PASS no timer, patch or base replacement\n");
+
+        // A real pending view change must not be discarded or accelerated.
+        current().editor->moveCursor(QTextCursor::End);
+        if(contentPending||!timer.isActive()||timer.remainingTime()<1000)return false;
+        const auto viewRemaining=timer.remainingTime();
+        saveAll->trigger();
+        if(contentPending||!timer.isActive()||timer.remainingTime()>viewRemaining+10||!settle())return false;
+
+        QTemporaryDir fixture;
+        if(!fixture.isValid())return false;
+        auto write=[](const QString &p,const QByteArray &bytes){
+            QFile f(p);
+            return f.open(QIODevice::WriteOnly|QIODevice::Truncate)&&f.write(bytes)==bytes.size();
+        };
+        auto read=[](const QString &p){QFile f(p);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};};
+        const auto first=fixture.filePath("save-all-a.txt"),second=fixture.filePath("save-all-b.txt");
+        if(!write(first,"one\n")||!write(second,"two\n")||!openPath(first))return false;
+        const auto firstIndex=stack->currentIndex();auto *a=current().editor;
+        if(!openPath(second))return false;
+        const auto secondIndex=stack->currentIndex();auto *b=current().editor;
+        a->moveCursor(QTextCursor::End);a->insertAll("A");
+        b->moveCursor(QTextCursor::End);b->insertAll("B");
+        b->selectMatches({{2,0},{3,3}});
+        if(!a->document()->isModified()||!b->document()->isModified())return false;
+        saveAll->trigger();
+        // Both files were saved, and the final successful save checkpoint
+        // already contains the original active tab. No follow-up is needed.
+        if(current().editor!=b||a->document()->isModified()||b->document()->isModified()||
+           b->textCursor().anchor()!=2||b->textCursor().position()!=0||b->extra.size()!=1||
+           b->extra.front().anchor!=3||b->extra.front().pos!=3||
+           read(first)!="one\nA"||read(second)!="two\nB"||contentPending||timer.isActive()||
+           writePoll.isActive()||QFileInfo::exists(patch)||jsonAt(base)["active"].toInt(-1)!=secondIndex)return false;
+        fprintf(stderr,"SAVE_ALL_DURABLE PASS both files saved, active selection retained, no duplicate checkpoint\n");
+
+        // One successful save in a different tab persists that tab first.
+        // Restoring the earlier active tab needs only the view debounce.
+        const int bEnd=b->document()->characterCount()-1;
+        b->selectMatches({{bEnd,bEnd}});
+        b->insertAll("2");
+        tabs->setCurrentIndex(firstIndex);a->selectMatches({{0,2}});
+        saveAll->trigger();
+        if(current().editor!=a||a->textCursor().anchor()!=0||a->textCursor().position()!=2||
+           read(second)!="two\nB2"||b->document()->isModified()||contentPending||
+           !timer.isActive()||timer.remainingTime()<1000||writePoll.isActive()||
+           QFileInfo::exists(patch)||jsonAt(base)["active"].toInt(-1)!=secondIndex||
+           !statPath(base,before)||!settle()||!statPath(base,after)||!same(before,after)||
+           jsonAt(patch)["active"].toInt(-1)!=firstIndex)return false;
+        fprintf(stderr,"SAVE_ALL_RESTORE PASS view-only checkpoint restores original active tab\n");
+
+        // Cancel an actual conflict in the second tab while a new edit
+        // has pending recovery. The original active selection and urgent
+        // pending checkpoint must survive; no external file is overwritten.
+        b->moveCursor(QTextCursor::End);b->insertAll(" pending");
+        if(!b->document()->isModified()||!contentPending||!timer.isActive()||
+           !write(second,"external\n"))return false;
+        bool canceled=false;
+        QTimer cancel;cancel.setSingleShot(true);
+        connect(&cancel,&QTimer::timeout,this,[&]{
+            if(auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){
+                if(box->windowTitle()=="File changed"){
+                    if(auto *button=box->button(QMessageBox::Cancel)){canceled=true;button->click();return;}
+                }
+                box->reject();
+            }
+        });
+        const auto pendingRemaining=timer.remainingTime();
+        cancel.start(0);saveAll->trigger();cancel.stop();
+        if(!canceled||current().editor!=a||a->textCursor().anchor()!=0||a->textCursor().position()!=2||
+           !b->document()->isModified()||read(second)!="external\n"||!contentPending||
+           !timer.isActive()||timer.remainingTime()>pendingRemaining+10||!settle())return false;
+        const auto recovered=jsonAt(patch);
+        const auto recoveredDocs=recovered["documents"].toArray();
+        if(recovered["active"].toInt(-1)!=firstIndex||secondIndex>=recoveredDocs.size()||
+           recoveredDocs.at(secondIndex).toObject()["dirty"]!=true)return false;
+        fprintf(stderr,"SAVE_ALL_FAILURE PASS conflict canceled, dirty checkpoint retained\n");
+        return true;
+    }
     bool recoveryWritePerf() {
         const bool small=qEnvironmentVariableIsSet("MYTED_RECOVERY_WRITE_SMALL");
         const int units=small?512:16*1024*1024;
@@ -3666,6 +3784,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         return QtChecks().syntaxSmoke() ? 0 : 120;
     if(qEnvironmentVariableIsSet("MYTED_LITERAL_PERF"))return QtChecks().literalSearchPerfSmoke()?0:144;
     if(qEnvironmentVariableIsSet("MYTED_METADATA_SMOKE"))return QtChecks().metadataCheckpointSmoke()?0:143;
+    if(qEnvironmentVariableIsSet("MYTED_SAVE_ALL_SMOKE"))return QtChecks().saveAllCheckpointSmoke()?0:169;
     if(qEnvironmentVariableIsSet("MYTED_SEARCH_COUNT_COALESCING"))return QtChecks().searchCountCoalescingSmoke()?0:153;
     if(qEnvironmentVariableIsSet("MYTED_THEME_REGIONS_SMOKE"))return QtChecks().themeRegionsSmoke()?0:152;
     if(qEnvironmentVariableIsSet("MYTED_THEME_VISIBILITY_SMOKE"))return QtChecks().themeVisibilitySmoke()?0:152;
