@@ -15,5 +15,17 @@ if(SMALLTHINGZ_STANDALONE OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         add_test(NAME bettermail_desktop_presentation_hidpi COMMAND bettermail_desktop_presentation_tests)
         set_tests_properties(bettermail_desktop_presentation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         set_tests_properties(bettermail_desktop_presentation_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2")
+        # The passive reader and its data-free native UI regressions belong
+        # to the shared presentation module; the app host supplies typed HTML.
+        find_package(Qt6 6.3 REQUIRED COMPONENTS Test)
+        add_executable(bettermail_reader_action_tests tests/reader_action_checks.cpp)
+        target_include_directories(bettermail_reader_action_tests PRIVATE include/smallthingz/bettermail)
+        target_link_libraries(bettermail_reader_action_tests PRIVATE SmallThingz::BetterMailDesktop Qt6::Test)
+        add_test(NAME bettermail_reader_linked_image_fallback
+            COMMAND bettermail_reader_action_tests --linked-image-fallback-only)
+        add_test(NAME bettermail_reader_adjacent_actions
+            COMMAND bettermail_reader_action_tests --adjacent-only)
+        set_tests_properties(bettermail_reader_linked_image_fallback bettermail_reader_adjacent_actions
+            PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endif()
