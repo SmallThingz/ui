@@ -95,6 +95,7 @@ extern "C" char *complete_utf16(const ushort *, size_t, const ushort *, size_t);
 extern "C" void release_string(char *);
 extern "C" {
 char *editor_command(const void *, const int *, size_t, const char *);
+bool editor_scalar_ranges(const void *, int *, size_t);
 const ushort *history_text(const void *, size_t *);
 void *history_new();
 void history_free(void *);

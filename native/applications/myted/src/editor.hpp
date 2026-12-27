@@ -1009,9 +1009,18 @@ public:
         }
         return true;
     }
-    QList<DelimiterEdit> delimiterRanges() const {
+    QList<DelimiterEdit> delimiterRanges(bool scalarSafe=false) const {
         QList<DelimiterEdit> ranges;
         ranges.reserve(extra.size()+1);
+        // Share the Rust insertion boundary policy without JSON or a document
+        // copy. Preserve admission order/direction; merge happens below.
+        if(scalarSafe){
+            auto positions=cursorState();
+            if(!editor_scalar_ranges(history,positions.data(),positions.size()/2))return {};
+            for(qsizetype i=0;i<positions.size();i+=2)
+                ranges.append({Selection{positions[i],positions[i+1]},int(i/2)});
+            return ranges;
+        }
         ranges.append({Selection(textCursor()),0});
         for(qsizetype i=0;i<extra.size();++i)ranges.append({extra[i],int(i+1)});
         return ranges;
@@ -1020,7 +1029,7 @@ public:
         const QChar mate=delimiterMate(ch);
         if(mate.isNull()&&!closingDelimiter(ch))return false;
         if(isReadOnly())return true;
-        auto edits=delimiterRanges();
+        auto edits=delimiterRanges(true);
         normalizeDelimiterRanges(edits);
         bool special=false;
         for(auto &e:edits){

@@ -466,6 +466,23 @@ public:
         if(!same("'abc'",{{4,1}},"single quote wrap retains direction"))return false;
         reset("abc",{{0,2},{1,3}});key('(');
         if(!same("(abc)",{{1,4}},"overlapping selections wrap once"))return false;
+        // Raw secondary offsets intentionally bisect a surrogate pair;
+        // overlap normalization must wrap once and retain the earliest
+        // admitted secondary direction (test both orders independently).
+        const auto splitSample=QStringLiteral("x a😀b z");
+        reset(splitSample,{{8,8},{3,4},{5,4}});key('(');
+        if(!same(QStringLiteral("x a(😀)b z()"),{{11,11},{4,6}},"split scalar wrap forward owner"))return false;
+        e.undo();if(!same(splitSample,{{8,8},{3,4},{5,4}},"split wrap raw undo"))return false;
+        e.redo();if(!same(QStringLiteral("x a(😀)b z()"),{{11,11},{4,6}},"split wrap redo"))return false;
+        reset(splitSample,{{8,8},{5,4},{3,4}});key('(');
+        if(!same(QStringLiteral("x a(😀)b z()"),{{11,11},{6,4}},"split scalar wrap reverse owner"))return false;
+        reset(splitSample,{{8,8},{4,4}});key('(');
+        if(!same(QStringLiteral("x a😀(b z()"),{{10,10},{6,6}},"split scalar caret snaps right"))return false;
+        reset(splitSample,{{8,8},{3,4}});QInputMethodEvent scalarIme;scalarIme.setCommitString("(");
+        QApplication::sendEvent(&e,&scalarIme);
+        if(!same(QStringLiteral("x a(b z("),{{8,8},{4,4}},"split scalar IME literal"))return false;
+        reset(splitSample,{{0,1},{3,4}});e.duplicate();
+        if(e.toPlainText()!=QStringLiteral("xx a😀😀b z"))return false;
         reset("",{{0,0}});e.insertAll("(",true);
         if(!same("(",{{1,1}},"literal paste path"))return false;
         reset("",{{0,0}});QInputMethodEvent ime;ime.setCommitString("[");
