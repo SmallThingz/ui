@@ -1,6 +1,6 @@
 # Native UI reference guide
 
-[Quickstart](../README.md#getting-started) · [Appearance and controls](appearance-controls.md) · [Source and licenses](#integration-and-provenance)
+[Quickstart](quickstart.md) · [Appearance and controls](appearance-controls.md) · [Source and licenses](#integration-and-provenance)
 
 ## Application boundary
 

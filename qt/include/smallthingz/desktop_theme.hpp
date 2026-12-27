@@ -153,6 +153,16 @@ class DesktopTheme final : public QObject {
  }
 protected:
  bool eventFilter(QObject* object,QEvent* event)override{
+  if(object==qApp){
+   const bool palette=event->type()==QEvent::ApplicationPaletteChange;
+   // A palette we applied must never become the next native base.
+   if(palette&&!applying&&!styleRefreshing){
+    native=qApp->palette();
+    applyPalette();
+    if(debounce&&!applyingIcons)debounce->start(100);
+   }
+   if(styleTracked&&(palette||event->type()==QEvent::ApplicationFontChange))scheduleStyles();
+  }
   if(event->type()==QEvent::ThemeChange&&!applyingIcons&&!styleRefreshing&&debounce)
    debounce->start(100);
   return QObject::eventFilter(object,event);
@@ -170,8 +180,6 @@ public:
   if(styleTracked)return;
   styleTracked=true;
   stylePalette=qApp->palette();styleFont=qApp->font();
-  QObject::connect(qApp,&QGuiApplication::paletteChanged,this,[this]{scheduleStyles();});
-  QObject::connect(qApp,&QGuiApplication::fontChanged,this,[this]{scheduleStyles();});
  }
  explicit DesktopTheme(DesktopThemeOptions value={}):options(std::move(value)){
   const auto desktop=qEnvironmentVariable("XDG_CURRENT_DESKTOP").toLower();
@@ -183,14 +191,6 @@ public:
   const auto dir=QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
   if(!dir.isEmpty())path=QDir(dir).filePath("kdeglobals");
   native=qApp->palette();
-  // Do not treat our transformed/fallback palette as the next native base.
-  // Native changes still refresh the explicit mode against the newest roles.
-  QObject::connect(qApp,&QGuiApplication::paletteChanged,this,[this](const QPalette& palette){
-   if(applying||styleRefreshing)return;
-   native=palette;
-   applyPalette();
-   if(debounce&&!applyingIcons)debounce->start(100);
-  });
   watcher=std::make_unique<QFileSystemWatcher>();debounce=std::make_unique<QTimer>();debounce->setSingleShot(true);
   QObject::connect(debounce.get(),&QTimer::timeout,this,[this]{apply();});
   auto changed=[this]{debounce->start(100);};

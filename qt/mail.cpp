@@ -2,6 +2,7 @@
 #include "mail_widths.hpp"
 #include <QApplication>
 #include <QLabel>
+#include <QtMath>
 #include <QPainter>
 
 namespace smallthingz {
@@ -60,7 +61,7 @@ void MailRowDelegate::paint(QPainter *p, const QStyleOptionViewItem &option,
         const auto count = index.data(CountRole).toLongLong(&ok);
         if (ok && count >= 0) tail = item.locale.toString(count);
     }
-    const int preferred = tail.isEmpty() ? 0 : fm.horizontalAdvance(tail) + 2 * gap;
+    const int preferred = tail.isEmpty() ? 0 : qCeil(QFontMetricsF(item.font).horizontalAdvance(tail)) + 2 * gap;
     const auto widths = detail::mailWidths(item.rect.width(), fm.height(), preferred, message);
     int x = item.rect.x();
     auto field = [&](int width, const QString &text, bool right = false) {

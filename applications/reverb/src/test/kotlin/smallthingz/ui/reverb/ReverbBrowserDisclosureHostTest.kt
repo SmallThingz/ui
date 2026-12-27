@@ -117,17 +117,19 @@ class ReverbBrowserDisclosureHostTest {
                     View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                 host.layout(0, 0, 320, height)
             }
-            fun range() = (content.height + childParams.topMargin + childParams.bottomMargin -
-                (scroll.height - scroll.paddingTop - scroll.paddingBottom)).coerceAtLeast(0)
             scroll.showBrowserDisclosure(true, true)
             layout(600)
             assertEquals(Gravity.BOTTOM, (scroll.layoutParams as FrameLayout.LayoutParams).gravity)
-            val old = range()
-            scroll.scrollTo(0, old)
+            // Compare with the platform's actual end, even with nonzero margins.
+            val old = scroll.scrollY
+            scroll.scrollTo(0, content.height)
+            assertTrue(old > 0)
             assertEquals(old, scroll.scrollY)
             layout(450)
-            assertTrue(range() > old)
-            assertEquals(range(), scroll.scrollY)
+            val resized = scroll.scrollY
+            assertTrue(resized > old)
+            scroll.scrollTo(0, content.height)
+            assertEquals(resized, scroll.scrollY)
             scroll.scrollTo(0, 100)
             layout(350)
             assertEquals(100, scroll.scrollY)

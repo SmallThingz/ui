@@ -11,15 +11,18 @@ namespace smallthingz {
 // before any top-level widgets. Apps own preferences, content and behavior.
 class DesktopUi final : public QObject {
  std::unique_ptr<DesktopTheme> theme_;
+ bool eventFilter(QObject* object,QEvent* event)override{
+  if(object==qApp&&event->type()==QEvent::ApplicationPaletteChange)
+   refreshTooltipPalette(qApp->palette());
+  return QObject::eventFilter(object,event);
+ }
 public:
  explicit DesktopUi(QApplication& app,DesktopThemeOptions options={}) {
   if(!dynamic_cast<SharpMenuStyle*>(app.style()))
    app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
   theme_=std::make_unique<DesktopTheme>(std::move(options));
   refreshTooltipPalette(app.palette());
-  QObject::connect(&app,&QGuiApplication::paletteChanged,this,[&app](const QPalette&){
-   refreshTooltipPalette(app.palette());
-  });
+  app.installEventFilter(this);
   theme_->trackStyles();
  }
  void setThemeMode(ThemeMode mode){theme_->setThemeMode(mode);}
