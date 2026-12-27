@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include <QtMath>
+#include "../../../qt/include/smallthingz/tooltip.hpp"
 
 // KDE/Qt distinguish View (Base), Window and Button surfaces. Keep those
 // native roles when they are visibly distinct; some platform palettes map
@@ -35,7 +36,10 @@ static QColor menuSelectionSurface(const QPalette&p,QPalette::ColorGroup group){
 // navigation surface, with one quiet outline and borderless item highlights.
 // QMenu still handles actions,
 // keyboard navigation, shortcut display, placement and real submenus.
-class SharpMenuStyle final:public QProxyStyle{
+class SharpMenuStyle final:public QProxyStyle,public smallthingz::detail::TooltipSurface{
+ // The shared controller owns tooltip palette admission; FM retains its
+ // established active chrome tint and custom square tooltip paint.
+ QColor tooltipColor(const QPalette&p,QPalette::ColorGroup)const override{return menuSurface(p,QPalette::Active);}
  static constexpr int pad=7,iconSize=16,iconGap=4,arrowWidth=12,checkWidth=15;
  static bool menu(const QStyleOption*o,const QWidget*w){return qobject_cast<const QMenu*>(w)||qstyleoption_cast<const QStyleOptionMenuItem*>(o);}
  static int checkSpace(const QStyleOptionMenuItem&m){return m.menuHasCheckableItems?checkWidth:0;}
