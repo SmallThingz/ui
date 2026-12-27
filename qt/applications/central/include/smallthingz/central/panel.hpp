@@ -3,6 +3,7 @@
 #include <smallthingz/sharp_style.hpp>
 #include <QDeadlineTimer>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <functional>
 #include <optional>
@@ -59,11 +60,69 @@ struct Action {
     }
 };
 
+// A read-only desktop can display the same authoritative roster without
+// presenting disabled mutation controls. The normal interactive mode and
+// its receipt/action lifetime remain unchanged.
+enum class Presentation { Interactive, ReadOnlyDesktop };
+
+class DeviceRowDelegate final : public QStyledItemDelegate {
+public:
+    enum { NameRole=Qt::UserRole+2, StatusRole=Qt::UserRole+3 };
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &o,const QModelIndex &) const override {
+        auto bold=o.font;bold.setBold(true);
+        return QSize(0,qMax(28,QFontMetrics(bold).height()+QFontMetrics(o.font).height()+10));
+    }
+    void paint(QPainter *p,const QStyleOptionViewItem &option,const QModelIndex &index) const override {
+        QStyleOptionViewItem o(option);initStyleOption(&o,index);
+        const auto *style=o.widget?o.widget->style():QApplication::style();
+        const bool selected=o.state&QStyle::State_Selected;
+        const auto group=o.palette.currentColorGroup();
+        const auto base=o.palette.color(group,QPalette::Base);
+        const auto ink=o.palette.color(group,selected?QPalette::HighlightedText:QPalette::Text);
+        // Native selection/hover/focus, with no custom fixed theme colors.
+        QStyleOptionViewItem background(o);
+        background.text.clear();background.icon=QIcon();background.showDecorationSelected=true;
+        style->drawControl(QStyle::CE_ItemViewItem,&background,p,o.widget);
+        const QRect inner=o.rect.adjusted(8,3,-8,-3);
+        const int side=qMin(inner.height(),qMax(20,style->pixelMetric(QStyle::PM_SmallIconSize,&o,o.widget)+4));
+        const QRect logicalIcon(inner.left(),inner.top()+(inner.height()-side)/2,side,side);
+        const QRect textArea(inner.left()+side+8,inner.top(),qMax(0,inner.width()-side-8),inner.height());
+        const auto iconRect=QStyle::visualRect(o.direction,inner,logicalIcon);
+        const auto nameRect=QStyle::visualRect(o.direction,inner,textArea);
+        p->save();p->setClipRect(o.rect);
+        auto icon=QIcon::fromTheme(QStringLiteral("computer"));
+        if(icon.isNull())icon=style->standardIcon(QStyle::SP_ComputerIcon,&o,o.widget);
+        icon.paint(p,iconRect,Qt::AlignCenter,selected?QIcon::Selected:QIcon::Normal);
+        QFont title=o.font;title.setBold(true);
+        const QFontMetrics titleMetrics(title),detailMetrics(o.font);
+        const int textHeight=titleMetrics.height()+detailMetrics.height();
+        const int y=nameRect.top()+qMax(0,(nameRect.height()-textHeight)/2);
+        const auto align=QStyle::visualAlignment(o.direction,Qt::AlignLeft|Qt::AlignVCenter);
+        const auto name=index.data(NameRole).toString();
+        const auto status=index.data(StatusRole).toString();
+        p->setFont(title);p->setPen(ink);
+        p->drawText(QRect(nameRect.left(),y,nameRect.width(),titleMetrics.height()),align,
+            titleMetrics.elidedText(name,Qt::ElideRight,nameRect.width()));
+        p->setFont(o.font);
+        p->setPen(selected?ink:smallthingz::ChromePalette::mix(ink,base,.25));
+        p->drawText(QRect(nameRect.left(),y+titleMetrics.height(),nameRect.width(),detailMetrics.height()),align,
+            detailMetrics.elidedText(status,Qt::ElideRight,nameRect.width()));
+        if(!selected) {
+            p->setPen(smallthingz::ChromePalette::mix(base,ink,.12));
+            p->drawLine(inner.left(),o.rect.bottom(),inner.right(),o.rect.bottom());
+        }
+        p->restore();
+    }
+};
+
 class Panel final : public QWidget {
 public:
     using Dispatch = std::function<void(Action)>;
-    explicit Panel(Dispatch dispatch, QWidget *parent = nullptr)
-        : QWidget(parent), dispatch_(std::move(dispatch)) {
+    explicit Panel(Dispatch dispatch, QWidget *parent = nullptr,
+                   Presentation presentation = Presentation::Interactive)
+        : QWidget(parent), dispatch_(std::move(dispatch)),
+          readOnly_(presentation==Presentation::ReadOnlyDesktop) {
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(12, 12, 12, 12);
         auto *heading = plain(tr("My devices"), this);
@@ -75,19 +134,40 @@ public:
         roster_->setSelectionMode(QAbstractItemView::SingleSelection);
         roster_->setWordWrap(true); roster_->setResizeMode(QListView::Adjust);
         roster_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        roster_->setMinimumHeight(100); roster_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         useSlimBars(*roster_, QStringLiteral("central-device-scroll"));
-        layout->addWidget(roster_, 1);
+        if(readOnly_) {
+            roster_->setFrameShape(QFrame::NoFrame);
+            roster_->setMinimumHeight(0);roster_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+            roster_->setUniformItemSizes(true);roster_->setMouseTracking(true);
+            roster_->setItemDelegate(new DeviceRowDelegate(roster_));
+            layout->addWidget(roster_);
+        } else {
+            roster_->setMinimumHeight(100);roster_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+            layout->addWidget(roster_,1);
+        }
         empty_ = plain(tr("No other devices linked"), this); layout->addWidget(empty_);
-        addSlot(*layout, pair_, "central-pair");
-        addSlot(*layout, unlink_, "central-unlink");
-        reviewText_ = plain({}, this); reviewText_->setObjectName("central-review");
-        layout->addWidget(reviewText_);
-        addSlot(*layout, confirm_, "central-confirm");
-        addSlot(*layout, cancel_, "central-cancel");
-        auto *mail = plain(tr("BetterMail"), this); mail->setFont(title); layout->addWidget(mail);
-        mailText_ = plain({}, this); mailText_->setObjectName("central-mail-status"); layout->addWidget(mailText_);
-        addSlot(*layout, mail_, "central-mail");
+        if(readOnly_) {
+            // A distinct compact application status surface, not another
+            // inactive action cluster. Keep the current platform palette.
+            layout->addSpacing(8);
+            auto *mailCard=new QWidget(this);mailCard->setObjectName("central-mail-card");
+            mailCard->setAutoFillBackground(true);mailCard->setBackgroundRole(QPalette::Window);
+            auto *card=new QVBoxLayout(mailCard);card->setContentsMargins(12,10,12,10);
+            card->setSpacing(4);
+            auto *mail=plain(tr("BetterMail"),mailCard);mail->setFont(title);card->addWidget(mail);
+            mailText_=plain({},mailCard);mailText_->setObjectName("central-mail-status");card->addWidget(mailText_);
+            layout->addWidget(mailCard);layout->addStretch(1);
+        } else {
+            addSlot(*layout, pair_, "central-pair");
+            addSlot(*layout, unlink_, "central-unlink");
+            reviewText_ = plain({}, this); reviewText_->setObjectName("central-review");
+            layout->addWidget(reviewText_);
+            addSlot(*layout, confirm_, "central-confirm");
+            addSlot(*layout, cancel_, "central-cancel");
+            auto *mail = plain(tr("BetterMail"), this); mail->setFont(title); layout->addWidget(mail);
+            mailText_ = plain({}, this); mailText_->setObjectName("central-mail-status"); layout->addWidget(mailText_);
+            addSlot(*layout, mail_, "central-mail");
+        }
         expiry_.setSingleShot(true);
         connect(&expiry_, &QTimer::timeout, this, [this] { renderActions(); });
         connect(roster_, &QListWidget::currentRowChanged, this, [this] { renderActions(); });
@@ -126,6 +206,12 @@ public:
     ~Panel() override { expiry_.stop(); }
 protected:
     void closeEvent(QCloseEvent *event) override { dispose(); QWidget::closeEvent(event); }
+    void changeEvent(QEvent *event) override {
+        QWidget::changeEvent(event);
+        if(readOnly_&&roster_&&(event->type()==QEvent::FontChange||event->type()==QEvent::StyleChange)) {
+            roster_->doItemsLayout();compactRoster();
+        }
+    }
 private:
     struct Slot {
         QHBoxLayout *layout = nullptr;
@@ -239,13 +325,34 @@ private:
         }
         for (int i = 0; i < roster_->count(); ++i) {
             const auto &d = snapshot_.devices[i];
-            roster_->item(i)->setText(d.name + QStringLiteral("\n") + d.status);
+            auto *item=roster_->item(i);
+            item->setText(d.name + QStringLiteral("\n") + d.status);
+            if(readOnly_) {
+                item->setData(DeviceRowDelegate::NameRole,d.name);
+                item->setData(DeviceRowDelegate::StatusRole,d.status);
+                item->setData(Qt::AccessibleTextRole,d.name+QStringLiteral(", ")+d.status);
+            }
         }
+    }
+    void compactRoster() {
+        const int rows=qMin(roster_->count(),5);
+        const bool show=snapshot_.available&&rows>0;
+        roster_->setVisible(show);
+        if(show)roster_->setMaximumHeight(rows*qMax(24,roster_->sizeHintForRow(0))+2);
     }
     void renderActions() {
         expiry_.stop();
         const auto &s = snapshot_;
         const bool live = !closed_ && s.available;
+        if(readOnly_) {
+            // This presentation has no mutation controls or review-code
+            // display, even if an unsupported capability is supplied.
+            empty_->setVisible(live&&s.devices.isEmpty());
+            status_->setText(live?tr("Current device status · read-only"):tr("Provider unavailable. No current device list."));
+            mailText_->setText(live?(s.mailStatus.isEmpty()?tr("Sync status unavailable"):s.mailStatus):tr("Sync status unavailable"));
+            compactRoster();
+            return;
+        }
         const bool allowed = live && !s.busy && !consumed_ && static_cast<bool>(dispatch_);
         const bool idle = allowed && !s.review;
         empty_->setVisible(live && s.devices.isEmpty());
@@ -299,8 +406,9 @@ private:
     Owner lastOwner_;
     quint64 serial_ = 0, highestEpoch_ = 0, lastRevision_ = 0;
     bool retired_ = false, consumed_ = false, closed_ = false;
-    QLabel *status_, *empty_, *reviewText_, *mailText_;
-    QListWidget *roster_;
+    const bool readOnly_;
+    QLabel *status_=nullptr, *empty_=nullptr, *reviewText_=nullptr, *mailText_=nullptr;
+    QListWidget *roster_=nullptr;
     Slot pair_, unlink_, confirm_, cancel_, mail_;
     QTimer expiry_;
 };

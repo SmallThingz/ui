@@ -130,9 +130,55 @@ static void stateValidationPaletteAndLayout() {
     }
     qInfo("CENTRAL_PRESENTATION_VALIDATION_PALETTE_LAYOUT_PASS");
 }
+static void readOnlyDesktopPresentation() {
+    QList<Action> a;
+    Panel p([&](Action x){a.append(x);},nullptr,Presentation::ReadOnlyDesktop);
+    show(p);
+    auto hidden=[&] {
+        for(auto name:{"central-pair","central-unlink","central-confirm","central-cancel","central-mail"})
+            for(auto *b:p.findChildren<QPushButton*>(name))CHECK(b->isHidden()&&!b->isEnabled());
+    };
+    hidden();CHECK(p.findChildren<QPushButton*>().isEmpty()&&!roster(p)->isVisible());
+    auto s=ready(1);s.canPair=true;s.canUnlink=true;s.canChangeMail=true;
+    CHECK(p.bind(s));QApplication::processEvents();
+    hidden();CHECK(roster(p)->isVisible()&&roster(p)->count()==2);
+    CHECK(roster(p)->frameShape()==QFrame::NoFrame);
+    CHECK(roster(p)->item(0)->data(DeviceRowDelegate::NameRole).toString()=="Test tablet");
+    CHECK(roster(p)->item(0)->data(DeviceRowDelegate::StatusRole).toString()=="Offline");
+    CHECK(roster(p)->item(0)->data(Qt::AccessibleTextRole).toString()=="Test tablet, Offline");
+    CHECK(roster(p)->height()<=roster(p)->sizeHintForRow(0)*2+4&&roster(p)->height()<p.height()/2);
+    auto *card=p.findChild<QWidget*>("central-mail-card");
+    CHECK(card&&card->isVisible()&&card->geometry().top()>roster(p)->geometry().top());
+    roster(p)->setCurrentRow(1);
+    auto next=s;next.serial=2;std::swap(next.devices[0],next.devices[1]);CHECK(p.bind(next));
+    CHECK(roster(p)->currentItem()->data(Qt::UserRole).toString()=="laptop"&&a.isEmpty());
+    auto many=next;many.serial=3;many.actionRevision=2;
+    for(int i=0;i<6;++i)many.devices.append({QStringLiteral("device-%1").arg(i),
+        QStringLiteral("Synthetic device %1").arg(i),QStringLiteral("Linked"),quint64(i+10)});
+    CHECK(p.bind(many));QApplication::processEvents();
+    CHECK(roster(p)->count()==8&&roster(p)->height()<=5*roster(p)->sizeHintForRow(0)+4);
+    CHECK(roster(p)->verticalScrollBar()->maximum()>0);
+    auto *last=roster(p)->item(7);roster(p)->setCurrentItem(last);
+    roster(p)->scrollToItem(last);QApplication::processEvents();
+    CHECK(roster(p)->viewport()->rect().intersects(roster(p)->visualItemRect(last)));
+    const auto id=last->data(Qt::UserRole).toString();const auto revision=last->data(Qt::UserRole+1);
+    many.serial=4;std::swap(many.devices[0],many.devices[7]);
+    CHECK(p.bind(many)&&roster(p)->currentItem()->data(Qt::UserRole).toString()==id
+        &&roster(p)->currentItem()->data(Qt::UserRole+1)==revision&&a.isEmpty());
+    auto previous=qApp->palette();auto changed=previous;
+    changed.setColor(QPalette::Base,QColor("#202429"));changed.setColor(QPalette::Text,QColor("#e8e8e8"));
+    changed.setColor(QPalette::Window,QColor("#292e33"));changed.setColor(QPalette::WindowText,QColor("#e8e8e8"));
+    qApp->setPalette(changed);QApplication::processEvents();
+    CHECK(!p.grab().isNull());qApp->setPalette(previous);
+    Snapshot offline;offline.serial=5;CHECK(p.bind(offline));QApplication::processEvents();
+    CHECK(!roster(p)->isVisible()&&roster(p)->count()==0&&a.isEmpty());hidden();
+    qInfo("CENTERAL_PRESENTATION_READONLY_COMPACT_ROWS_PASS");
+}
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
     unavailableAndCapability(); pairExpiryAndOwnership(); unlinkReviewAndLifetime(); stateValidationPaletteAndLayout();
+    readOnlyDesktopPresentation();
     qInfo("CENTRAL_PUBLIC_PRESENTATION_4_PASS_NO_PROVIDER");
+    qInfo("CENTERAL_PUBLIC_READONLY_PRESENTATION_1_PASS_NO_PROVIDER");
     return 0;
 }
