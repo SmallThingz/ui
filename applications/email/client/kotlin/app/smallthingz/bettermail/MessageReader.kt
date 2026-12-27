@@ -8,6 +8,7 @@ import smallthingz.ui.email.admittedReaderPage
 import smallthingz.ui.email.RendererLease
 import smallthingz.ui.email.ReaderLinkStyle
 import smallthingz.ui.email.ReaderLinkReceipt
+import smallthingz.ui.email.ReaderImageFallback
 import smallthingz.ui.email.ReaderPane
 import smallthingz.ui.email.ReaderResponsiveReceipt
 import androidx.core.graphics.ColorUtils
@@ -692,9 +693,10 @@ private class Document(val url: String, val prefix: String, val source: Payload)
                     val end = body.indexOf("-->", marker + IMAGE.length)
                     val next = images.indexOf('\n', imageOffset)
                     if (end < 0 || next < 0) break
-                    yieldChunks(images, imageOffset, next, false)
+                    val decision = ReaderImageFallback.decide(body, end + 3, images, imageOffset, next)
+                    if (decision.emitReplacement) yieldChunks(images, imageOffset, next, false)
                     imageOffset = next + 1
-                    offset = end + 3
+                    offset = decision.nextBodyOffset
                 }
             }
         }.iterator()
