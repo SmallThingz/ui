@@ -313,9 +313,16 @@ private:
    if(rows_->indexOf(box)!=i+1){rows_->removeWidget(box);rows_->insertWidget(i+1,box);box->show();geometryChanged=true;}
   }
   empty_->setVisible(order.isEmpty());clear_->setEnabled(recent);
-  if(geometryChanged)fitPopup(order.isEmpty());
+  if(geometryChanged)syncScrollbar();
  }
- void fitPopup(bool noRows){
+ void syncScrollbar(){
+  rows_->invalidate();rows_->activate();
+  // Keep the mapped native menu geometry stable; only its scroll area
+  // changes as rows are admitted, updated, completed or removed.
+  const auto policy=rows_->minimumSize().height()>scroll_->height()?Qt::ScrollBarAlwaysOn:Qt::ScrollBarAlwaysOff;
+  if(scroll_->verticalScrollBarPolicy()!=policy)scroll_->setVerticalScrollBarPolicy(policy);
+ }
+ void preparePopupGeometry(){
   // Use the larger space above/below the toolbar, bounded by the output.
   // A native menu can position itself on either side of its anchor. Keep
   // a little surrounding context instead of capping to half the screen.
@@ -328,12 +335,14 @@ private:
   if(scroll_->minimumWidth()!=width||scroll_->maximumWidth()!=width)scroll_->setFixedWidth(width);
   rows_->invalidate();rows_->activate();
   const int content=qMax(1,rows_->minimumSize().height());
-  const int wanted=qMin(available,noRows?qMax(content,menu_->fontMetrics().height()*2):content);
+  // Reserve five compact running rows (icon/control height plus the
+  // progress/detail line), even when opening with no operations. This
+  // is calculated before mapping; future rows scroll instead of resizing
+  // a live Wayland popup. A small output still bounds the whole panel.
+  const int rowHeight=qMax(iconExtent()+6,menu_->fontMetrics().height())+menu_->fontMetrics().height()+6;
+  const int wanted=qMin(available,qMax(content,rowHeight*5));
   if(scroll_->minimumHeight()!=wanted||scroll_->maximumHeight()!=wanted)scroll_->setFixedHeight(wanted);
-  // Explicit admission avoids disappearing/transient native scrollbars on
-  // QWidgetAction popups. The row host minimum is the actual visible rows.
-  const auto policy=content>wanted?Qt::ScrollBarAlwaysOn:Qt::ScrollBarAlwaysOff;
-  if(scroll_->verticalScrollBarPolicy()!=policy)scroll_->setVerticalScrollBarPolicy(policy);
+  syncScrollbar();
  }
  // A QMenu is a top-level popup; Qt may preserve a different font from
  // its toolbar parent. Do not size its row icons from the toolbar while
@@ -357,7 +366,7 @@ private:
    if(!open_)return;
    const auto*t=tasks_->row(id);auto found=widgets_.find(id);
    if(!t||found==widgets_.end()){reconcile();return;}
-   if(update(*found,*t))fitPopup(false);
+   if(update(*found,*t))syncScrollbar();
    return;
   }
   button_->setCount(tasks_->activeCount());reconcile();
@@ -373,7 +382,7 @@ public:
   // Build the widget action before showing a native menu (Qt can decline
   // to popup an empty menu); no task row widget exists until first show.
   makeContents();
-  connect(menu_,&QMenu::aboutToShow,this,[this]{open_=true;refreshPopupMetrics();reconcile(true);QTimer::singleShot(0,this,[this]{if(open_)scroll_->setFocus(Qt::PopupFocusReason);});});
+  connect(menu_,&QMenu::aboutToShow,this,[this]{open_=true;refreshPopupMetrics();reconcile(true);preparePopupGeometry();QTimer::singleShot(0,this,[this]{if(open_)scroll_->setFocus(Qt::PopupFocusReason);});});
   connect(menu_,&QMenu::aboutToHide,this,[this]{open_=false;});
   const QPointer<OperationTaskPanel> weak(this);
   tasks_->changed=[weak](quint64 id){if(weak)weak->refresh(id);};

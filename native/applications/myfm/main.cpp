@@ -3292,8 +3292,10 @@ public:
   if(y<0||y>view.height()-cell.height()){x=qMax(0,view.width()-cell.width());y=0;}
   holder->setGeometry(x,y,qMin(view.width(),cell.width()),qMax(110,cell.height()));
   const auto creationPath=path;const auto creationGeneration=generation;connect(editor,&QLineEdit::returnPressed,this,[this,holder,editor,creationPath,creationGeneration]{
-   if(path!=creationPath||generation!=creationGeneration){holder->hide();holder->deleteLater();return;}auto name=editor->text().trimmed();
-   if(name.isEmpty()||name=="."||name==".."||name.contains('/')){showOperationError("Invalid folder name");return;}
+   if(path!=creationPath||generation!=creationGeneration){holder->hide();holder->deleteLater();return;}const auto name=editor->text();
+   // Like New File and Rename, preserve legal POSIX basenames literally;
+   // whitespace is not an empty name, and NUL cannot be a filesystem name.
+   if(name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains(QChar(0))){showOperationError("Invalid folder name");return;}
    auto dst=QDir(path).filePath(name);
    holder->deleteLater();grid->setFocus();
    job({"mkdir",dst},[this](auto){refresh();});
@@ -4452,6 +4454,14 @@ public:
   }
   fprintf(stderr,"MTP_READ_RETRY PASS %s\n",qPrintable(mode));return 0;
  }
+ // Test-only observation of the real first mkdir receipt and refreshed
+ // model, not a fixed delay or filename-existence race.
+ bool mkdirFixtureCommitted(const QString&dir,const QString&name)const{
+  if(path!=dir||!stableRows()||scan||!pendingDirectoryWatch.isEmpty()||debounce.isActive())return false;
+  for(auto*p:findChildren<QProcess*>())if(p->program()==core&&p->arguments().value(0)=="mkdir")return false;
+  for(int i=0;i<model.rowCount();++i)if(model.file(i)==name&&model.dir(i))return true;
+  return false;
+ }
  // Actual small local copy with a private source-file lease held by the
  // test parent. Observe the existing task popup, registry and worker together;
  // never synthesize progress, terminal state or filesystem receipts.
@@ -4471,69 +4481,114 @@ public:
      !QDir(dest).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot).isEmpty())return 651;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){
    QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
-  if(!until([&]{return isVisible()&&path==dest&&stableRows();})||operationTasks.active()||batchActive)return 652;
+  if(!until([&]{return isVisible()&&isActiveWindow()&&windowHandle()&&windowHandle()->isExposed()&&
+      QGuiApplication::applicationState()==Qt::ApplicationActive&&path==dest&&!scan&&pendingDirectoryWatch.isEmpty()&&stableRows();})||
+      operationTasks.active()||batchActive)return 652;
   auto*button=navigationToolbar?navigationToolbar->findChild<QToolButton*>("operationTasksButton"):nullptr;
   auto*menu=button?button->menu():nullptr;
   if(!menu)return 653;
   auto exposed=[&]{return menu->isVisible()&&menu->windowHandle()&&menu->windowHandle()->isExposed();};
-  menu->popup(button->mapToGlobal(QPoint(0,button->height())));
-  if(!until(exposed))return 654;
-  const auto before=operationTasks.admissionSerial();
-  if(!batch("copy",dest,{src}))return 655;
-  const auto id=operationTasks.admissionSerial();if(id!=before+1)return 656;
+  // The parent sends genuine pointer/button input through the verified
+  // private compositor. A programmatic menu popup before a native
+  // toplevel activation/input serial isn't an authentic opening gesture.
+  auto readyAt=[&](const char*name,QPoint point){
+   if(!rect().contains(point))return false;
+   QFile ready(QDir(fixture).filePath(QString::fromLatin1(name)));
+   const auto body=QJsonDocument(QJsonObject{{"x",point.x()},{"y",point.y()},{"width",width()},{"height",height()},
+    {"status",status->text()}}).toJson(QJsonDocument::Compact);
+   return ready.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&ready.write(body)==body.size();
+  };
+  auto taskButtonPoint=[&]{return button->mapTo(this,button->rect().center());};
+  if(!button->isVisible()||!button->isEnabled()||!readyAt("open-ready",taskButtonPoint()))return 654;
+  auto*taskScroll=menu->findChild<QScrollArea*>("taskScroll");
+  if(!taskScroll)return 654;
+  QSize popupSize,scrollSize;QElapsedTimer geometryStable;
+  quint64 id=0;QPointer<QProcess> worker;QPointer<QWidget> original;
+  QLabel *state=nullptr,*summary=nullptr;QProgressBar*bar=nullptr;QToolButton *pause=nullptr,*cancel=nullptr;
+  auto sameGeometry=[&]{return menu->size()==popupSize&&taskScroll->size()==scrollSize;};
   auto findRow=[&]()->QWidget*{
    for(auto*row:menu->findChildren<QWidget*>("taskRow"))
     if(row->property("taskId").toULongLong()==id&&row->isVisible())return row;
    return nullptr;
   };
-  QPointer<QProcess> worker;
   auto findWorker=[&]{
    for(auto*p:findChildren<QProcess*>())if(p->program()==core&&p->arguments()==QStringList{"batch-task","copy",dest,src}){
     if(worker&&worker!=p)return false;worker=p;
    }
    return worker&&worker->state()==QProcess::Running;
   };
-  if(!until([&]{const auto*t=operationTasks.row(id);auto*row=findRow();
-    auto*detail=row?row->findChild<QLabel*>("taskDetail"):nullptr;
-    return exposed()&&findWorker()&&t&&t->state==OperationTasks::State::Running&&
-     t->activity==QStringLiteral("Copying")&&detail&&detail->text().contains("Copying");
-  }))return 657;
-  QPointer<QWidget> original=findRow();
-  auto*state=original->findChild<QLabel*>("taskState");
-  auto*bar=original->findChild<QProgressBar*>("taskProgress");
-  auto*pause=original->findChild<QToolButton*>("taskPause");
-  auto*cancel=original->findChild<QToolButton*>("taskCancel");
-  auto*summary=original->findChild<QLabel*>("taskSummary");
-  if(!state||!bar||!pause||!cancel||!summary||state->text()!="Running"||!bar->isVisible()||
-     !pause->isVisible()||!pause->isEnabled()||!cancel->isVisible()||!cancel->isEnabled()||
-     summary->isVisible()||operationTasks.activeCount()!=1||!button->accessibleName().contains("1")||
-     QFileInfo::exists(published)||!worker||worker->processId()<=0)return 658;
-  {
-   QFile ready(marker);const auto body=QJsonDocument(QJsonObject{{"task",qint64(id)},{"pid",worker->processId()},
-    {"state",state->text()},{"activity",operationTasks.row(id)->activity}}).toJson(QJsonDocument::Compact);
-   if(!ready.open(QIODevice::WriteOnly|QIODevice::NewOnly)||ready.write(body)!=body.size())return 659;
-  }
-  // Parent releases the actual cp read/open lease after this observed
-  // Running row. The real worker publishes bytes and emits normal receipts.
-  if(!until([&]{const auto*t=operationTasks.row(id);return t&&OperationTasks::finished(t->state)&&
-      !operationTasks.active()&&!batchActive&&!worker;}))return 660;
-  const auto*done=operationTasks.row(id);
   auto terminalVisible=[&]{return exposed()&&original&&findRow()==original&&state->text()=="Completed"&&
    !bar->isVisible()&&!pause->isVisible()&&!cancel->isVisible()&&summary->isVisible()&&
    button->accessibleName()=="Tasks";};
-  if(!done||done->state!=OperationTasks::State::Completed||!done->activity.isEmpty()||
-     done->canPause||done->canCancel||!until(terminalVisible))return 661;
-  auto*clear=menu->findChild<QPushButton*>("clearFinishedTasks");
-  if(!clear||!clear->isEnabled())return 662;
-  QFile source(payload),copy(published);
-  if(!source.open(QIODevice::ReadOnly)||!copy.open(QIODevice::ReadOnly)||
-     source.readAll()!=expected||copy.readAll()!=expected||
-     QDir(dest).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot)!=QStringList{"source"})return 663;
-  menu->hide();QApplication::processEvents();
-  menu->popup(button->mapToGlobal(QPoint(0,button->height())));
-  if(!until(terminalVisible))return 664;
-  menu->hide();
-  fprintf(stderr,"MYFM_VISIBLE_REAL_BATCH_ROW_PASS worker running Copying, terminal Completed, controls and badge retired, same row after reopen, exact source/destination bytes\n");return 0;
+  // QToolButton::InstantPopup may execute a nested QMenu event loop.
+  // A timer state machine observes it without suspending the test stack
+  // inside the widget's modal exec. All operations remain real.
+  QEventLoop loop;QTimer step;step.setInterval(10);QElapsedTimer elapsed;elapsed.start();
+  int phase=0,result=654;
+  auto advance=[&](int next){phase=next;elapsed.restart();};
+  auto finish=[&](int code){result=code;step.stop();if(menu->isVisible())menu->hide();loop.quit();};
+  connect(&step,&QTimer::timeout,this,[&]{
+   if(elapsed.elapsed()>6000){finish(phase==0?654:phase==1?657:phase==2?660:phase==3?661:664);return;}
+   switch(phase){
+    case 0:{
+     if(!exposed()||QApplication::activePopupWidget()!=menu||!taskScroll->isVisible())return;
+     if(!geometryStable.isValid()||!sameGeometry()){
+      popupSize=menu->size();scrollSize=taskScroll->size();geometryStable.start();return;
+     }
+     if(geometryStable.elapsed()<100)return;
+     const auto before=operationTasks.admissionSerial();
+     if(!batch("copy",dest,{src})){finish(655);return;}
+     id=operationTasks.admissionSerial();if(id!=before+1){finish(656);return;}
+     advance(1);return;
+    }
+    case 1:{
+     const auto*t=operationTasks.row(id);auto*row=findRow();
+     auto*detail=row?row->findChild<QLabel*>("taskDetail"):nullptr;
+     if(!(exposed()&&sameGeometry()&&findWorker()&&t&&t->state==OperationTasks::State::Running&&
+        t->activity==QStringLiteral("Copying")&&detail&&detail->text().contains("Copying")))return;
+     original=row;state=row->findChild<QLabel*>("taskState");bar=row->findChild<QProgressBar*>("taskProgress");
+     pause=row->findChild<QToolButton*>("taskPause");cancel=row->findChild<QToolButton*>("taskCancel");
+     summary=row->findChild<QLabel*>("taskSummary");
+     if(!state||!bar||!pause||!cancel||!summary||state->text()!="Running"||!bar->isVisible()||
+        !pause->isVisible()||!pause->isEnabled()||!cancel->isVisible()||!cancel->isEnabled()||
+        summary->isVisible()||operationTasks.activeCount()!=1||!button->accessibleName().contains("1")||
+        QFileInfo::exists(published)||!worker||worker->processId()<=0){finish(658);return;}
+     QFile ready(marker);const auto body=QJsonDocument(QJsonObject{{"task",qint64(id)},{"pid",worker->processId()},
+          {"state",state->text()},{"activity",t->activity}}).toJson(QJsonDocument::Compact);
+     if(!ready.open(QIODevice::WriteOnly|QIODevice::NewOnly)||ready.write(body)!=body.size()){finish(659);return;}
+     advance(2);return;
+    }
+    case 2:{
+     const auto*t=operationTasks.row(id);
+     if(!t||!OperationTasks::finished(t->state)||operationTasks.active()||batchActive||worker)return;
+     if(t->state!=OperationTasks::State::Completed||!t->activity.isEmpty()||t->canPause||t->canCancel){finish(661);return;}
+     advance(3);return;
+    }
+    case 3:{
+     if(!terminalVisible()||!sameGeometry())return;
+     auto*clear=menu->findChild<QPushButton*>("clearFinishedTasks");
+     if(!clear||!clear->isEnabled()){finish(662);return;}
+     QFile source(payload),copy(published);
+     if(!source.open(QIODevice::ReadOnly)||!copy.open(QIODevice::ReadOnly)||
+        source.readAll()!=expected||copy.readAll()!=expected||
+        QDir(dest).entryList(QDir::AllEntries|QDir::Hidden|QDir::NoDotAndDotDot)!=QStringList{"source"}){finish(663);return;}
+     const auto blank=grid->viewport()->rect().bottomLeft()+QPoint(8,-8);
+     if(!grid->viewport()->rect().contains(blank)||grid->indexAt(blank).isValid()||
+        menu->geometry().contains(grid->viewport()->mapToGlobal(blank))||
+        !readyAt("dismiss-ready",grid->viewport()->mapTo(this,blank))){finish(664);return;}
+     advance(4);return;
+    }
+    case 4:
+     if(menu->isVisible())return;
+     if(!readyAt("reopen-ready",taskButtonPoint())){finish(664);return;}
+     advance(5);return;
+    case 5:
+     if(!terminalVisible())return;
+     fprintf(stderr,"MYFM_VISIBLE_REAL_BATCH_ROW_PASS worker running Copying, terminal Completed, controls and badge retired, same row after genuine outside click and reopen, exact source/destination bytes\n");
+     finish(0);return;
+   }
+  });
+  step.start();loop.exec();return result;
  }
  int archiveCopyCancelFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
@@ -7398,16 +7453,36 @@ if(app.arguments().contains("--mkdir-ui-test"))QTimer::singleShot(1500,&w,[&]{
   newFolder->trigger();
   auto*editor=w.findChild<QLineEdit*>("newFolderEditor");
   if(!editor||!editor->isVisible()){app.exit(32);return;}
-  auto name="myfm-folder-"+QString::number(QCoreApplication::applicationPid());
-  auto target=QDir(dir).filePath(name);
+  const auto name=QStringLiteral("  myfm-folder-")+QString::number(QCoreApplication::applicationPid())+QStringLiteral("  ");
+  const auto target=QDir(dir).filePath(name),normalized=QDir(dir).filePath(name.trimmed());
+  if(QFileInfo::exists(target)||QFileInfo::exists(normalized)){app.exit(34);return;}
+  auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){
+   QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   editor->setText(name);
   QKeyEvent confirm(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
   QApplication::sendEvent(editor,&confirm);
-  QTimer::singleShot(750,&w,[&,target]{
-   auto created=QFileInfo(target).isDir();
-   if(created)QDir().rmdir(target);
-   app.exit(created?0:33);
-  });
+  const bool committed=until([&]{return QFileInfo::exists(normalized)||
+    (QFileInfo(target).isDir()&&w.mkdirFixtureCommitted(dir,name));});
+  const bool created=QFileInfo(target).isDir(),wrong=QFileInfo::exists(normalized);
+  if(!committed||!created||wrong){if(created)QDir().rmdir(target);if(wrong)QDir().rmdir(normalized);app.exit(33);return;}
+  // Keep the first folder until the second case completes. Removing it
+  // here would enqueue another directory watch refresh during the editor. 
+  // Wait for the real next inline editor while the prior refresh settles.
+  const auto blank=QStringLiteral("   "),blankTarget=QDir(dir).filePath(blank);
+  if(QFileInfo::exists(blankTarget)){app.exit(35);return;}
+  QLineEdit*again=nullptr;
+  auto findEditor=[&]{
+   for(auto*e:w.findChildren<QLineEdit*>("newFolderEditor"))if(e->isVisible()){again=e;return true;}
+   return false;
+  };
+  if(!until([&]{if(findEditor())return true;if(newFolder->isEnabled())newFolder->trigger();return findEditor();})){app.exit(36);return;}
+  again->setText(blank);QKeyEvent confirmBlank(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+  QApplication::sendEvent(again,&confirmBlank);
+  const bool blankCreated=until([&]{return QFileInfo(blankTarget).isDir();});
+  if(blankCreated)QDir().rmdir(blankTarget);
+  QDir().rmdir(target);
+  if(blankCreated)fprintf(stderr,"MYFM_MKDIR_LITERAL_BASENAME_PASS leading trailing and whitespace-only\n");
+  app.exit(blankCreated?0:37);
  });
 });
 return app.exec();}
