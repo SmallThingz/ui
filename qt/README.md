@@ -38,7 +38,7 @@ Use namespace `smallthingz`. Include `<smallthingz/ui.hpp>` for common widgets o
 | Header | Use |
 |---|---|
 | `widgets.hpp` | `Panel(Surface::Content)`, `Side` or `Chrome` paints with the active palette and the default shared grain. Content uses the background recipe. Side and Chrome use the foreground recipe. Add children through `box()`. |
-| `widgets.hpp` | `IconButton(label, themeName, fallback)` uses a theme icon or Qt fallback. `actionsFor(host)` shares commands with shortcuts. |
+| `widgets.hpp` | `IconButton(label, themeName, fallback)` and `systemIcon` use palette-aware symbols for common actions, then the desktop theme or Qt fallback. DesktopUi draws flat buttons. Set `smallthingzPrimary` to true on the primary text button. `actionsFor(host)` shares commands with shortcuts. |
 | `pane.hpp` | `Pane(title, content)` owns its content. Add controls to `header()`. Scroll areas keep their own bars. |
 | `properties.hpp` | `addField(label, editor)` takes ownership. `addValue(label, text)` displays selectable read-only text. |
 | `task_status.hpp` | `setMessage(text)` enables explicit copying. `setProgress(done, total)` shows progress. `clearProgress()` hides it. |

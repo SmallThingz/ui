@@ -9,7 +9,7 @@ def verifyNativeScreens = tasks.register('verifyNativeScreens') {
                 throw new GradleException("$file: use setNativeContentView for the page and window.")
             def customPaint = file.name.endsWith('.xml') ?
                 ~/(?i)#[a-f0-9]{6,8}\b/ :
-                ~/(?i)\b(?:0x[0-9a-f]{8}|Color\.(?:rgb|argb|parseColor|green)|(?:RippleDrawable|GradientDrawable|setBackgroundColor|setContentView)\s*\()/
+                ~/(?i)\b(?:AlertDialog\b|Toast\.makeText|0x[0-9a-f]{8}|Color\.(?:rgb|argb|parseColor|green)|(?:TextView|EditText|Button|CheckBox|Switch|ProgressBar|PopupMenu|Dialog|RippleDrawable|GradientDrawable|setBackgroundColor|setContentView)\s*\()/
             if (source =~ customPaint)
                 throw new GradleException("$file: use UI palette, nativePanel and library control recipes.")
         }
