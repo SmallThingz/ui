@@ -1,12 +1,15 @@
 package smallthingz.ui.reverb
 
 import android.graphics.Rect
+import android.content.Context
+import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -54,6 +57,117 @@ internal fun revealInitialBottomNavigation(scroll: ScrollView, body: View, admit
     }
 }
 
+/**
+ * Remember the ACTUAL previously laid-out range, not the next measured height.
+ * A size callback and layout callback can both prepare the same reflow; only
+ * its completed layout consumes the one-shot decision. No delayed reset.
+ */
+internal class ReverbBrowserChromeTrailingEdge {
+    private var width = -1
+    private var height = -1
+    private var bodyHeight = -1
+    private var prepared = false
+    private var keep = false
+    private var initial = true
+    private var retired = false
+
+    fun prepare(scrollY: Int, gestureActive: Boolean) {
+        if (retired || prepared) return
+        prepared = true
+        keep = height >= 0 && !gestureActive &&
+            scrollY == (bodyHeight - height).coerceAtLeast(0)
+    }
+
+    fun laidOut(width: Int, height: Int, bodyHeight: Int): Boolean {
+        val changed = this.width != width || this.height != height || this.bodyHeight != bodyHeight
+        val reveal = !retired && prepared && keep && changed
+        this.width = width; this.height = height; this.bodyHeight = bodyHeight
+        prepared = false; keep = false
+        return reveal
+    }
+
+    fun takeInitial(): Boolean {
+        val reveal = !retired && initial
+        initial = false
+        return reveal
+    }
+
+    // Cancel the prepared decision, not the next independently observed edge.
+    fun input() { keep = false; initial = false }
+    fun retire() { retired = true; input() }
+}
+
+/** Own the scroll decision at the real layout boundary, not a posted resize timer. */
+internal open class ReverbBrowserChromeTrailingScroll(
+    context: Context,
+    private val scrollContent: View,
+    private val trailing: Boolean,
+    private val admitted: () -> Boolean,
+) : ScrollView(context) {
+    private val edge = ReverbBrowserChromeTrailingEdge()
+    private var gesture = false
+
+    fun revealInitially() {
+        if (trailing) revealInitialBottomNavigation(this, scrollContent) { edge.takeInitial() && admitted() }
+    }
+
+    fun retireTrailingEdge() { edge.retire(); gesture = false }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        // ScrollView can adjust its focus scroll in super.onSizeChanged.
+        // Capture the previous range before that happens.
+        if (trailing) edge.prepare(scrollY, gesture)
+        super.onSizeChanged(w, h, oldw, oldh)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        // Also covers width/content reflow without a viewport size change.
+        if (trailing) edge.prepare(scrollY, gesture)
+        super.onLayout(changed, l, t, r, b)
+        if (trailing && edge.laidOut(width, height, scrollContent.height) && admitted()) {
+            val target = (scrollContent.height - height).coerceAtLeast(0)
+            if (scrollY != target) scrollTo(scrollX, target)
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (trailing) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { gesture = true; edge.input() }
+                MotionEvent.ACTION_MOVE -> edge.input()
+            }
+        }
+        return try { super.dispatchTouchEvent(event) }
+        finally {
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL) gesture = false
+        }
+    }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (!focused) gesture = false
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (trailing && event.actionMasked == MotionEvent.ACTION_SCROLL) edge.input()
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (trailing && event.action == KeyEvent.ACTION_DOWN) edge.input()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (trailing && (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ||
+                action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ||
+                action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id ||
+                action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)) edge.input()
+        return super.performAccessibilityAction(action, arguments)
+    }
+}
+
 /** Shared anchored browser menu. No application View or layout recipe is accepted. */
 class ReverbBrowserChromePopup(
     private val anchor: View,
@@ -84,7 +198,11 @@ class ReverbBrowserChromePopup(
         content.navigationAtBottom && content.navigation.isNotEmpty()
     private val body = ReverbBrowserChromeMenuBody(anchor.context, theme,
         if (content.navigationAtBottom == trailingNavigation) content else content.copy(navigationAtBottom = trailingNavigation), ::choose)
-    private val scroll: ScrollView = object : ScrollView(anchor.context), NativeInputGate {
+    private val scroll: ReverbBrowserChromeTrailingScroll = object : ReverbBrowserChromeTrailingScroll(
+        anchor.context, body, trailingNavigation,
+        { !closed && !response.answering && window.isShowing &&
+            panel.isAttachedToWindow && body.isAttachedToWindow && ownerAdmitted() },
+    ), NativeInputGate {
         private var blockedGesture = true
         private var dismissKey: Int? = null
         override val acceptsNativeInput get() = ownsInput()
@@ -166,7 +284,7 @@ class ReverbBrowserChromePopup(
         return try {
             if (!position()) { close(); false } else {
                 panel.expanded(true)
-                if (trailingNavigation) revealInitialBottomNavigation(scroll, body) { !closed && window.isShowing }
+                scroll.revealInitially()
                 true
             }
         } catch (failure: WindowManager.BadTokenException) {
@@ -255,6 +373,7 @@ class ReverbBrowserChromePopup(
     private fun finish(notify: Boolean = true) {
         if (closed) return
         closed = true; waitingForFocus = false
+        scroll.retireTrailingEdge()
         response.cancel()
         admission = null; callback = null
         val observer = observed
