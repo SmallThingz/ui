@@ -230,25 +230,6 @@ struct FrozenPreview {
 };
 
 
-// Braille is often used as a 2x4 subcell graphics grid. Font glyph ink
-// occupies only its em box, leaving an extra seam at every cell boundary.
-// Place the dots on the periodic cell grid instead, independently of
-// baseline, font stretch, style, DPI or pane preview transform. No sprite,
-// texture, shaping run or per-cell allocation is needed.
-bool drawBrailleCell(QPainter &painter,const MytermCell &cell,int x,int y,int w,int h,QColor color) {
-    if(cell.ch<0x2800||cell.ch>0x28ff||cell.combining[0]||cell.combining[1])return false;
-    const unsigned mask=cell.ch-0x2800;
-    const qreal dx=w/2.,dy=h/4.,dot=std::min(dx,dy)*.6;
-    constexpr unsigned bits[4][2]={{0,3},{1,4},{2,5},{6,7}};
-    for(unsigned row=0;row<4;++row) {
-        const qreal top=y+(row+.5)*dy-dot/2;
-        for(unsigned col=0;col<2;++col)if(mask&(1u<<bits[row][col]))
-            painter.fillRect(QRectF(x+(col+.5)*dx-dot/2,top,dot,dot),color);
-    }
-    return true;
-}
-
-
 // Solid block elements are geometric subdivisions, not font ink. The
 // font's glyph advance rounds independently of adjacent cell boundaries at
 // fractional DPI, creating dark seams even between solid U+2588 cells.
@@ -268,8 +249,47 @@ struct CellGrid {
     qreal x(qreal v)const{return snap?(std::round(v*sx+tx)-tx)/sx:v;}
     qreal y(qreal v)const{return snap?(std::round(v*sy+ty)-ty)/sy:v;}
 };
+// Braille dots follow the periodic 2x4 cell grid, independently of glyph
+// ink, baseline, font stretch and DPI. At reduced preview scales a dot
+// can be narrower than one device pixel: snap absolute edges and retain
+// one pixel when its own rounded subcell has room, never steal a neighbor.
+bool drawBrailleCell(QPainter &painter,const CellGrid &grid,const MytermCell &cell,int x,int y,int w,int h,QColor color) {
+    if(cell.ch<0x2800||cell.ch>0x28ff||cell.combining[0]||cell.combining[1])return false;
+    const unsigned mask=cell.ch-0x2800;
+    const qreal dx=w/2.,dy=h/4.,dot=std::min(dx,dy)*.6;
+    constexpr unsigned bits[4][2]={{0,3},{1,4},{2,5},{6,7}};
+    // Preserve the established full-size raster and its inexpensive path.
+    if(!grid.snap||(dot*grid.sx>=1.&&dot*grid.sy>=1.)) {
+        for(unsigned row=0;row<4;++row) {
+            const qreal top=y+(row+.5)*dy-dot/2;
+            for(unsigned col=0;col<2;++col)if(mask&(1u<<bits[row][col]))
+                painter.fillRect(QRectF(x+(col+.5)*dx-dot/2,top,dot,dot),color);
+        }
+        return true;
+    }
+    const auto extent=[&](qreal origin,qreal pitch,unsigned index,qreal scale,qreal translation) {
+        const qreal center=origin+(index+.5)*pitch,left=center-dot/2,right=center+dot/2;
+        if(std::round(right*scale+translation)>std::round(left*scale+translation))
+            return std::pair<qreal,qreal>{left,right};
+        const qreal binLeft=std::round((origin+index*pitch)*scale+translation);
+        const qreal binRight=std::round((origin+(index+1)*pitch)*scale+translation);
+        if(binRight<=binLeft)return std::pair<qreal,qreal>{0,0};
+        const qreal pixel=std::clamp(std::floor(center*scale+translation),binLeft,binRight-1);
+        return std::pair<qreal,qreal>{(pixel-translation)/scale,(pixel+1-translation)/scale};
+    };
+    for(unsigned row=0;row<4;++row) {
+        const auto [top,bottom]=extent(y,dy,row,grid.sy,grid.ty);
+        if(bottom<=top)continue;
+        for(unsigned col=0;col<2;++col)if(mask&(1u<<bits[row][col])) {
+            const auto [left,right]=extent(x,dx,col,grid.sx,grid.tx);
+            if(right>left)painter.fillRect(QRectF(left,top,right-left,bottom-top),color);
+        }
+    }
+    return true;
+}
+
 bool drawCellGlyph(QPainter &painter,const CellGrid &grid,const MytermCell &cell,int x,int y,int w,int h,QColor color) {
-    if(drawBrailleCell(painter,cell,x,y,w,h,color))return true;
+    if(drawBrailleCell(painter,grid,cell,x,y,w,h,color))return true;
     const auto cp=cell.ch;
     if(cp<0x2580||cp>0x259f||cell.combining[0]||cell.combining[1]||(cp>=0x2591&&cp<=0x2593))return false;
     const auto fill=[&](qreal left,qreal top,qreal right,qreal bottom) {
@@ -1254,6 +1274,48 @@ public:
                     if(partial!=rendered){fprintf(stderr,"Braille damage mismatch DPR %.2f\n",double(dpr));return false;}
                 }
             }
+            // Tiny translated overview transforms were skipped above when
+            // pitch is below two device pixels. At 1.5-pixel pitch the .6
+            // dot has width .9 and a half-phase can round both edges away.
+            // Each nonempty rounded bin must retain one pixel for a set
+            // dot; below one-pixel pitch empty bins cannot carry any ink.
+            constexpr int tinyW=6,tinyH=12,tinyCols=2,tinyRows=2;
+            constexpr unsigned masks[tinyRows][tinyCols]={{255,0x95},{255,0}};
+            for(qreal dpr:{1.,1.25,2.})for(qreal factor:{.5,.25}) {
+                const qreal scale=factor/dpr;
+                const QPointF origin(1.25/dpr,1.25/dpr);
+                const auto px=[&](qreal x){return qRound((origin.x()+scale*x)*dpr);};
+                const auto py=[&](qreal y){return qRound((origin.y()+scale*y)*dpr);};
+                QImage image(QSize(px(tinyCols*tinyW)+2,py(tinyRows*tinyH)+2),QImage::Format_ARGB32_Premultiplied);
+                image.setDevicePixelRatio(dpr);image.fill(Qt::black);
+                {
+                    QPainter p(&image);p.translate(origin);p.scale(scale,scale);
+                    const CellGrid grid(p);
+                    for(int row=0;row<tinyRows;++row)for(int col=0;col<tinyCols;++col) {
+                        const MytermCell cell{0x2800u+masks[row][col],0xffffff,0,MYTERM_DEFAULT_BG,{}};
+                        if(!drawCellGlyph(p,grid,cell,col*tinyW,row*tinyH,tinyW,tinyH,Qt::white))return false;
+                    }
+                }
+                for(int row=0;row<tinyRows;++row)for(int col=0;col<tinyCols;++col)
+                    for(unsigned sy=0;sy<4;++sy)for(unsigned sx=0;sx<2;++sx) {
+                        const int l=px((col+sx/2.)*tinyW),rr=px((col+(sx+1)/2.)*tinyW);
+                        const int t=py((row+sy/4.)*tinyH),b=py((row+(sy+1)/4.)*tinyH);
+                        int ink=0;
+                        for(int yy=t;yy<b;++yy)for(int xx=l;xx<rr;++xx) {
+                            const auto color=image.pixelColor(xx,yy);
+                            if(color==Qt::white)++ink;
+                            else if(color!=Qt::black)return false;
+                        }
+                        const int expected=(rr>l&&b>t&&(masks[row][col]&(1u<<bits[sy][sx])))?1:0;
+                        if(ink!=expected) {
+                            fprintf(stderr,"Braille tiny bin %d,%d/%u,%u expected=%d got=%d DPR %.2f factor %.2f\n",
+                                    row,col,sy,sx,expected,ink,double(dpr),double(factor));return false;
+                        }
+                    }
+                for(int yy=0;yy<image.height();++yy)for(int xx=0;xx<image.width();++xx)
+                    if((xx<px(0)||yy<py(0)||xx>=px(tinyCols*tinyW)||yy>=py(tinyRows*tinyH))&&image.pixelColor(xx,yy)!=Qt::black)return false;
+            }
+            fprintf(stderr,"Braille translated tiny overview bins, no lost representable dots or spill PASS\n");
             // Actual paint loop, repeated full cells, vs the old clipped
             // font shaping path. Same target and warm caches.
             QImage bench(QSize(80*cellWidth_,24*cellHeight_),QImage::Format_ARGB32_Premultiplied);
@@ -1262,10 +1324,10 @@ public:
                 QElapsedTimer timer;timer.start();
                 for(int repeat=0;repeat<12;++repeat){
                     QPainter p(&bench);p.fillRect(bench.rect(),Qt::black);p.setPen(Qt::white);p.setFont(fontSet_->styles[0]);
-                    const QString text(QChar(0x28ff));
+                    const QString text(QChar(0x28ff));const CellGrid grid(p);
                     for(int r=0;r<24;++r)for(int c=0;c<80;++c) {
                         const int x=c*cellWidth_,y=r*cellHeight_;
-                        if(procedural)drawBrailleCell(p,full,x,y,cellWidth_,cellHeight_,Qt::white);
+                        if(procedural)drawBrailleCell(p,grid,full,x,y,cellWidth_,cellHeight_,Qt::white);
                         else {p.save();p.setClipRect(QRect(x,y,cellWidth_,cellHeight_),Qt::IntersectClip);p.drawText(QPointF(x,y+baseline_),text);p.restore();}
                     }
                 }return timer.nsecsElapsed()/1000;
