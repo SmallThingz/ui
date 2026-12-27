@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+build="$root/build/qt-preview"
+cmake -S "$root/qt" -B "$build" -DBUILD_TESTING=OFF
+cmake --build "$build" --target showcase --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+if [ "${1:-}" = --smoke ]; then
+    export QT_QPA_PLATFORM=offscreen
+fi
+exec "$build/showcase" "$@"

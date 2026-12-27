@@ -146,7 +146,13 @@ public class BrowserPillRegressionTest {
         assertEquals("Glyph centers36px apart at mdpi; owners remain48px",36.0,Math.abs(centers[0]-centers[1]),1.0);
     }
     static ReverbBrowserChromeAction action(String id){return new ReverbBrowserChromeAction(id,id,new ReverbBrowserChromeIcon.Shared(ReverbIcon.Browser),true);}
-    static Rect relative(ViewGroup root,View child){Rect r=new Rect(0,0,child.getWidth(),child.getHeight());root.offsetDescendantRectToMyCoords(child,r);return r;}
+    static Rect relative(ViewGroup root, View child) {
+        // Map the visible viewport, even when editing a horizontally scrolled address.
+        Rect r = new Rect();
+        child.getDrawingRect(r);
+        root.offsetDescendantRectToMyCoords(child, r);
+        return r;
+    }
     static void size(View v,int w,int h){v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h);}
     static void settle(){org.robolectric.shadows.ShadowLooper.getShadowMainLooper().idleFor(java.time.Duration.ofMillis(32));}
     static boolean tap(View root,float x,float y){long down=SystemClock.uptimeMillis();boolean a=send(root,down,MotionEvent.ACTION_DOWN,x,y);org.robolectric.shadows.ShadowLooper.getShadowMainLooper().idleFor(java.time.Duration.ofMillis(16));boolean b=send(root,down,MotionEvent.ACTION_UP,x,y);org.robolectric.shadows.ShadowLooper.getShadowMainLooper().idleFor(java.time.Duration.ofMillis(80));return a&&b;}

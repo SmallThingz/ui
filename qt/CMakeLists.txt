@@ -7,8 +7,12 @@ target_include_directories(smallthingz_widgets PUBLIC include)
 target_compile_features(smallthingz_widgets PUBLIC cxx_std_17)
 target_link_libraries(smallthingz_widgets PUBLIC Qt6::Widgets)
 
-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include(CTest)
+    set(SMALLTHINGZ_STANDALONE ON)
+endif()
+
+if(SMALLTHINGZ_STANDALONE)
     add_executable(showcase showcase.cpp)
     target_link_libraries(showcase PRIVATE SmallThingz::Widgets)
     add_executable(mail_example mail_example.cpp)

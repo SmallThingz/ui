@@ -7,7 +7,7 @@
 #include <cmath>
 
 // Match MyFM sharp menus while retaining the active platform style for
-// all other controls except the opted-in tabs and scrollbars.
+// controls except buttons and the opted-in tabs and scrollbars.
 // QMenu and QScrollBar still own navigation, actions and input dispatch.
 namespace smallthingz {
 inline void useSlimBar(QScrollBar *bar) { bar->setProperty("smallthingzSlim", true); }
@@ -78,6 +78,20 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
   p->fillRect(t.rect,bg);
   if(selected&&t.rect.height()>0)p->fillRect(QRect(t.rect.left(),t.rect.bottom()-qMin(2,t.rect.height())+1,t.rect.width(),qMin(2,t.rect.height())),accent);
  }
+ static void buttonFace(const QStyleOption &b,QPainter *p,bool flat,bool primary){
+  const bool down=b.state&(State_Sunken|State_On), enabled=b.state&State_Enabled;
+  const bool hover=enabled&&(b.state&State_MouseOver);
+  const auto ink=b.palette.windowText().color(), page=b.palette.base().color();
+  if(primary&&enabled)p->fillRect(b.rect,ChromePalette::mix(ink,page,down?.32:hover?.16:0));
+  else if(!flat||hover||down){
+   auto fill=ink;
+   fill.setAlpha(enabled?(down?55:hover?35:19):10);
+   p->fillRect(b.rect,fill);
+  }
+  if((b.state&State_HasFocus)&&(b.state&State_KeyboardFocusChange)){
+   p->save();p->setPen(primary?page:ink);p->drawRect(b.rect.adjusted(2,2,-3,-3));p->restore();
+  }
+ }
 public:
  using ScrollStyle::ScrollStyle;
  int pixelMetric(PixelMetric metric,const QStyleOption*o=nullptr,const QWidget*w=nullptr)const override{
@@ -89,6 +103,11 @@ public:
   return QProxyStyle::styleHint(hint,o,w,ret);
  }
  QSize sizeFromContents(ContentsType type,const QStyleOption*o,const QSize&s,const QWidget*w=nullptr)const override{
+  if(o&&(type==CT_PushButton||type==CT_ToolButton)){
+   const int h=o->fontMetrics.height();
+   const bool compact=type==CT_ToolButton||(w&&qobject_cast<const QPushButton*>(w)&&static_cast<const QPushButton*>(w)->text().isEmpty());
+   return s+QSize(compact?h*3/4:h*2,h);
+  }
   if(type==CT_MenuItem)if(const auto*m=qstyleoption_cast<const QStyleOptionMenuItem*>(o)){
    if(m->menuItemType==QStyleOptionMenuItem::Separator)return QSize(1,7);
    if(m->menuItemType==QStyleOptionMenuItem::Normal||m->menuItemType==QStyleOptionMenuItem::DefaultItem||m->menuItemType==QStyleOptionMenuItem::SubMenu){
@@ -110,7 +129,26 @@ public:
   if(o&&menu(o,w)){if(element==PE_PanelMenu){p->fillRect(o->rect,menuSurface(*o));menuFrame(*o,p);return;}if(element==PE_FrameMenu){menuFrame(*o,p);return;}}
   QProxyStyle::drawPrimitive(element,o,p,w);
  }
+ void drawComplexControl(ComplexControl control,const QStyleOptionComplex*o,QPainter*p,const QWidget*w=nullptr)const override{
+  if(control==CC_ToolButton)if(auto*b=qstyleoption_cast<const QStyleOptionToolButton*>(o)){
+   if(b->toolButtonStyle==Qt::ToolButtonIconOnly&&!(b->features&QStyleOptionToolButton::MenuButtonPopup)){
+    buttonFace(*b,p,true,false);
+    b->icon.paint(p,alignedRect(b->direction,Qt::AlignCenter,b->iconSize,b->rect),Qt::AlignCenter,
+                  b->state&State_Enabled?QIcon::Normal:QIcon::Disabled,b->state&State_On?QIcon::On:QIcon::Off);
+    return;
+   }
+  }
+  QProxyStyle::drawComplexControl(control,o,p,w);
+ }
  void drawControl(ControlElement element,const QStyleOption*o,QPainter*p,const QWidget*w=nullptr)const override{
+  if(element==CE_PushButton)if(auto*b=qstyleoption_cast<const QStyleOptionButton*>(o)){
+   const bool primary=w&&w->property("smallthingzPrimary").toBool()&&(b->state&State_Enabled);
+   buttonFace(*b,p,b->features&QStyleOptionButton::Flat,primary);
+   QStyleOptionButton label(*b);
+   label.palette.setBrush(QPalette::ButtonText,primary?b->palette.base():b->palette.windowText());
+   QProxyStyle::drawControl(CE_PushButtonLabel,&label,p,w);
+   return;
+  }
   if(flatTab(w)&&(element==CE_TabBarTab||element==CE_TabBarTabShape))if(auto*t=qstyleoption_cast<const QStyleOptionTab*>(o)){
    // Native Qt keeps tab geometry, drag, scrolling, focus/text and close
    // buttons. The flat shape adds an accent line.

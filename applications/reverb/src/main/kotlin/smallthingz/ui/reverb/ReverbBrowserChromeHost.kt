@@ -2,7 +2,6 @@ package smallthingz.ui.reverb
 
 import android.content.Context
 import android.view.Gravity
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import smallthingz.ui.components.NativeButtonTouchTarget
@@ -48,10 +47,8 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
         val followEnd = disclosure && anchorBottom && scrollY >= previousEnd
         super.onLayout(changed, l, t, r, b)
         previousEnd = if (childCount == 0) 0 else {
-            val child = getChildAt(0)
-            val margins = child.layoutParams as? ViewGroup.MarginLayoutParams
-            (child.height + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0) -
-                (height - paddingTop - paddingBottom)).coerceAtLeast(0)
+            // ScrollView.scrollTo clamps against child height, excluding layout margins.
+            (getChildAt(0).height - height + paddingTop + paddingBottom).coerceAtLeast(0)
         }
         if (followEnd) scrollTo(0, previousEnd)
     }

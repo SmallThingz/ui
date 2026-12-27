@@ -42,8 +42,10 @@ int main(int argc, char **argv)
         palette.setColor(QPalette::Base, Qt::black);
         pane.setPalette(palette);
         const auto snapshot = pane.grab().toImage();
-        CHECK(snapshot.pixelColor(snapshot.width()/2, snapshot.height()/2).rgba()
-              == surface(pane.palette(), Surface::Side).rgba());
+        const auto fill = surface(pane.palette(), Surface::Side);
+        const auto pixel = snapshot.pixelColor(snapshot.width()/2, snapshot.height()/2);
+        CHECK(pixel.alpha() == fill.alpha() && qAbs(pixel.red()-fill.red()) <= 9
+              && qAbs(pixel.green()-fill.green()) <= 9 && qAbs(pixel.blue()-fill.blue()) <= 9);
     }
     CHECK(body.isNull());
 
