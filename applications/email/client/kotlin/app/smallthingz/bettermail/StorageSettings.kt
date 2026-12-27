@@ -3,6 +3,9 @@ package app.smallthingz.bettermail
 import smallthingz.ui.dsl.SettingsSection
 import android.text.format.Formatter
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import smallthingz.ui.components.NativeForeground
+import smallthingz.ui.components.nativeActionSpinner
 import android.widget.ScrollView
 import smallthingz.ui.email.MailStorageDrilldown
 import androidx.lifecycle.lifecycleScope
@@ -89,9 +92,13 @@ internal fun MainActivity.storageSettings() {
         body.removeAllViews()
         val snapshot = current
         val overview = group()
-        overview.row("Storage used", if (flight.working) "Measuring local storage…" else if (snapshot?.partial == true)
+        val storageRow = overview.row("Storage used", if (flight.working) null else if (snapshot?.partial == true)
             "Partial inventory • at least ${size(snapshot.bytes)}" else "Logical file sizes in managed storage",
             if (!flight.working && snapshot != null && !snapshot.partial) size(snapshot.bytes) else null)
+        if (flight.working) storageRow.setAccessory(nativeActionSpinner(this, colors.primary).apply {
+            NativeForeground.bindProgress(this, colors.pageControls)
+            contentDescription = "Updating local storage"
+        }, FrameLayout.LayoutParams(dp(24),dp(24)))
         if (snapshot != null) {
             val selected = drilldown.category
             if (selected == null) {
@@ -131,7 +138,8 @@ internal fun MainActivity.storageSettings() {
         }
         val info = group()
         info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected.")
-        info.row("Refresh storage", onClick = if (!flight.working) ({ refresh() }) else null)
+        info.row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
+            onClick = { refresh() })
     }
     showPage("Storage", body, "storage", onBack = { if (drilldown.back()) navigate() else settings() }) {
         flight.close()

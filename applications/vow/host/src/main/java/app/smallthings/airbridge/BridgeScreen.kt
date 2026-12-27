@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.text.TextUtils
 import android.text.format.DateUtils
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -21,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -35,6 +37,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
 import androidx.core.view.doOnNextLayout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import smallthingz.ui.common.DropdownContent
 import smallthingz.ui.common.DropdownDismissPolicy
 import smallthingz.ui.common.DropdownGroup
@@ -42,6 +48,9 @@ import smallthingz.ui.common.DropdownSelectionPolicy
 import smallthingz.ui.common.ToggleRow
 import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.NativeActionSheet
+import smallthingz.ui.components.NativeCompactStatusSlot
+import smallthingz.ui.components.NativeOperationStatus
+import smallthingz.ui.components.NativeViewAnimatorScale
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeMergedActionLayout
 import smallthingz.ui.components.NativeDialogEdge
@@ -53,6 +62,7 @@ import smallthingz.ui.components.NativeSlider
 import smallthingz.ui.components.NativeSliderStyle
 import smallthingz.ui.components.NativeTopBarInsets
 import smallthingz.ui.geometry.Size
+import smallthingz.ui.platform.AndroidUiFrameClock
 import smallthingz.ui.input.NativeAndroidInteropRequests
 import smallthingz.ui.input.phase.NativeAndroidInteropNode
 import smallthingz.ui.reverb.ReverbAboutDetails
@@ -307,14 +317,51 @@ internal class BridgeScreen(
         addHomePanel(remoteSendPanel, 0)
         addHomePanel(mediaSection, 0, ::clearMediaRows)
     }
-    private val homeConnectionStatus = text("", TextRole.BODY_MEDIUM, colors.muted).apply {
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
     private val connectionPanel = column()
-    private val homeCancelRequest = widgets.button("Cancel request") {
+    private val connectionAnimationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val connectionStatusSlot = NativeCompactStatusSlot(activity, colors,
+        AndroidUiFrameClock(Choreographer.getInstance()), connectionAnimationScope, NativeViewAnimatorScale(activity)::read)
+    private var connectionStatusHost: FrameLayout? = null
+    private var connectionProgressKey: Pair<String?, String>? = null
+    private var connectionProgressEpoch = 0L
+    private val homeStatusHost = FrameLayout(activity).apply { visibility = View.GONE }
+    private val homeCancelRequest = widgets.icon(iconDrawable(ReverbIcon.Close), "Cancel request") {
         if (canUseHomePanel(connectionPanel) && !lastPending &&
             discovery.outgoingName != null && discovery.connectingName == null
         ) actions.cancelRequest()
+    }.apply {
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        visibility = View.GONE
+    }
+    private val homeConnectionRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        visibility = View.GONE
+        addView(homeStatusHost, LinearLayout.LayoutParams(0, WRAP, 1f))
+        addView(homeCancelRequest, LinearLayout.LayoutParams(dp(48), dp(48)))
+    }
+
+    private fun bindConnectionStatus(host: FrameLayout?, status: NativeOperationStatus) {
+        val old = connectionStatusHost
+        if (old !== host) {
+            // Reuse a single status slot; the shared renderer owns all progress and semantics.
+            connectionStatusSlot.setPresentationActive(false)
+            old?.removeView(connectionStatusSlot)
+            old?.visibility = View.GONE
+            connectionStatusHost = host
+            if (host != null) {
+                host.addView(connectionStatusSlot, FrameLayout.LayoutParams(MATCH, WRAP))
+                host.visibility = View.VISIBLE
+            }
+        }
+        connectionStatusSlot.bind(status, colors, colors.settingsControls)
+        val presented = host != null && activePage == null && !pageMotion.isRunning
+        connectionStatusSlot.setPresentationActive(presented)
+        // While moving hosts, bind ran with presentation suspended. Announce the new
+        // semantic slot once after it becomes visible, not from decorative children.
+        if (old !== host && presented && connectionStatusSlot.isAttachedToWindow && connectionStatusSlot.isShown) {
+            connectionStatusSlot.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        }
     }
     private var settingsDialog: NativeActionSheet? = null
     private var settingsSourceHost: FrameLayout? = null
@@ -855,6 +902,7 @@ internal class BridgeScreen(
         homeFocus = home.findFocus() ?: homeFocus
         homeFocus?.clearFocus()
         activePage = page
+        connectionStatusSlot.setPresentationActive(false)
         if (!animate) {
             home.visibility = View.GONE
             page.visibility = View.VISIBLE
@@ -872,6 +920,7 @@ internal class BridgeScreen(
         page.findFocus()?.clearFocus()
         activePage = null
         pageMotion.show(home, page, NativePageTransition.Direction.BACK) {
+            connectionStatusSlot.setPresentationActive(connectionStatusHost != null)
             if (canRestorePageFocus() && homeFocus?.requestFocus() != true) homeContent.requestFocus()
             homeFocus = null
         }
@@ -928,8 +977,7 @@ internal class BridgeScreen(
         incoming.addItem(widgets.actionPair(accept, decline), GAP)
         homeContent.addHomePanel(connectionPanel, SECTION_GAP)
         connectionPanel.addHomePanel(incomingPanel, 0)
-        connectionPanel.addItem(homeConnectionStatus, 0)
-        connectionPanel.addItem(homeCancelRequest, GAP)
+        connectionPanel.addItem(homeConnectionRow, 0)
         homeContent.addHomePanel(activeGroup, SECTION_GAP) {
             (expandedConnection.parent as? ViewGroup)?.removeView(expandedConnection)
             bindDeviceRows(activeDeviceRows, activeRows, emptyList())
@@ -1135,6 +1183,7 @@ internal class BridgeScreen(
             setTextLayout(maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         private val kind = text("", TextRole.BODY_SMALL, colors.muted)
+        val connectionStatusHost = FrameLayout(activity).apply { visibility = View.GONE }
         private val error = errorNotice().apply { setPaddingRelative(dp(12), 0, dp(12), dp(12)) }
         private val linkIcon = if (savedOnly) null else checkNotNull(activity.getDrawable(R.drawable.ic_peer_connect))
         private val unlinkIcon = if (savedOnly) null else checkNotNull(activity.getDrawable(R.drawable.ic_peer_disconnect))
@@ -1167,14 +1216,18 @@ internal class BridgeScreen(
             gravity = Gravity.CENTER_VERTICAL
             addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)))
             addView(column().apply {
-                addItem(name, 0)
+                addItem(LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(name, LinearLayout.LayoutParams(0, WRAP, 1f))
+                    addView(connectionStatusHost, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(6) })
+                }, 0)
                 addItem(kind, 1)
             }, LinearLayout.LayoutParams(0, WRAP, 1f).apply {
                 marginStart = dp(11)
             })
         }
         private val header = TrailingActions(activity, identity, listOf(rowActions), dp(48), dp(8)) {
-            dp(51) + readableLabelWidth(name, kind)
+            dp(51) + readableLabelWidth(name, kind) + if (connectionStatusHost.visibility == View.VISIBLE) dp(38) else 0
         }.apply {
             minimumHeight = dp(68)
             setPaddingRelative(dp(12), dp(8), dp(10), dp(8))
@@ -1683,25 +1736,37 @@ internal class BridgeScreen(
             else bindMetrics(selected, stats, reconnecting)
         }
 
-        val status = when {
-            stats?.receiveOnly == true -> "Sending paused"
-            reconnecting ->
-                "${selected?.name ?: discovery.reconnectingName.orEmpty()} · Reconnecting…"
-            lastState.phase == Phase.STOPPING -> "Disconnecting…"
-            lastPending -> "Waiting for permission…"
-            discovery.connectingName != null -> "Connecting to ${discovery.connectingName}…"
-            discovery.outgoingName != null -> "Waiting for ${discovery.outgoingName}"
-            selected != null && (lastState.phase == Phase.STARTING || lastState.phase == Phase.WAITING) -> "Connecting…"
-            else -> ""
+        val status = VowConnectionPresentation.project(
+            selectedName = selected?.name,
+            reconnecting = reconnecting,
+            reconnectingName = discovery.reconnectingName,
+            stopping = lastState.phase == Phase.STOPPING,
+            waitingPermission = lastPending,
+            connectingName = discovery.connectingName,
+            outgoingName = discovery.outgoingName,
+            startingOrWaiting = lastState.phase == Phase.STARTING || lastState.phase == Phase.WAITING,
+            sendPaused = stats?.receiveOnly == true,
+        )
+        val inlineHost = if (status.inlineProgress) selected?.let { activeRows[it.id]?.connectionStatusHost } else null
+        // A selected row can be displaced before its presentation attaches. Fall back to the label.
+        val visibleLabel = status.visibleLabel ?: status.progressDescription.takeIf { status.inlineProgress && inlineHost == null }
+        val progressKey = status.progressDescription?.let { selected?.id to it }
+        if (connectionProgressKey != progressKey) {
+            connectionProgressKey = progressKey
+            connectionProgressEpoch++
         }
-        val showConnection = status.isNotEmpty() || homePanels.getValue(incomingPanel).expanded
-        if (showConnection) {
-            homeConnectionStatus.updateText(status)
-            homeConnectionStatus.visibility = if (status.isEmpty()) View.GONE else View.VISIBLE
-            val canCancel = !lastPending && discovery.outgoingName != null && discovery.connectingName == null
-            homeCancelRequest.visibility = if (canCancel) View.VISIBLE else View.GONE
+        val presentation = when {
+            status.progressDescription != null -> NativeOperationStatus.Busy(connectionProgressEpoch,
+                status.progressDescription, visibleDetail = visibleLabel)
+            visibleLabel != null && stats?.receiveOnly == true -> NativeOperationStatus.Paused(visibleLabel, visibleLabel)
+            visibleLabel != null -> NativeOperationStatus.Message(visibleLabel)
+            else -> NativeOperationStatus.Idle
         }
-        showHomePanel(connectionPanel, showConnection)
+        bindConnectionStatus(if (presentation == NativeOperationStatus.Idle) null else inlineHost ?: homeStatusHost, presentation)
+        homeCancelRequest.visibility = if (status.canCancel) View.VISIBLE else View.GONE
+        val showStatusRow = visibleLabel != null || status.canCancel
+        homeConnectionRow.visibility = if (showStatusRow) View.VISIBLE else View.GONE
+        showHomePanel(connectionPanel, showStatusRow || homePanels.getValue(incomingPanel).expanded)
     }
 
     private fun bindMetrics(selected: NearbyDevice?, stats: NativeStats?, reconnecting: Boolean) {
@@ -2398,6 +2463,8 @@ internal class BridgeScreen(
     override fun close() {
         if (closed) return
         closed = true
+        bindConnectionStatus(null, NativeOperationStatus.Idle)
+        connectionAnimationScope.cancel()
         pageMotion.close()
         retryMediaDisplay.clear()
         permissionHandoff = null

@@ -25,6 +25,7 @@ def applicationRoots = file('applications').listFiles().findAll { it.isDirectory
 android {
     namespace = 'smallthingz.ui'
     compileSdk = 37
+    buildToolsVersion = '37.0.0'
     defaultConfig {
         minSdk = 28
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

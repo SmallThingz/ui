@@ -8,6 +8,16 @@ class ReverbBrowserDownloadsTest {
         open: Boolean = false, total: Long? = 10) = ReverbDownloadRow("fixture", 7, "file.bin",
         2, total, state, "status", "bytes", pause, resume, open)
 
+    @Test fun compactRoutineStatusNeverHidesEssentialOrIndeterminateState() {
+        ReverbDownloadState.entries.forEach { state ->
+            val item = row(state)
+            assertTrue(item.showStatusLine(compactRoutineStatus = false))
+            assertEquals(state != ReverbDownloadState.ACTIVE, item.showStatusLine(compactRoutineStatus = true))
+        }
+        assertTrue(row(ReverbDownloadState.ACTIVE, total = null).showStatusLine(true))
+        assertTrue(row(ReverbDownloadState.ACTIVE).copy(progressText = "").showStatusLine(true))
+    }
+
     @Test fun resumeAndPauseAreNeverAdvertisedWithoutExactCapability() {
         assertEquals(listOf(ReverbDownloadAction.CANCEL), row(ReverbDownloadState.ACTIVE).actions())
         assertEquals(listOf(ReverbDownloadAction.PAUSE, ReverbDownloadAction.CANCEL),
@@ -34,6 +44,50 @@ class ReverbBrowserDownloadsTest {
 @org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class ReverbBrowserDownloadsPanelHostTest {
+    @Test fun compactRowsKeepProgressAndSemanticStatusWithDefaultUnchanged() {
+        val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val theme = ReverbDesign.theme(activity, false)
+        val labels = ReverbDownloadLabels("Downloads", "Back", "No downloads",
+            ReverbDownloadAction.entries.associateWith { it.name })
+        val ordinary = ReverbBrowserPanelDownloads(activity, theme, labels)
+        val compact = ReverbBrowserPanelDownloads(activity, theme, labels, compactRoutineStatus = true)
+        fun descendants(view: android.view.View): List<android.view.View> = buildList {
+            add(view)
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount)
+                addAll(descendants(view.getChildAt(i)))
+        }
+        fun textView(panel: ReverbBrowserPanelDownloads, value: String) =
+            descendants(panel).filterIsInstance<smallthingz.ui.text.view.ParagraphView>().single { it.getText() == value }
+        val active = ReverbDownloadRow("job", 1, "file.bin", 2, 10,
+            ReverbDownloadState.ACTIVE, "Downloading", "2 / 10", pauseEligible = true)
+        try {
+            ordinary.bindRows(listOf(active))
+            assertEquals(android.view.View.VISIBLE, textView(ordinary, "Downloading").visibility)
+            assertNull(androidx.core.view.ViewCompat.getStateDescription(textView(ordinary, "file.bin")))
+            activity.setContentView(compact)
+            controller.windowFocusChanged(true)
+            compact.bindRows(listOf(active))
+            assertEquals(android.view.View.GONE, textView(compact, "Downloading").visibility)
+            val name = textView(compact, "file.bin")
+            assertEquals("Downloading", androidx.core.view.ViewCompat.getStateDescription(name))
+            assertEquals("Downloading", androidx.core.view.accessibility.AccessibilityNodeInfoCompat.wrap(
+                requireNotNull(name.createAccessibilityNodeInfo())).stateDescription)
+            assertEquals(android.view.View.VISIBLE, textView(compact, "2 / 10").visibility)
+            val progress = descendants(compact).filterIsInstance<smallthingz.ui.components.NativeDeterminateLinearProgress>().single()
+            compact.bindRows(listOf(active.copy(bytes = 3, progressText = "3 / 10")))
+            assertSame(progress, descendants(compact).filterIsInstance<smallthingz.ui.components.NativeDeterminateLinearProgress>().single())
+            val uncertain = active.copy(revision = 2, state = ReverbDownloadState.STORAGE_UNCERTAIN,
+                statusText = "Check save location", pauseEligible = false)
+            compact.bindRows(listOf(uncertain))
+            assertEquals(android.view.View.VISIBLE, textView(compact, "Check save location").visibility)
+            assertNull(androidx.core.view.ViewCompat.getStateDescription(name))
+            assertEquals(listOf(ReverbDownloadAction.REVIEW), uncertain.actions())
+        } finally {
+            ordinary.close(); compact.close(); controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun progressRetainsNativeRowsAndScrollAndCloseRetiresControls() {
         val controller = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup()
         val activity = controller.get()

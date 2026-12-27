@@ -6,6 +6,7 @@ import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.NativeGroupLayout
+import smallthingz.ui.components.NativeCompactStatusSlot
 import smallthingz.ui.reverb.settings.ReverbSettingsToggle
 import smallthingz.ui.text.NativeTypographyRole
 
@@ -25,6 +26,7 @@ class ReverbInformationToggleList<K : Any>(
     private var closed = false
     private var bound: List<ReverbInformationToggle<K>>? = null
     private var boundMessage: String? = null
+    private var statusAccessory: NativeCompactStatusSlot? = null
     private var detailMaxLines = Int.MAX_VALUE
     private var detailActionLabel = ""
     private var onDetails: ((K, View) -> Unit)? = null
@@ -52,6 +54,14 @@ class ReverbInformationToggleList<K : Any>(
         detailActionLabel = actionLabel
         this.onDetails = onDetails
         rows.forEach { (key, row) -> state[key]?.let { bindRowDetails(it, row) } }
+    }
+
+    /** Optional host-owned operation presentation. The default list and its
+     * loading/empty/error note are unchanged. The host binds and owns scope. */
+    fun attachStatusAccessory(accessory: NativeCompactStatusSlot) {
+        check(!closed && statusAccessory == null && accessory.parent == null)
+        statusAccessory = accessory
+        view.addView(accessory, LinearLayout.LayoutParams(-1, -2))
     }
 
     fun bind(values: List<ReverbInformationToggle<K>>, message: String?) {
@@ -118,6 +128,11 @@ class ReverbInformationToggleList<K : Any>(
         detailsRevision = Any()
         onDetails = null
         focusLease.close()
+        statusAccessory?.let {
+            it.setPresentationActive(false)
+            view.removeView(it)
+        }
+        statusAccessory = null
         bound = null
         state = emptyMap()
         rows.values.forEach(ReverbSettingsToggle::close)

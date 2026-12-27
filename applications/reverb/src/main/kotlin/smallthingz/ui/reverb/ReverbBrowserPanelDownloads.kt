@@ -43,6 +43,14 @@ data class ReverbDownloadRow(
     }
 
     val progress: Float? get() = total?.takeIf { it > 0 }?.let { (bytes.toDouble() / it).toFloat() }
+
+    // A real active progress bar and visible byte count already convey routine
+    // transfer state. No bar, failure, queued/paused or confirmation state may
+    // be reduced to an ambiguous absence of status.
+    internal fun showStatusLine(compactRoutineStatus: Boolean): Boolean =
+        !compactRoutineStatus || state != ReverbDownloadState.ACTIVE ||
+            progress == null || progressText.isBlank()
+
     fun actions(): List<ReverbDownloadAction> = when (state) {
         ReverbDownloadState.WORKING -> emptyList()
         ReverbDownloadState.QUEUED -> listOf(ReverbDownloadAction.CANCEL)
@@ -68,7 +76,8 @@ data class ReverbDownloadLabels(val title: String, val back: String, val empty: 
 
 /** Retained native browser utility panel. Host owns all action admission and side effects. */
 class ReverbBrowserPanelDownloads(context: Context, private var theme: ReverbTheme,
-    private val labels: ReverbDownloadLabels) : ReverbBrowserPanelLayout(context) {
+    private val labels: ReverbDownloadLabels,
+    private val compactRoutineStatus: Boolean = false) : ReverbBrowserPanelLayout(context) {
     var onBack: (() -> Unit)? = null
     var onDownloadAction: ((String, Long, ReverbDownloadAction) -> Unit)? = null
     private val back = browserPanelToolbarAction(context, theme, labels.back, ReverbIcon.Back) {
@@ -175,6 +184,16 @@ class ReverbBrowserPanelDownloads(context: Context, private var theme: ReverbThe
             if (old?.name != item.name) name.setText(item.name)
             if (old?.statusText != item.statusText) status.setText(item.statusText)
             if (old?.progressText != item.progressText) bytes.setText(item.progressText)
+            val showStatus = item.showStatusLine(compactRoutineStatus)
+            if (old == null || old.showStatusLine(compactRoutineStatus) != showStatus) {
+                status.visibility = if (showStatus) VISIBLE else GONE
+            }
+            if (old == null || old.showStatusLine(compactRoutineStatus) != showStatus ||
+                (!showStatus && old.statusText != item.statusText)) {
+                // Keep the routine status on the name's accessible node;
+                // the existing progress view continues exposing its range.
+                ViewCompat.setStateDescription(name, item.statusText.takeUnless { showStatus })
+            }
             bytes.visibility = if (item.progressText.isBlank()) GONE else VISIBLE
             bindProgress(item)
             if (old == null || old.revision != item.revision || old.state != item.state ||

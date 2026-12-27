@@ -1,5 +1,12 @@
 package app.smallthingz.bettermail
 
+import android.view.Choreographer
+import android.view.Gravity
+import android.widget.LinearLayout
+import smallthingz.ui.components.NativeCompactStatusSlot
+import smallthingz.ui.email.EmailPageStatus
+import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
+import smallthingz.ui.platform.AndroidUiFrameClock
 import android.text.format.DateUtils
 import smallthingz.ui.email.awaitMailDraftRead
 import androidx.lifecycle.lifecycleScope
@@ -17,40 +24,38 @@ internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
     if (!model.ownsLocalDraft(owner)) return
     val rows = column()
     val summary = NativeText(this, palette.pageControls, NativeTextStyle(14f,20f)).apply {
-        text = "Saved on this device only. These drafts are not synced to your mail server."
+        text = "Only on this device"
         setTextColor(palette.onSurfaceVariant)
         setPadding(0,0,0,dp(12))
     }
-    val status = NativeText(this, palette.pageControls, NativeTextStyle(14f,20f)).apply {
-        text = "Loading…"
-        setTextColor(palette.onSurfaceVariant)
-    }
+    val status = NativeCompactStatusSlot(this, palette, AndroidUiFrameClock(Choreographer.getInstance()),
+        lifecycleScope, { readCachedAnimatorDurationScale(this) }, textStyle = NativeTextStyle(14f,20f))
     rows.addView(summary,-1,-2)
-    rows.addView(status,-1,-2)
+    rows.addView(status, LinearLayout.LayoutParams(-2,-2).apply { gravity = Gravity.CENTER_HORIZONTAL })
     var job: Job? = null
+    var loadRevision = 0L
     showPage("Local drafts",rows,route="local-drafts",cleanup={job?.cancel()})
     fun current(): Boolean {
         if (!rows.isAttachedToWindow || model.route != "local-drafts") return false
         if (model.ownsLocalDraft(owner)) return true
         while (rows.childCount > 2) rows.removeViewAt(2)
-        status.text = "Account changed. Reopen Local drafts."
+        status.bind(EmailPageStatus.draftsFailed("Account changed. Reopen Local drafts."),palette)
         return false
     }
     fun load() {
         if (job?.isActive == true) return
+        val operationId = ++loadRevision
+        status.bind(EmailPageStatus.draftsLoading(operationId,model.busy.value || model.localDraftBusy.value),palette)
         job = lifecycleScope.launch {
             try {
-                if (model.busy.value || model.localDraftBusy.value) {
-                    status.text = "Waiting for mail activity to finish…"
-                }
                 if (!awaitMailDraftRead(model.busy, model.localDraftBusy) { current() }) return@launch
-                status.text = "Loading…"
+                status.bind(EmailPageStatus.draftsLoading(operationId,false),palette)
                 val result=model.localDraftRequest("draft-list",owner)
                 ensureActive()
                 if (!current()) return@launch
                 while (rows.childCount>2) rows.removeViewAt(2)
                 val entries=result.getJSONArray("drafts")
-                status.text=if(entries.length()==0) "No local drafts" else ""
+                status.bind(EmailPageStatus.draftsResult(entries.length()),palette)
                 for(i in 0 until entries.length()){
                     val item=entries.getJSONObject(i)
                     val title=item.optString("subject").ifBlank { "(No subject)" }
@@ -77,7 +82,7 @@ internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
                     },-1,-2)
                 }
             }catch(cancelled:CancellationException){throw cancelled}
-            catch(error:Exception){if(current())status.text=error.message?:"Local drafts unavailable"}
+            catch(error:Exception){if(current())status.bind(EmailPageStatus.draftsFailed(error.message),palette)}
         }
     }
     load()

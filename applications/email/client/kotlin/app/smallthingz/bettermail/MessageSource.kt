@@ -1,5 +1,14 @@
 package app.smallthingz.bettermail
 
+import android.view.Choreographer
+import android.view.Gravity
+import android.widget.LinearLayout
+import smallthingz.ui.components.NativeCompactStatusSlot
+import smallthingz.ui.components.NativeOperationStatus
+import smallthingz.ui.email.EmailPageStatus
+import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
+import smallthingz.ui.platform.AndroidUiFrameClock
+import androidx.core.view.isVisible
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -83,14 +92,21 @@ internal suspend fun loadMessageSource(page: JSONObject, format: String,
 
 /** The original app's selectable, ordered message header page, never a WebView. */
 internal fun MainActivity.showMessageHeaders(page: JSONObject) {
-    if (model.page.value !== page || !model.reading || page.originalSourceId() == null) return
+    if (model.page.value !== page || !model.reading) return
+    val sourceId = page.originalSourceId() ?: return
     val headers = NativeText(this, palette.pageControls, NativeTextStyle(14f, 21f)).apply {
         setTextColor(palette.onSurface)
         setTextIsSelectable(true)
-        text = "Loading…"
+        isVisible = false
     }
+    val status = NativeCompactStatusSlot(this, palette, AndroidUiFrameClock(Choreographer.getInstance()),
+        lifecycleScope, { readCachedAnimatorDurationScale(this) }, textStyle = NativeTextStyle(14f,21f))
+    status.bind(EmailPageStatus.headersLoading(sourceId),palette)
     var pending: Job? = null
-    showPage("Message headers", column().apply { addView(headers, -1, -2) },
+    showPage("Message headers", column().apply {
+        addView(status, LinearLayout.LayoutParams(-2,-2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        addView(headers, -1, -2)
+    },
         route = "message-headers", cleanup = { pending?.cancel() })
     pending = lifecycleScope.launch {
         try {
@@ -107,12 +123,16 @@ internal fun MainActivity.showMessageHeaders(page: JSONObject) {
                 }
             } }
             if (!headers.isAttachedToWindow || model.route != "message-headers") return@launch
-            headers.text = if (model.page.value === page) formatted else "Message changed. Reopen the message."
+            if (model.page.value === page) {
+                status.bind(NativeOperationStatus.Idle,palette)
+                headers.text = formatted
+                headers.isVisible = true
+            } else status.bind(EmailPageStatus.headersFailed(changed = true),palette)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             if (headers.isAttachedToWindow && model.route == "message-headers")
-                headers.text = "Message headers unavailable"
+                status.bind(EmailPageStatus.headersFailed(changed = false),palette)
         }
     }
 }
