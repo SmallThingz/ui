@@ -389,6 +389,20 @@ public:
         if(!same("a)",{{2,2}},"existing bracket skip"))return false;
         reset("a",{{1,1}});key(')');
         if(!same("a)",{{2,2}},"unmatched closing literal"))return false;
+        reset(QStringLiteral(")\u0301"),{{0,0}});key(')');
+        if(!same(QStringLiteral("))\u0301"),{{1,1}},"marked closer is literal, not an interior grapheme skip"))return false;
+        e.undo();if(!same(QStringLiteral(")\u0301"),{{0,0}},"marked closer undo"))return false;
+        e.redo();if(!same(QStringLiteral("))\u0301"),{{1,1}},"marked closer redo"))return false;
+        reset(QStringLiteral("\"\u200d"),{{0,0}});key('"');
+        if(!same(QStringLiteral("\"\"\u200d"),{{1,1}},"joined quote is literal without auto-mate"))return false;
+        reset(QStringLiteral("é)界"),{{1,1}});
+        const auto standalone=e.historyJson()["nodes"].toArray().size();
+        key(')');
+        if(!same(QStringLiteral("é)界"),{{2,2}},"standalone non-ASCII neighbors still skip")||
+           e.historyJson()["nodes"].toArray().size()!=standalone)return false;
+        reset(QStringLiteral(")\u0301 )界"),{{3,3},{0,0}});key(')');
+        if(!same(QStringLiteral("))\u0301 )界"),{{5,5},{1,1}},"mixed marked literal and standalone skip"))return false;
+        e.undo();if(!same(QStringLiteral(")\u0301 )界"),{{3,3},{0,0}},"mixed marked undo"))return false;
         const auto unicode=QStringLiteral("😀\nabc");
         reset(unicode,{{int(unicode.size()),0}});key('{');
         if(!same("{"+unicode+"}",{{int(unicode.size()+1),1}},"reversed multiline Unicode wrap"))return false;
@@ -400,6 +414,9 @@ public:
             QKeyEvent event(QEvent::KeyPress,code,mods,text);
             QApplication::sendEvent(&e,&event);
         };
+        reset(QStringLiteral("]\u0301"),{{0,0}});
+        layoutKey(Qt::Key_9,Qt::GroupSwitchModifier,"]");
+        if(!same(QStringLiteral("]]\u0301"),{{1,1}},"layout marked closer is literal"))return false;
         reset("ab cd",{{5,5},{2,2}});
         layoutKey(Qt::Key_Left,Qt::ControlModifier|Qt::ShiftModifier,{});
         if(!same("ab cd",{{5,3},{2,0}},"extend both words backwards"))return false;

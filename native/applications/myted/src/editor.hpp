@@ -1232,8 +1232,11 @@ public:
         if(isReadOnly())return true;
         auto edits=delimiterRanges(true);
         normalizeDelimiterRanges(edits);
+        QVarLengthArray<int,16> boundaryPositions;
+        QVarLengthArray<qsizetype,8> boundaryEdits;
         bool special=false;
-        for(auto &e:edits){
+        for(qsizetype i=0;i<edits.size();++i){
+            auto &e=edits[i];
             if(e.start()!=e.end()){
                 if(!mate.isNull())e.kind=DelimiterEdit::Wrap;
             }else{
@@ -1241,12 +1244,37 @@ public:
                 const bool escaped=quoteDelimiter(ch)&&escapedDelimiterAt(p);
                 const bool inWordQuote=quoteDelimiter(ch)&&wordDelimiterNeighbor(prev)&&
                                        wordDelimiterNeighbor(delimiterCharAt(p+1));
-                if(!escaped&&!inWordQuote&&closingDelimiter(ch)&&next==ch)e.kind=DelimiterEdit::Skip;
-                else if(!mate.isNull()&&!escaped&&canCloseBefore(next)&&
+                if(!escaped&&!inWordQuote&&closingDelimiter(ch)&&next==ch){
+                    e.kind=DelimiterEdit::Skip;
+                    const QChar after=delimiterCharAt(p+1);
+                    // Skip only a standalone closer. Unicode neighbors
+                    // can join it into a larger grapheme. Batch the pure
+                    // Rust forward-range query for normalized carets.
+                    if((prev.unicode()>=128&&prev!=QChar::ParagraphSeparator)||
+                       (after.unicode()>=128&&after!=QChar::ParagraphSeparator)){
+                        boundaryPositions.append(p);boundaryPositions.append(p);
+                        boundaryEdits.append(i);
+                    }
+                }else if(!mate.isNull()&&!escaped&&canCloseBefore(next)&&
                         (!quoteDelimiter(ch)||!wordDelimiterNeighbor(prev)))
                     e.kind=DelimiterEdit::Pair;
             }
             special|=e.kind!=DelimiterEdit::Literal;
+        }
+        if(!boundaryEdits.isEmpty()){
+            const auto ranges=object(editor_command(history,boundaryPositions.constData(),
+                boundaryEdits.size(),"delete"))["ranges"].toArray();
+            for(qsizetype i=0;i<boundaryEdits.size();++i){
+                auto &e=edits[boundaryEdits[i]];
+                const auto range=ranges.size()==boundaryEdits.size()?ranges[i].toArray():QJsonArray{};
+                if(range.size()!=2||range[0].toInt(-1)!=e.start()||range[1].toInt(-1)!=e.start()+1){
+                    // Never jump inside an attached mark/ZWJ or treat the
+                    // existing marked quote as a new opening-pair context.
+                    // Keep special admission to apply literal via the normalized
+                    // plan, including a single layout-chosen closer.
+                    e.kind=DelimiterEdit::Literal;
+                }
+            }
         }
         return special&&applyDelimiterEdits(std::move(edits),ch,mate);
     }
