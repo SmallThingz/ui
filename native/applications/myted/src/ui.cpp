@@ -1,8 +1,7 @@
 #include "editor.hpp"
 #include <smallthingz/widgets.hpp>
-#include <smallthingz/sharp_style.hpp>
+#include <smallthingz/desktop_ui.hpp>
 #include <smallthingz/surface_palette.hpp>
-#include "icon_theme.hpp"
 #include <optional>
 #include <QToolTip>
 #include <QDialogButtonBox>
@@ -1074,7 +1073,6 @@ class Window : public QMainWindow {
     void refreshPalette() {
         paletteQueued=false;
         const auto native=qApp->palette();
-        smallthingz::refreshTooltipPalette(native);
         refreshChromeControls();
         const auto chrome=smallthingz::ChromePalette::palette(native,smallthingz::ChromePalette::Region::Chrome);
         const auto side=smallthingz::ChromePalette::palette(native,smallthingz::ChromePalette::Region::Side);
@@ -1566,9 +1564,7 @@ static void initIconResource() {
 }
 extern "C" int run_ui(int argc, char **argv) {
     QApplication app(argc, argv);
-    app.setStyle(new smallthingz::SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
-    IconThemeFollower iconTheme;
-    smallthingz::refreshTooltipPalette(app.palette());
+    smallthingz::DesktopUi desktopUi(app);
     app.setApplicationName("MyTed");
     QFontDatabase::setApplicationEmojiFontFamilies({"Noto Color Emoji"});
     app.setDesktopFileName("myted");

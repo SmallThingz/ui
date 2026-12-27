@@ -1,4 +1,4 @@
-#include "../src/icon_theme.hpp"
+#include <smallthingz/desktop_theme.hpp>
 #include <cstdio>
 
 static bool writeFile(const QString &path,const QByteArray &bytes){
@@ -29,7 +29,11 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     if(!writeTheme(data,a,blue)||!writeTheme(data,b,green)||!set(a))return 3;
     const auto native=QIcon::themeName();const auto palette=app.palette();
-    IconThemeFollower follower;
+    const auto customRoot=root.filePath("extra-icons");
+    if(!QDir().mkpath(customRoot))return 11;
+    auto originalRoots=QIcon::themeSearchPaths();
+    originalRoots.append(customRoot);QIcon::setThemeSearchPaths(originalRoots);
+    smallthingz::DesktopTheme follower;
     auto wait=[&](const QString &theme){
         QDeadlineTimer deadline(2000);
         while(QIcon::themeName()!=theme&&!deadline.hasExpired()){
@@ -43,6 +47,7 @@ int main(int argc,char **argv){
     };
     if(!wait(a)||pixel().rgba()!=blue.rgba())return 4;
     const auto roots=QIcon::themeSearchPaths();
+    if(!roots.contains(customRoot))return 11;
     if(!set(b)||!wait(b)||pixel().rgba()!=green.rgba()){auto icon=QIcon::fromTheme("edit-copy");auto px=icon.pixmap(16,16);QImage raw(QDir(data).filePath("icons/"+b+"/16/actions/edit-copy.png"));fprintf(stderr,"theme=%s wanted=%s pixel=%s expected=%s palette=%d icon=%s pix=%dx%d raw=%s paths=%s\n",qPrintable(QIcon::themeName()),qPrintable(b),qPrintable(pixel().name()),qPrintable(green.name()),int(app.palette()==palette),qPrintable(icon.name()),px.width(),px.height(),qPrintable(raw.pixelColor(8,8).name()),qPrintable(QIcon::themeSearchPaths().join(":")));return 5;}
     if(!set("../invalid")||!wait(native)||QIcon::themeSearchPaths()!=roots)return 6;
     if(!QFile::remove(file)||!wait(native)||QIcon::themeSearchPaths()!=roots)return 7;
@@ -74,6 +79,6 @@ int main(int argc,char **argv){
         if(!writeFile(file,scheme(true))||!awaitPalette(true)||!writeFile(file,scheme(false))||!awaitPalette(false)||!QFile::remove(file)||!wait(native))return 10;
         fprintf(stderr,"SYSTEM_PALETTE PASS MyTed generic MyWM dark/light and native restoration\n");
     }
-    fprintf(stderr,"ICON_THEME PASS native fallback, atomic explicit changes, deletion/recreation, pixel, palette and search roots equality\n");
+    fprintf(stderr,"ICON_THEME PASS shared DesktopTheme native fallback, atomic explicit changes, deletion/recreation, pixel, palette and search roots equality\n");
     return 0;
 }

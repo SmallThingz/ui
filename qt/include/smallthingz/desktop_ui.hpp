@@ -13,7 +13,8 @@ class DesktopUi final : public QObject {
  std::unique_ptr<DesktopTheme> theme_;
 public:
  explicit DesktopUi(QApplication& app,DesktopThemeOptions options={}) {
-  if(!dynamic_cast<SharpMenuStyle*>(app.style()))app.setStyle(new SharpMenuStyle);
+  if(!dynamic_cast<SharpMenuStyle*>(app.style()))
+   app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
   theme_=std::make_unique<DesktopTheme>(std::move(options));
   refreshTooltipPalette(app.palette());
   QObject::connect(&app,&QGuiApplication::paletteChanged,this,[&app](const QPalette&){

@@ -4,6 +4,7 @@
 #pragma once
 #include <QtWidgets>
 #include "system_palette.hpp"
+#include "icon_theme.hpp"
 #include <memory>
 #include <utility>
 #include <algorithm>
@@ -40,11 +41,11 @@ class DesktopTheme final : public QObject {
  std::unique_ptr<QTimer> debounce;
  QStringList configDirs;
  DesktopThemeOptions options;
- QString path;
+ QString path,lastConfiguredIcon;
  QPalette native,stylePalette;
  QFont styleFont;
  ThemeMode mode=ThemeMode::System;
- bool applying=false,ownedPalette=false,styleTracked=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false;
+ bool applying=false,ownedPalette=false,styleTracked=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false,applyingIcons=false;
  void scheduleStyles(){
   if(styleRefreshing||styleQueued||(qApp->palette()==stylePalette&&qApp->font()==styleFont))return;
   styleQueued=true;
@@ -63,46 +64,59 @@ class DesktopTheme final : public QObject {
    stylePalette=qApp->palette();styleFont=qApp->font();styleRefreshing=false;
   });
  }
+ // Watch the exact file once it exists. If absent, watch its nearest
+ // existing parent until creation (including a missing config directory).
+ // Atomic replacement removes a Qt file watch, so rearm after each refresh.
  void paths(){
+  QStringList files,dirs;
   for(const auto& dir:configDirs){
    const auto file=QDir(dir).filePath("kdeglobals");
-   if(QFileInfo(dir).isDir()&&!watcher->directories().contains(dir))watcher->addPath(dir);
-   if(QFileInfo(file).isFile()&&!watcher->files().contains(file))watcher->addPath(file);
+   if(QFileInfo(file).isFile())files.append(file);
+   else{
+    QDir parent(dir);
+    while(!parent.exists()&&parent.cdUp()){}
+    if(parent.exists()&&!dirs.contains(parent.absolutePath()))dirs.append(parent.absolutePath());
+   }
   }
+  for(const auto& file:watcher->files())if(!files.contains(file))watcher->removePath(file);
+  for(const auto& dir:watcher->directories())if(!dirs.contains(dir))watcher->removePath(dir);
+  for(const auto& file:files)if(!watcher->files().contains(file))watcher->addPath(file);
+  for(const auto& dir:dirs)if(!watcher->directories().contains(dir))watcher->addPath(dir);
  }
- QString configuredIcons()const{
-  auto roots=QIcon::themeSearchPaths();
-  for(const auto& root:QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,"icons",QStandardPaths::LocateDirectory))
-   if(!roots.contains(root))roots.append(root);
+ QString configuredIcons(const QStringList& roots)const{
   for(const auto& dir:configDirs){
    const auto file=QDir(dir).filePath("kdeglobals");
    if(!QFileInfo(file).isReadable())continue;
    QSettings settings(file,QSettings::IniFormat);settings.sync();
    const auto name=settings.value("Icons/Theme").toString().trimmed();
    if(name.isEmpty())continue;
-   if(name=="."||name==".."||name.contains('/')||name.contains('\\'))return {};
-   for(const auto& root:roots)if(QFileInfo(QDir(root).filePath(name+"/index.theme")).isFile()){
-    if(roots!=QIcon::themeSearchPaths())QIcon::setThemeSearchPaths(roots);
-    return name;
-   }
-   return {}; // Invalid explicit preference: native fallback.
+   return installedIconTheme(name,roots); // Invalid explicit choice shadows lower priority.
   }
   return {};
  }
- void applyIcons(){
-  const auto before=QIcon::themeName(),configured=configuredIcons();
-  if(!configured.isEmpty()){
-   if(!iconOverride||before!=configured)QIcon::setThemeName(configured);
-   iconOverride=true;
-  }else if(iconOverride){
+ void applyIcons(bool systemFallback){
+  QScopedValueRollback<bool> guard(applyingIcons,true);
+  const auto before=QIcon::themeName();auto roots=QIcon::themeSearchPaths();
+  for(const auto& root:QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,"icons",QStandardPaths::LocateDirectory))
+   if(!roots.contains(root))roots.append(root);
+  if(!roots.contains("/usr/share/icons"))roots.append("/usr/share/icons");
+  auto configured=configuredIcons(roots);
+  if(systemFallback&&mode==ThemeMode::System)configured=matchingIconTheme(configured,roots,qApp->palette());
+  // Do not claim ownership of a native theme already equal to the user's
+  // preference. Relinquishing an owned override can reset Qt's search roots;
+  // restore our admitted resource/custom roots before resolving the new name.
+  if(iconOverride&&configured!=lastConfiguredIcon){
    QIcon::setThemeName({});iconOverride=false;
+   if(roots!=QIcon::themeSearchPaths())QIcon::setThemeSearchPaths(roots);
   }
-  if(before==QIcon::themeName())return;
-  // Native icon engines re-resolve with the new theme key. Repaint the
-  // existing controls/menus exactly on a real icon theme transition.
-  detail::refreshIconThemeButtons();
+  lastConfiguredIcon=configured;
+  if(!configured.isEmpty()){
+   if(roots!=QIcon::themeSearchPaths())QIcon::setThemeSearchPaths(roots);
+   if(QIcon::themeName()!=configured){QIcon::setThemeName(configured);iconOverride=true;}
+  }
+  if(before!=QIcon::themeName())detail::refreshIconThemeButtons();
  }
- void applyPalette(){
+ bool applyPalette(){
   auto system=native;
   const auto fallback=paletteFallback?SystemPalette::read(path,native):std::optional<QPalette>{};
   if(fallback)system=*fallback;
@@ -131,10 +145,17 @@ class DesktopTheme final : public QObject {
    qApp->setPalette(palette);
   }
   ownedPalette=nextOwned;
+  return fallback.has_value();
  }
  void apply(){
-  applyIcons();paths(); // system settings may be atomically replaced
-  applyPalette();
+  const bool fallback=applyPalette();
+  applyIcons(fallback);paths(); // settings may be atomically replaced
+ }
+protected:
+ bool eventFilter(QObject* object,QEvent* event)override{
+  if(event->type()==QEvent::ThemeChange&&!applyingIcons&&!styleRefreshing&&debounce)
+   debounce->start(100);
+  return QObject::eventFilter(object,event);
  }
 
 public:
@@ -142,7 +163,7 @@ public:
  // palette stays owned by Qt; only stylesheet caches are refreshed.
  void setThemeMode(ThemeMode value){
   if(mode==value)return;
-  mode=value;applyPalette();
+  mode=value;apply();
  }
  ThemeMode themeMode()const{return mode;}
  void trackStyles(){
@@ -168,12 +189,14 @@ public:
    if(applying||styleRefreshing)return;
    native=palette;
    applyPalette();
+   if(debounce&&!applyingIcons)debounce->start(100);
   });
   watcher=std::make_unique<QFileSystemWatcher>();debounce=std::make_unique<QTimer>();debounce->setSingleShot(true);
   QObject::connect(debounce.get(),&QTimer::timeout,this,[this]{apply();});
   auto changed=[this]{debounce->start(100);};
   QObject::connect(watcher.get(),&QFileSystemWatcher::fileChanged,this,changed);
   QObject::connect(watcher.get(),&QFileSystemWatcher::directoryChanged,this,changed);
+  qApp->installEventFilter(this);
   apply();
  }
 };
