@@ -8,6 +8,8 @@
 #include <memory>
 #include <utility>
 #include <algorithm>
+#include <functional>
+#include <optional>
 
 namespace smallthingz {
 namespace detail {
@@ -26,10 +28,21 @@ inline void refreshIconThemeButtons(){
 }
 } // namespace detail
 enum class ThemeMode { System, Light, Dark };
+// DesktopUi defaults to the existing shared sharp style. Native keeps the
+// application's configured Qt platform style; theme and tooltip policy remain.
+enum class DesktopStylePolicy { Sharp, Native };
+struct EffectiveThemeRevision {
+ quint64 revision=0;
+ bool paletteChanged=false,iconsChanged=false,fontChanged=false;
+};
 
 struct DesktopThemeOptions {
  QStringList refreshedPopupNames;
  QStringList standaloneDesktopNames{QStringLiteral("mywm")};
+ DesktopStylePolicy stylePolicy=DesktopStylePolicy::Sharp;
+ // Optional, coalesced after effective Qt roles/icon identities/font settle.
+ // No initial callback: consumers construct caches from the current theme.
+ std::function<void(EffectiveThemeRevision)> onRevision;
 };
 
 // Qt's configured platform theme owns the live application palette.
@@ -45,6 +58,35 @@ class DesktopTheme final : public QObject {
  QPalette native,stylePalette;
  QFont styleFont;
  ThemeMode mode=ThemeMode::System;
+ struct EffectiveTheme {
+  QPalette palette;
+  QFont font;
+  QString iconName,fallbackName;
+  QStringList iconRoots,fallbackRoots;
+  static EffectiveTheme current(){return {qApp->palette(),qApp->font(),QIcon::themeName(),
+   QIcon::fallbackThemeName(),QIcon::themeSearchPaths(),QIcon::fallbackSearchPaths()};}
+  bool sameIcons(const EffectiveTheme& other)const{
+   return iconName==other.iconName&&fallbackName==other.fallbackName&&
+    iconRoots==other.iconRoots&&fallbackRoots==other.fallbackRoots;
+  }
+ };
+ std::optional<EffectiveTheme> observedTheme;
+ quint64 revision=0;
+ bool revisionQueued=false;
+ void scheduleRevision(){
+  if(!observedTheme||revisionQueued)return;
+  revisionQueued=true;
+  QTimer::singleShot(0,this,[this]{
+   revisionQueued=false;
+   const auto current=EffectiveTheme::current();
+   EffectiveThemeRevision change{revision+1,current.palette!=observedTheme->palette,
+    !current.sameIcons(*observedTheme),current.font!=observedTheme->font};
+   if(!change.paletteChanged&&!change.iconsChanged&&!change.fontChanged)return;
+   observedTheme=current;revision=change.revision;
+   // Copy before dispatch: consumer code may synchronously destroy its owner.
+   auto callback=options.onRevision;callback(change);
+  });
+ }
  bool applying=false,ownedPalette=false,styleTracked=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false,applyingIcons=false;
  void scheduleStyles(){
   if(styleRefreshing||styleQueued||(qApp->palette()==stylePalette&&qApp->font()==styleFont))return;
@@ -150,6 +192,7 @@ class DesktopTheme final : public QObject {
  void apply(){
   const bool fallback=applyPalette();
   applyIcons(fallback);paths(); // settings may be atomically replaced
+  scheduleRevision();
  }
 protected:
  bool eventFilter(QObject* object,QEvent* event)override{
@@ -166,6 +209,10 @@ public:
   mode=value;apply();
  }
  ThemeMode themeMode()const{return mode;}
+ quint64 themeRevision()const{return revision;}
+ // Static QIcon setters do not promise a platform ThemeChange event. After
+ // an app-owned explicit setter, request the same coalesced observation.
+ void observeIconThemeChange(){scheduleRevision();}
  void trackStyles(){
   if(styleTracked)return;
   styleTracked=true;
@@ -198,6 +245,12 @@ public:
   QObject::connect(watcher.get(),&QFileSystemWatcher::directoryChanged,this,changed);
   qApp->installEventFilter(this);
   apply();
+  if(options.onRevision){
+   observedTheme=EffectiveTheme::current();
+   QObject::connect(qApp,&QGuiApplication::fontChanged,this,[this]{
+    if(!styleRefreshing)debounce->start(100);
+   });
+  }
  }
 };
 

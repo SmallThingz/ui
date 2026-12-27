@@ -45,3 +45,30 @@ palette and preserves its accent, not an independent application palette.
 
 Applications providing custom rendering (such as video UI) may continue using
 their existing explicit DesktopTheme options instead of installing SharpMenuStyle.
+
+### Native chrome and cache revision
+
+For an app retaining its native Qt chrome, set
+`options.stylePolicy = smallthingz::DesktopStylePolicy::Native` before constructing
+`DesktopUi`; the default remains `Sharp`. This does not disable theme following or
+tooltip palette correction. Custom drawing (terminal glyphs/media pixels) remains
+app-owned and must not be recolored by this option.
+
+Apps with private themed-icon or layout caches can supply `options.onRevision`
+(a callback taking `smallthingz::EffectiveThemeRevision`). The process-lifetime
+controller starts at revision zero without an initial callback. Initialize caches
+from the current effective theme after constructing it. Later notifications are
+coalesced from actual Qt palette, font, icon names and search paths; the callback
+flags identify what changed and the revision increases only for a distinct
+observed effective state. Rewriting settings with the same effective value or
+selecting an already active mode does not invalidate caches. The callback runs on
+the UI thread; keep it lightweight and avoid a second palette or filesystem
+watcher. The controller cancels queued notifications on destruction. Without an
+observer, no revision history is needed and the existing behavior is unchanged.
+
+System configuration changes and Qt platform theme/palette/font events are
+observed automatically. A direct static `QIcon::setThemeName`, `setThemeSearchPaths`
+or fallback setter does not promise a platform ThemeChange notification. After
+an app-owned programmatic icon setter, call `ui.observeIconThemeChange()` to
+request the same coalesced comparison; if Qt already notified the controller,
+this is a no-op. No polling or new platform hook is required.

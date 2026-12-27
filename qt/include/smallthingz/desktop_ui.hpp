@@ -13,7 +13,7 @@ class DesktopUi final : public QObject {
  std::unique_ptr<DesktopTheme> theme_;
 public:
  explicit DesktopUi(QApplication& app,DesktopThemeOptions options={}) {
-  if(!dynamic_cast<SharpMenuStyle*>(app.style()))
+  if(options.stylePolicy==DesktopStylePolicy::Sharp&&!dynamic_cast<SharpMenuStyle*>(app.style()))
    app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
   theme_=std::make_unique<DesktopTheme>(std::move(options));
   refreshTooltipPalette(app.palette());
@@ -24,5 +24,7 @@ public:
  }
  void setThemeMode(ThemeMode mode){theme_->setThemeMode(mode);}
  ThemeMode themeMode()const{return theme_->themeMode();}
+ quint64 themeRevision()const{return theme_->themeRevision();}
+ void observeIconThemeChange(){theme_->observeIconThemeChange();}
 };
 } // namespace smallthingz

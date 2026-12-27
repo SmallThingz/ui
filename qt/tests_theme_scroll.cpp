@@ -5,6 +5,8 @@
 #include <QTemporaryDir>
 #include <QStyleOption>
 #include <QImage>
+#include <QSaveFile>
+#include <QElapsedTimer>
 
 #define CHECK(condition) do { if (!(condition)) qFatal("Failed: " #condition); } while (false)
 class DeletingThemeButton final : public QPushButton {
@@ -23,6 +25,75 @@ protected:
   return QPushButton::event(event);
  }
 };
+static void settle(int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();}
+static void waitRevision(const QList<smallthingz::EffectiveThemeRevision>& seen,int count){
+ QElapsedTimer elapsed;elapsed.start();
+ while(seen.size()<count&&elapsed.elapsed()<3000)settle(25);
+ CHECK(seen.size()==count);
+ settle(250);CHECK(seen.size()==count);
+}
+static void verifyEffectiveThemeRevision(QApplication& app,const QTemporaryDir& fixture){
+ const auto originalPalette=app.palette();const auto originalFont=app.font();
+ const auto originalName=QIcon::themeName();const auto originalRoots=QIcon::themeSearchPaths();
+ const auto config=fixture.filePath("kdeglobals");
+ const auto iconRoot=fixture.filePath("icons");
+ const QString iconName="smallthingz-revision-fixture";
+ CHECK(QDir().mkpath(iconRoot+"/"+iconName));
+ const auto write=[](const QString& path,const QByteArray& bytes){
+  QSaveFile file(path);CHECK(file.open(QIODevice::WriteOnly));
+  CHECK(file.write(bytes)==bytes.size());CHECK(file.commit());
+ };
+ write(iconRoot+"/"+iconName+"/index.theme","[Icon Theme]\nName=Revision Fixture\nDirectories=\n");
+ QList<smallthingz::EffectiveThemeRevision> seen;
+ smallthingz::DesktopThemeOptions options;
+ options.stylePolicy=smallthingz::DesktopStylePolicy::Native;
+ options.onRevision=[&](auto change){seen.append(change);};
+ auto* nativeStyle=app.style();
+ {
+  smallthingz::DesktopUi ui(app,options);
+  CHECK(app.style()==nativeStyle&&!dynamic_cast<smallthingz::SharpMenuStyle*>(app.style()));
+  settle(250);CHECK(seen.isEmpty()&&ui.themeRevision()==0);
+  auto palette=originalPalette;palette.setColor(QPalette::Window,QColor(24,35,46));app.setPalette(palette);
+  palette.setColor(QPalette::Window,QColor(47,58,69));app.setPalette(palette);
+  waitRevision(seen,1);
+  CHECK(seen.last().revision==1&&seen.last().paletteChanged&&!seen.last().iconsChanged&&!seen.last().fontChanged);
+  CHECK(app.palette().color(QPalette::Window)==QColor(47,58,69));
+  app.setPalette(app.palette());ui.setThemeMode(smallthingz::ThemeMode::System);
+  settle(250);CHECK(seen.size()==1&&ui.themeRevision()==1);
+  auto font=originalFont;font.setPointSizeF(qMax(8.0,font.pointSizeF())+2.0);app.setFont(font);
+  waitRevision(seen,2);CHECK(seen.last().revision==2&&seen.last().fontChanged&&!seen.last().iconsChanged);
+  const QByteArray configured="[Icons]\nTheme="+iconName.toUtf8()+"\n";
+  write(config,configured);
+  waitRevision(seen,3);CHECK(seen.last().revision==3&&seen.last().iconsChanged);
+  CHECK(QIcon::themeName()==iconName&&QIcon::themeSearchPaths().contains(iconRoot));
+  write(config,configured);settle(350);CHECK(seen.size()==3&&ui.themeRevision()==3);
+  CHECK(QFile::remove(config));
+  waitRevision(seen,4);CHECK(seen.last().revision==4&&seen.last().iconsChanged);
+  CHECK(QIcon::themeName()!=iconName);
+  write(config,configured);
+  waitRevision(seen,5);CHECK(seen.last().revision==5&&seen.last().iconsChanged&&ui.themeRevision()==5);
+  CHECK(QFile::remove(config));waitRevision(seen,6);
+  // Characterize real direct QIcon setter notification on this Qt build;
+  // the public API does not require a platform event from a static setter.
+  QIcon::setThemeName(iconName);settle(350);
+  CHECK(seen.size()==6||seen.size()==7);const bool directNameObserved=seen.size()==7;
+  ui.observeIconThemeChange();ui.observeIconThemeChange();waitRevision(seen,7);
+  CHECK(seen.last().revision==7&&seen.last().iconsChanged&&QIcon::themeName()==iconName);
+  auto roots=QIcon::themeSearchPaths();const auto custom=fixture.filePath("extra-icon-root");
+  CHECK(QDir().mkpath(custom));CHECK(!roots.contains(custom));roots.append(custom);
+  QIcon::setThemeSearchPaths(roots);settle(350);
+  CHECK(seen.size()==7||seen.size()==8);const bool directRootsObserved=seen.size()==8;
+  ui.observeIconThemeChange();waitRevision(seen,8);
+  CHECK(seen.last().revision==8&&seen.last().iconsChanged&&QIcon::themeSearchPaths().contains(custom));
+  ui.observeIconThemeChange();settle(250);CHECK(seen.size()==8);
+  qInfo("SMALLTHINGZ_QT_DIRECT_ICON_SETTER_AUTO name=%d roots=%d",directNameObserved,directRootsObserved);
+ }
+ const auto count=seen.size();
+ app.setPalette(originalPalette);app.setFont(originalFont);
+ QIcon::setThemeName(originalName);QIcon::setThemeSearchPaths(originalRoots);
+ settle(250);CHECK(seen.size()==count); // No queued delivery to a destroyed controller.
+ qInfo("SMALLTHINGZ_QT_EFFECTIVE_THEME_REVISION_PASS");
+}
 int main(int argc,char **argv) {
  QTemporaryDir fixture;
  CHECK(fixture.isValid());
@@ -34,6 +105,7 @@ int main(int argc,char **argv) {
  qputenv("XDG_CURRENT_DESKTOP","smallthingz-test");
  QApplication app(argc,argv);
  app.setStyle("Fusion");
+ verifyEffectiveThemeRevision(app,fixture);
  smallthingz::DesktopThemeOptions options;
  options.refreshedPopupNames={QStringLiteral("frostPopup")};
  smallthingz::DesktopUi theme(app,options);
