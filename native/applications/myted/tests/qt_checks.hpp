@@ -689,6 +689,69 @@ public:
         if(last->toPlainText()!=original)return fail("editor undo after indentation");
         findReplace(true);findField->setText("query");
         auto before=last->toPlainText();const auto beforeExtra=last->extra.size();
+        findField->setSelection(1,3);
+        const auto findPosition=findField->cursorPosition();
+        auto findFocusIntact=[&]{
+            return QApplication::focusWidget()==findField&&findField->selectionStart()==1&&
+                findField->selectedText()=="uer"&&findField->cursorPosition()==findPosition;
+        };
+        if(!findFocusIntact())return fail("find focus setup");
+        QKeyEvent findAltPress(QEvent::KeyPress,Qt::Key_Alt,Qt::AltModifier);
+        QKeyEvent findAltRelease(QEvent::KeyRelease,Qt::Key_Alt,Qt::NoModifier);
+        auto toggleFindMenu=[&]{
+            QApplication::sendEvent(findField,&findAltPress);
+            QApplication::sendEvent(findField,&findAltRelease);
+            QApplication::processEvents();
+        };
+        toggleFindMenu();
+        if(!menuBar()->isVisible()||!findFocusIntact())return fail("Alt reveal stole find focus/selection");
+        toggleFindMenu();
+        if(menuBar()->isVisible()||!findFocusIntact())return fail("Alt hide stole find focus/selection");
+        QKeyEvent typed(QEvent::KeyPress,Qt::Key_X,Qt::NoModifier,"x");
+        QApplication::sendEvent(QApplication::focusWidget(),&typed);
+        if(findField->text()!="qxy"||findField->cursorPosition()!=2||findField->hasSelectedText()||
+           last->toPlainText()!=before)return fail("typing after Alt escaped find field");
+        // Qt may consume a chord as a Shortcut event before the next
+        // KeyPress. It must cancel the bare-Alt gesture without suppressing
+        // that native shortcut or menu mnemonic.
+        toggleFindMenu();
+        int shortcuts=0;
+        QShortcut testShortcut(QKeySequence("Alt+F3"),findField);
+        testShortcut.setContext(Qt::WidgetShortcut);
+        connect(&testShortcut,&QShortcut::activated,this,[&]{++shortcuts;});
+        auto altWith=[&](int key){
+            QKeyEvent ap(QEvent::KeyPress,Qt::Key_Alt,Qt::AltModifier);
+            QKeyEvent press(QEvent::KeyPress,key,Qt::AltModifier);
+            QKeyEvent release(QEvent::KeyRelease,key,Qt::AltModifier);
+            QKeyEvent ar(QEvent::KeyRelease,Qt::Key_Alt,Qt::NoModifier);
+            QApplication::sendEvent(findField,&ap);
+            QApplication::sendEvent(findField,&press);
+            QApplication::sendEvent(findField,&release);
+            QApplication::sendEvent(findField,&ar);
+            QApplication::processEvents();
+        };
+        altWith(Qt::Key_F3);
+        if(shortcuts!=1||!menuBar()->isVisible()||QApplication::focusWidget()!=findField)
+            return fail("Alt chord consumed or toggled menu");
+        auto *fileMenu=menuBar()->actions().first()->menu();
+        altWith(Qt::Key_F);
+        if(!fileMenu||!fileMenu->isVisible()||!menuBar()->isVisible())
+            return fail("Alt File mnemonic did not open native menu");
+        chord(fileMenu,Qt::Key_Down,Qt::NoModifier);
+        if(!fileMenu->activeAction())return fail("native menu keyboard navigation");
+        chord(fileMenu,Qt::Key_Escape,Qt::NoModifier);
+        if(fileMenu->isVisible())return fail("native menu keyboard dismissal");
+        menuBar()->setFocus();
+        if(QApplication::focusWidget()!=menuBar())return fail("menu focus setup");
+        QKeyEvent menuAltPress(QEvent::KeyPress,Qt::Key_Alt,Qt::AltModifier);
+        QKeyEvent menuAltRelease(QEvent::KeyRelease,Qt::Key_Alt,Qt::NoModifier);
+        QApplication::sendEvent(menuBar(),&menuAltPress);
+        QApplication::sendEvent(menuBar(),&menuAltRelease);
+        QApplication::processEvents();
+        if(menuBar()->isVisible()||QApplication::focusWidget()!=last)
+            return fail("hiding focused menu did not restore editor");
+        findField->setFocus();
+        findField->setText("query");
         for(auto key:{Qt::Key_BracketRight,Qt::Key_BracketLeft,Qt::Key_D,Qt::Key_L})chord(findField,key,Qt::ControlModifier);
         chord(findField,Qt::Key_D,Qt::ControlModifier|Qt::ShiftModifier);
         chord(findField,Qt::Key_Up,Qt::ControlModifier|Qt::AltModifier);
@@ -719,7 +782,7 @@ public:
         if(mapped.editor->isReadOnly()||pageEditAction->isEnabled())return fail("mapped editing action state");
         tabs->setCurrentIndex(0);QApplication::processEvents();
         if(pageEditAction->isEnabled()||pageNextAction->isEnabled()||pagePreviousAction->isEnabled()||pageOffsetAction->isEnabled())return fail("mapped action leakage into normal buffer");
-        fprintf(stderr,"MENU_NAV PASS five concise groups, Alt, buffer wrap, scoped edit keys, contextual mapped page actions\n");
+        fprintf(stderr,"MENU_NAV PASS five concise groups, Alt/find focus/selection, native Alt chord and menu navigation, buffer wrap, scoped edit keys, contextual mapped page actions\n");
         return true;
     }
     bool layoutEdgeSmoke() {

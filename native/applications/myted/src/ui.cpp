@@ -1488,6 +1488,16 @@ protected:
             auto *target=qobject_cast<QWidget*>(obj);
             auto *key=static_cast<QKeyEvent*>(event);
             const auto mods=key->modifiers();
+            const bool owned=target&&target->window()==this&&isActiveWindow();
+            if(event->type()==QEvent::ShortcutOverride){
+                // Claim bare Alt before QMenuBar can change focus and discard
+                // a line edit's selection on release. Do not claim Alt chords.
+                if(owned&&key->key()==Qt::Key_Alt&&(mods==Qt::NoModifier||mods==Qt::AltModifier)){
+                    key->accept();return true;
+                }
+                // QAction/QShortcut may consume the next key before KeyPress.
+                if(key->key()!=Qt::Key_Alt)altPressed=false;
+            }
             const bool bufferChord=(mods==Qt::ControlModifier||mods==(Qt::ControlModifier|Qt::ShiftModifier))&&
                 (key->key()==Qt::Key_Tab||key->key()==Qt::Key_Backtab);
             if(bufferChord&&target&&target->window()==this&&!docs.isEmpty()){
@@ -1502,17 +1512,37 @@ protected:
         if (event->type() == QEvent::KeyPress) {
             auto *key = static_cast<QKeyEvent *>(event);
             if (key->key() == Qt::Key_Alt && !key->isAutoRepeat()) {
-                altPressed = true;
-                return true;
+                auto *target=qobject_cast<QWidget*>(obj);
+                const auto mods=key->modifiers();
+                altPressed=target&&target->window()==this&&isActiveWindow()&&
+                    (mods==Qt::NoModifier||mods==Qt::AltModifier);
+                if(altPressed){key->accept();return true;}
             } else if (key->key() != Qt::Key_Alt)
                 altPressed = false;
         } else if (event->type() == QEvent::KeyRelease) {
             auto *key = static_cast<QKeyEvent *>(event);
-            if (key->key() == Qt::Key_Alt && altPressed && !key->isAutoRepeat() && isActiveWindow()) {
-                altPressed = false;
+            bool toggle=false;
+            if(key->key()==Qt::Key_Alt&&!key->isAutoRepeat()){
+                toggle=altPressed&&isActiveWindow()&&
+                    (key->modifiers()==Qt::NoModifier||key->modifiers()==Qt::AltModifier);
+                altPressed=false;
+            }
+            if (toggle) {
                 menuVisible = !menuVisible;
-                menuBar()->setVisible(menuVisible);
-                current().editor->setFocus();
+                QPointer<QWidget> focus = QApplication::focusWidget();
+                auto *bar = menuBar();
+                const bool hidingMenuFocus = !menuVisible && focus &&
+                    (focus == bar || bar->isAncestorOf(focus));
+                bar->setVisible(menuVisible);
+                // Toggling the menu's visibility is not a document-focus
+                // command. In particular, retain find/replace and rename
+                // ownership so subsequent typing cannot edit the document.
+                if (focus && focus->window() == this && focus->isVisible() &&
+                    focus->isEnabled() && !hidingMenuFocus) {
+                    if (!focus->hasFocus()) focus->setFocus();
+                } else if (!docs.isEmpty()) {
+                    current().editor->setFocus();
+                }
                 return true;
             }
         } else if (event->type() == QEvent::MouseButtonPress) {

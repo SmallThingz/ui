@@ -138,7 +138,7 @@ public:
     return;
    }
   }
-  QProxyStyle::drawComplexControl(control,o,p,w);
+  ScrollStyle::drawComplexControl(control,o,p,w);
  }
  void drawControl(ControlElement element,const QStyleOption*o,QPainter*p,const QWidget*w=nullptr)const override{
   if(element==CE_PushButton)if(auto*b=qstyleoption_cast<const QStyleOptionButton*>(o)){
