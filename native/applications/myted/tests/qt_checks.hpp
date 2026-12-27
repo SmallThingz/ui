@@ -3124,7 +3124,58 @@ static int linewiseClipboardSmoke() {
     }
     return 0;
 }
+static int duplicateCursorSmoke(){
+    Editor e;e.resize(600,240);e.highlight->overrideLanguage="Plain Text";
+    e.show();QApplication::processEvents();
+    auto reset=[&](const QString &text,QList<Selection> ranges){
+        e.setPlainText(text);e.selectMatches(std::move(ranges));
+    };
+    auto duplicate=[&]{
+        QKeyEvent key(QEvent::KeyPress,Qt::Key_D,Qt::ControlModifier|Qt::ShiftModifier);
+        QApplication::sendEvent(&e,&key);
+    };
+    bool ok=true;
+    auto check=[&](const QString &text,const QList<Selection> &ranges,const char *why){
+        const auto c=e.textCursor();
+        bool valid=e.toPlainText()==text&&!ranges.isEmpty()&&
+                   c.anchor()==ranges[0].anchor&&c.position()==ranges[0].pos&&
+                   e.extra.size()+1==ranges.size();
+        for(qsizetype i=1;valid&&i<ranges.size();++i)
+            valid=e.extra[i-1].anchor==ranges[i].anchor&&e.extra[i-1].pos==ranges[i].pos;
+        if(!valid){
+            fprintf(stderr,"DUPLICATE_CURSOR FAIL %s actual=%s primary=%d:%d extras=%lld",
+                    why,e.toPlainText().toUtf8().constData(),c.anchor(),c.position(),(long long)e.extra.size());
+            for(const auto &r:e.extra)fprintf(stderr," %d:%d",r.anchor,r.pos);
+            fprintf(stderr,"\n");ok=false;
+        }
+    };
+    reset("ab",{{0,2}});duplicate();
+    check("abab",{{0,4}},"single insertion affinity");
+    reset("ab cd",{{0,2},{5,3}});
+    const auto before=e.historyJson()["nodes"].toArray().size();
+    duplicate();
+    check("abab cdcd",{{0,4},{9,5}},"disjoint reversed selection ranges");
+    if(e.historyJson()["nodes"].toArray().size()!=before+1){
+        fprintf(stderr,"DUPLICATE_CURSOR FAIL disjoint insertions are not one undo revision\n");ok=false;
+    }
+    e.undo();check("ab cd",{{0,2},{5,3}},"one undo restores original ranges");
+    e.redo();check("abab cdcd",{{0,4},{9,5}},"redo restores planned ranges");
+    reset("ab cd",{{5,3},{0,2}});duplicate();
+    check("abab cdcd",{{9,5},{0,4}},"unsorted primary retains admission and direction");
+    reset("a\nb",{{2,2},{0,0}});duplicate();
+    check("a\na\nb\nb",{{4,4},{0,0}},"distinct line carets");
+    reset(QStringLiteral("a😀b"),{{1,3},{3,2}});duplicate();
+    check(QStringLiteral("a😀😀b"),{{1,5},{5,1}},"one scalar duplicate with reversed raw selection");
+    e.undo();check(QStringLiteral("a😀b"),{{1,3},{3,2}},"raw scalar duplicate undo");
+    e.redo();check(QStringLiteral("a😀😀b"),{{1,5},{5,1}},"scalar duplicate redo");
+    reset(QStringLiteral("a😀b"),{{1,3},{1,2}});duplicate();
+    check(QStringLiteral("a😀😀b"),{{1,5}},"same normalized duplicate once");
+    if(!ok)return 170;
+    fprintf(stderr,"DUPLICATE_CURSOR PASS disjoint and scalar-safe ranges, admission, affinity, one undo group\n");
+    return 0;
+}
 static int smoke() {
+    if(const int result=duplicateCursorSmoke())return result;
     {
         Editor colors;colors.resize(320,180);colors.setPlainText(QString("line of text\n").repeated(400));
         colors.show();colors.moveCursor(QTextCursor::Start);
@@ -3747,13 +3798,15 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         if(const int result=packagedBorrowedHistorySmoke())return result;
         if(!checks.smartReturnSmoke())return 166;
         if(!checks.repeatedSelectionSmoke())return 167;
-        fprintf(stderr,"EDITING_GROUP PASS paired delimiters, linewise clipboard, smart Return, repeated selection\n");
+        if(const int result=duplicateCursorSmoke())return result;
+        fprintf(stderr,"EDITING_GROUP PASS paired delimiters, linewise clipboard, smart Return, repeated selection, duplicate ranges\n");
         return 0;
     }
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_TEXT_PAYLOAD_SMOKE"))return QtChecks().nativeTextPayloadSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PHYSICAL_DELETE_SMOKE"))return QtChecks().physicalDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_DELETE_SMOKE"))return QtChecks().nativeDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PAIRED_DELIMITER_SMOKE"))return QtChecks().pairedDelimiterSmoke()?0:165;
+    if(qEnvironmentVariableIsSet("MYTED_DUPLICATE_CURSOR_SMOKE"))return duplicateCursorSmoke();
     if(qEnvironmentVariableIsSet("MYTED_MENU_NAVIGATION_SMOKE"))return QtChecks().menuNavigationSmoke()?0:156;
     if(qEnvironmentVariableIsSet("MYTED_LAYOUT_EDGE_SMOKE"))return QtChecks().layoutEdgeSmoke()?0:154;
     if(qEnvironmentVariableIsSet("MYTED_SLIM_STYLE_SMOKE"))return QtChecks().slimStyleSmoke()?0:155;
