@@ -63,6 +63,35 @@ class NativeIndeterminateLinearMotionTest {
         assertEquals(normal.firstTail, motion.firstTail, 0f)
     }
 
+    @Test fun frameAdmissionRequiresAllPresentationAndVisibilityConditions() {
+        for (mask in 0 until 16) {
+            assertEquals(mask == 15, nativeIndeterminateLinearFramesAdmitted(
+                (mask and 1) != 0, (mask and 2) != 0, (mask and 4) != 0, (mask and 8) != 0))
+        }
+    }
+
+    @Test fun pauseKeepsPoseAndExcludesHiddenElapsedTimeAtBothMotionScales() {
+        val motion = NativeIndeterminateLinearMotion()
+        fun pose() = listOf(motion.firstHead, motion.firstTail, motion.secondHead, motion.secondTail)
+        motion.frame(ms(100), 1f)
+        motion.frame(ms(800), 1f)
+        val before = pose()
+        motion.pause()
+        motion.pause()
+        assertEquals(before, pose())
+        motion.frame(ms(10_000), 2f)
+        assertEquals(before, pose())
+        motion.frame(ms(10_400), 2f)
+        val normal = NativeIndeterminateLinearMotion()
+        normal.frame(0, 1f)
+        normal.frame(ms(900), 1f)
+        assertEquals(listOf(normal.firstHead, normal.firstTail, normal.secondHead, normal.secondTail), pose())
+        motion.reset()
+        assertEquals(listOf(0f, 0f, 0f, 0f), pose())
+        motion.frame(ms(20_000), 1f)
+        assertEquals(listOf(0f, 0f, 0f, 0f), pose())
+    }
+
     @Test fun zeroScaleUsesTargetsAndResumptionStartsFresh() {
         val motion = NativeIndeterminateLinearMotion()
         motion.frame(0, 0f)

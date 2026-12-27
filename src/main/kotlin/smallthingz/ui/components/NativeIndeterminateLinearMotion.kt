@@ -41,6 +41,10 @@ internal class NativeIndeterminateLinearMotion {
         }
     }
 
+    fun pause() {
+        clock.reanchor()
+    }
+
     fun reset() {
         clock.reset()
         firstHead = 0f
@@ -49,6 +53,14 @@ internal class NativeIndeterminateLinearMotion {
         secondTail = 0f
     }
 }
+
+/** Match circular progress admission; clipping and alpha are host-owned. */
+internal fun nativeIndeterminateLinearFramesAdmitted(
+    presentationActive: Boolean,
+    attached: Boolean,
+    shown: Boolean,
+    windowVisible: Boolean,
+): Boolean = presentationActive && attached && shown && windowVisible
 
 private object LinearIndeterminateTracks {
     private val easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)

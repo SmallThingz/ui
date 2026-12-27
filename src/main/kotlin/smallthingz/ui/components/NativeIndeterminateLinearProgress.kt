@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
 import androidx.annotation.RequiresApi
 import smallthingz.ui.animation.core.withInfiniteAnimationFrameNanos
 import smallthingz.ui.runtime.MonotonicFrameClock
@@ -23,7 +24,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Indeterminate linear progress driven by the supplied window clock and animation scope.
- * Offscreen clipping and alpha leave clock admission to the host.
+ * Attachment and visibility gate frame work. For retained offscreen panels that do not
+ * change visibility, the host can set presentation active; clipping and alpha alone
+ * leave admission to the host.
  */
 open class NativeIndeterminateLinearProgress(
     context: Context,
@@ -36,6 +39,7 @@ open class NativeIndeterminateLinearProgress(
 ) : NativeLinearProgressView(context, indicatorColor, trackColor, density) {
     private val motion = NativeIndeterminateLinearMotion()
     private var frameJob: Job? = null
+    private var presentationActive = true
     private var scaleChanges: Channel<Unit>? = null
     private var scaleListener: AutoCloseable? = null
     override val accessibilityProgress: Float? get() = null
@@ -51,6 +55,13 @@ open class NativeIndeterminateLinearProgress(
 
     /** Required wake-up for a caller-supplied duration-scale change not backed by ValueAnimator. */
     fun motionScaleChanged() { scaleChanges?.trySend(Unit) }
+
+    /** Retained offscreen panels keep their last pose without requesting frames. */
+    fun setPresentationActive(active: Boolean) {
+        if (presentationActive == active) return
+        presentationActive = active
+        updateScheduling()
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -68,23 +79,7 @@ open class NativeIndeterminateLinearProgress(
                     Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
                 AutoCloseable { context.contentResolver.unregisterContentObserver(observer) }
             }
-            durationScale()
-            frameJob = scope.launch(frames) {
-                while (isActive) {
-                    var sampledScale = 1f
-                    // Reuse the inherited clock and any installed infinite-animation policy.
-                    withInfiniteAnimationFrameNanos { time ->
-                        sampledScale = durationScale()
-                        motion.frame(time, sampledScale)
-                        invalidate()
-                    }
-                    if (sampledScale == 0f) {
-                        // InfiniteTransition suspends after drawing all four target values.
-                        // No busy loop, per-view timer or unscaled platform animator is introduced.
-                        while (durationScale() == 0f) wake.receive()
-                    }
-                }
-            }
+            updateScheduling()
         } catch (failure: Throwable) {
             try { releaseAnimation() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
             throw failure
@@ -95,9 +90,55 @@ open class NativeIndeterminateLinearProgress(
         try { releaseAnimation() } finally { super.onDetachedFromWindow() }
     }
 
-    private fun releaseAnimation() {
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateScheduling()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateScheduling()
+    }
+
+    private fun framesAdmitted(): Boolean =
+        scaleChanges != null && nativeIndeterminateLinearFramesAdmitted(
+            presentationActive, isAttachedToWindow, isShown, windowVisibility == VISIBLE)
+
+    private fun updateScheduling() {
+        // The attachment channel is also the initialization guard for View callbacks.
+        val wake = scaleChanges ?: return
+        if (!framesAdmitted()) {
+            stopFrames()
+            return
+        }
+        if (frameJob?.isActive == true) return
+        frameJob = scope.launch(frames) {
+            while (isActive && framesAdmitted()) {
+                var sampledScale = 1f
+                // Preserve the inherited frame clock and infinite-animation policy.
+                withInfiniteAnimationFrameNanos { time ->
+                    if (isActive && framesAdmitted()) {
+                        sampledScale = durationScale()
+                        motion.frame(time, sampledScale)
+                        invalidate()
+                    }
+                }
+                if (sampledScale == 0f) {
+                    // Preserve the static all-track pose and suspend until motion scale changes.
+                    while (isActive && framesAdmitted() && durationScale() == 0f) wake.receive()
+                }
+            }
+        }
+    }
+
+    private fun stopFrames() {
         frameJob?.cancel()
         frameJob = null
+        motion.pause()
+    }
+
+    private fun releaseAnimation() {
+        stopFrames()
         scaleChanges?.close()
         scaleChanges = null
         val listener = scaleListener

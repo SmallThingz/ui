@@ -14,6 +14,11 @@ internal class AnimationPlayTime(private val roundToNearest: Boolean = false) {
         elapsed = 0.0
     }
 
+    /** Exclude the interval spent without admitted frames while preserving the sampled phase. */
+    fun reanchor() {
+        initialized = false
+    }
+
     fun advance(frame: Long, scale: Float, end: Long = Long.MAX_VALUE): Long {
         require(scale >= 0f) { "negative scale factor" }
         if (scale == 0f) return end
