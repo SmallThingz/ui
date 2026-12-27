@@ -3493,7 +3493,7 @@ protected:
    };
    if(!ownerCurrent()||!selection.current("copy")){dropChoicePending=false;if(!shuttingDown)showOperationError("Drop selection changed; drag again");return;}
    auto*dialog=new QMessageBox(QMessageBox::Question,tr("Drop files"),tr("Choose what to do with %1 selected item(s).").arg(selection.entries.size()),QMessageBox::NoButton,this);
-   dialog->setOption(QMessageBox::DontUseNativeDialog,true);
+   dialog->setOption(QMessageBox::Option::DontUseNativeDialog,true);
    dialog->setObjectName("localDropChoice");dialog->setAttribute(Qt::WA_DeleteOnClose);
    dialog->setTextFormat(Qt::PlainText);
    dialog->setInformativeText(selection.destination);
