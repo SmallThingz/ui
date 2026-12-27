@@ -25,6 +25,21 @@ Use Gradle 9.7.1, Android Gradle Plugin 9.4.0 and Kotlin 2.3.0 in the host build
 dependencies { implementation(project(":native-ui")) }
 ```
 
+## Screen
+
+Use `@style/ReverbHostTheme` for the activity. In `app/build.gradle`, add `apply from: project(':native-ui').file('gradle/native-screen.gradle')` to check screen hosts, color literals and custom highlights during builds.
+
+```kotlin
+import smallthingz.ui.components.*
+
+val ui = NativeUiAppearance.Default
+val colors = ui.resolveColorScheme(this, NativeThemeMode.SYSTEM.isDark(resources.configuration))
+section.nativePanel(colors)
+setNativeContentView(root, colors, ui)
+```
+
+Use the page for the window background and the panel for a raised section. Both follow the palette and grain settings.
+
 ## Toggle and selector
 
 Call this once on a vertical `LinearLayout`. Pass localized labels. The callbacks accept a change by binding it back to the control.

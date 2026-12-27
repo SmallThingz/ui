@@ -23,5 +23,6 @@ project(':native-ui').projectDir = file('../ui')
 ```
 
 Add `implementation project(':native-ui')` to the app’s dependencies.
+Use `setNativeContentView` for the screen and `nativePanel` for raised sections.
 
 [First screen](docs/quickstart.md) · [Controls](docs/reference-guide.md) · [Appearance](docs/appearance-controls.md)

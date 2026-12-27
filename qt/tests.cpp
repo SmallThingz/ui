@@ -52,13 +52,23 @@ int main(int argc, char **argv)
     CHECK(view.scrollWidth() == 6 && !pixels.isNull() && pixels != bar.grab().toImage());
 
     Panel panel(Surface::Chrome);
+    panel.resize(64, 32);
     auto palette = panel.palette();
     auto before = panel.grab().toImage().pixel(1, 1);
     palette.setColor(QPalette::Window, QColor(20, 40, 60));
     palette.setColor(QPalette::WindowText, QColor(220, 240, 160));
     panel.setPalette(palette);
     auto after = panel.grab().toImage().pixel(1, 1);
-    CHECK(before != after && after == QColor(32, 52, 66).rgb());
+    CHECK(before != after && surface(palette, Surface::Chrome).rgb() == QColor(32, 52, 66).rgb());
+    const auto sample = panel.grab().toImage();
+    CHECK(sample == panel.grab().toImage());
+    bool varies = false;
+    for (int x = 0; x < 32; ++x) {
+        const auto c = sample.pixelColor(x, 1);
+        varies |= c.rgb() != after;
+        CHECK(qAbs(c.red()-32) <= 4 && qAbs(c.green()-52) <= 4 && qAbs(c.blue()-66) <= 4);
+    }
+    CHECK(varies);
     CHECK(surface(palette, Surface::Content) == palette.base().color());
     CHECK(surface(palette, Surface::Side) != surface(palette, Surface::Chrome));
 
