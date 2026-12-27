@@ -3,6 +3,7 @@
 // Source provenance: MyVid (MIT); see qt/licenses/MyVid-MIT.txt.
 #pragma once
 #include <QtWidgets>
+#include "system_palette.hpp"
 #include <memory>
 #include <utility>
 #include <algorithm>
@@ -23,6 +24,8 @@ inline void refreshIconThemeButtons(){
  }
 }
 } // namespace detail
+enum class ThemeMode { System, Light, Dark };
+
 struct DesktopThemeOptions {
  QStringList refreshedPopupNames;
  QStringList standaloneDesktopNames{QStringLiteral("mywm")};
@@ -40,7 +43,8 @@ class DesktopTheme final : public QObject {
  QString path;
  QPalette native,stylePalette;
  QFont styleFont;
- bool applied=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false;
+ ThemeMode mode=ThemeMode::System;
+ bool applying=false,ownedPalette=false,styleTracked=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false;
  void scheduleStyles(){
   if(styleRefreshing||styleQueued||(qApp->palette()==stylePalette&&qApp->font()==styleFont))return;
   styleQueued=true;
@@ -52,9 +56,9 @@ class DesktopTheme final : public QObject {
    // Re-polish only on actual app palette/font changes, not per frame.
    QList<QPair<QPointer<QWidget>,QString>> popups;
    for(auto* widget:QApplication::allWidgets())if(options.refreshedPopupNames.contains(widget->objectName())&&!widget->styleSheet().isEmpty())popups.append({widget,widget->styleSheet()});
-   const auto global=qApp->styleSheet();qApp->setStyleSheet({});
+   const auto global=qApp->styleSheet();if(!global.isEmpty())qApp->setStyleSheet({});
    for(auto& entry:popups)if(entry.first)entry.first->setStyleSheet({});
-   qApp->setStyleSheet(global);
+   if(!global.isEmpty())qApp->setStyleSheet(global);
    for(auto& entry:popups)if(entry.first)entry.first->setStyleSheet(entry.second);
    stylePalette=qApp->palette();styleFont=qApp->font();styleRefreshing=false;
   });
@@ -98,48 +102,52 @@ class DesktopTheme final : public QObject {
   // existing controls/menus exactly on a real icon theme transition.
   detail::refreshIconThemeButtons();
  }
- void apply(){
-  applyIcons();
-  paths(); // system settings may be atomically replaced
-  if(!paletteFallback)return;
-  auto palette=native;
-  bool colors=false,window=false,foreground=false;
-  if(QFileInfo(path).isReadable()){
-   QSettings settings(path,QSettings::IniFormat);settings.sync();
-   auto read=[&](const QString& key,QPalette::ColorRole role){
-    auto value=settings.value(key);auto parts=value.toStringList();
-    if(parts.size()!=3)parts=value.toString().split(',');
-    if(parts.size()!=3)return false;
-    bool a,b,c;const int r=parts[0].toInt(&a),g=parts[1].toInt(&b),bl=parts[2].toInt(&c);
-    if(!a||!b||!c||r<0||r>255||g<0||g>255||bl<0||bl>255)return false;
-    palette.setColor(role,QColor(r,g,bl));colors=true;return true;
-   };
-   window=read("Colors:Window/BackgroundNormal",QPalette::Window);
-   foreground=read("Colors:Window/ForegroundNormal",QPalette::WindowText);
-   read("Colors:View/BackgroundNormal",QPalette::Base);
-   read("Colors:View/BackgroundAlternate",QPalette::AlternateBase);
-   read("Colors:View/ForegroundNormal",QPalette::Text);
-   read("Colors:Button/BackgroundNormal",QPalette::Button);
-   read("Colors:Button/ForegroundNormal",QPalette::ButtonText);
-   read("Colors:Selection/BackgroundNormal",QPalette::Highlight);
-   read("Colors:Selection/ForegroundNormal",QPalette::HighlightedText);
-   read("Colors:View/ForegroundLink",QPalette::Link);
+ void applyPalette(){
+  auto system=native;
+  const auto fallback=paletteFallback?SystemPalette::read(path,native):std::optional<QPalette>{};
+  if(fallback)system=*fallback;
+  const bool dark=system.color(QPalette::Window).lightness()<128;
+  const bool transform=mode!=ThemeMode::System&&(mode==ThemeMode::Dark)!=dark;
+  auto palette=system;
+  if(transform){
+   // An explicit application appearance is relative to the system palette.
+   // Preserve the desktop selection/accent roles, never invent brand colors.
+   for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+    for(int i=0;i<QPalette::NColorRoles;++i){
+     const auto role=QPalette::ColorRole(i);
+     if(role==QPalette::NoRole||role==QPalette::Highlight||role==QPalette::HighlightedText)continue;
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+     if(role==QPalette::Accent)continue;
+#endif
+     auto color=system.color(group,role).toHsl();
+     color.setHsl(color.hslHue(),color.hslSaturation(),255-color.lightness(),color.alpha());
+     palette.setColor(group,role,color);
+    }
+   }
   }
-  // The frost border and subtle hover tones are relative to the actual
-  // system colors, never a guessed fixed palette. If no readable window
-  // roles exist, keep the platform's default derived roles.
-  if(window&&foreground){
-   const auto base=palette.color(QPalette::Window),fg=palette.color(QPalette::WindowText);
-   auto blend=[&](int n){return QColor((base.red()*(100-n)+fg.red()*n)/100,(base.green()*(100-n)+fg.green()*n)/100,(base.blue()*(100-n)+fg.blue()*n)/100);};
-   palette.setColor(QPalette::Mid,blend(25));palette.setColor(QPalette::Midlight,blend(12));
+  const bool nextOwned=fallback.has_value()||transform;
+  if((nextOwned||ownedPalette)&&qApp->palette()!=palette){
+   QScopedValueRollback<bool> guard(applying,true);
+   qApp->setPalette(palette);
   }
-  if((colors||applied)&&qApp->palette()!=palette)qApp->setPalette(palette);
-  applied=colors;
+  ownedPalette=nextOwned;
  }
+ void apply(){
+  applyIcons();paths(); // system settings may be atomically replaced
+  applyPalette();
+ }
+
 public:
  // Connect once after the application's initial style setup. The native
  // palette stays owned by Qt; only stylesheet caches are refreshed.
+ void setThemeMode(ThemeMode value){
+  if(mode==value)return;
+  mode=value;applyPalette();
+ }
+ ThemeMode themeMode()const{return mode;}
  void trackStyles(){
+  if(styleTracked)return;
+  styleTracked=true;
   stylePalette=qApp->palette();styleFont=qApp->font();
   QObject::connect(qApp,&QGuiApplication::paletteChanged,this,[this]{scheduleStyles();});
   QObject::connect(qApp,&QGuiApplication::fontChanged,this,[this]{scheduleStyles();});
@@ -149,11 +157,18 @@ public:
   const auto desktops=desktop.split(':');
   const bool standalone=desktop.isEmpty()||std::any_of(options.standaloneDesktopNames.cbegin(),options.standaloneDesktopNames.cend(),
    [&](const QString& name){return desktops.contains(name.toLower());});
-  paletteFallback=qEnvironmentVariable("QT_QPA_PLATFORMTHEME").isEmpty()&&standalone;
+  paletteFallback=SystemPalette::needsKdeFallback()||(qEnvironmentVariable("QT_QPA_PLATFORMTHEME").isEmpty()&&standalone);
   configDirs=QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation);
   const auto dir=QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
   if(!dir.isEmpty())path=QDir(dir).filePath("kdeglobals");
   native=qApp->palette();
+  // Do not treat our transformed/fallback palette as the next native base.
+  // Native changes still refresh the explicit mode against the newest roles.
+  QObject::connect(qApp,&QGuiApplication::paletteChanged,this,[this](const QPalette& palette){
+   if(applying||styleRefreshing)return;
+   native=palette;
+   applyPalette();
+  });
   watcher=std::make_unique<QFileSystemWatcher>();debounce=std::make_unique<QTimer>();debounce->setSingleShot(true);
   QObject::connect(debounce.get(),&QTimer::timeout,this,[this]{apply();});
   auto changed=[this]{debounce->start(100);};

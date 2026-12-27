@@ -24,3 +24,24 @@ The theme_scroll target is a separate offscreen CTest target. It exercises exact
 thumb geometry/live palette and production ThemeChange dispatch when one
 handler synchronously destroys itself and a later recipient. It requires no
 video or devices.
+
+
+### Standard application entry point
+
+For Qt Widgets applications using ordinary desktop chrome, include
+`<smallthingz/desktop_ui.hpp>` and construct the shared controller immediately
+after `QApplication app(argc, argv);`:
+
+    smallthingz::DesktopUi ui(app);
+
+Its lifetime covers all windows, including dialogs and platform palette
+transitions. Do not add a second palette watcher, hardcoded app palette, or
+tooltip theme. The default System mode respects the configured Qt platform
+theme; the owned MyWM portal uses the complete KDE fallback only when valid.
+Apps that expose an appearance choice may call
+`ui.setThemeMode(smallthingz::ThemeMode::Light)` or Dark/System; persistence
+remains the app's responsibility. The explicit mode is derived from the system
+palette and preserves its accent, not an independent application palette.
+
+Applications providing custom rendering (such as video UI) may continue using
+their existing explicit DesktopTheme options instead of installing SharpMenuStyle.

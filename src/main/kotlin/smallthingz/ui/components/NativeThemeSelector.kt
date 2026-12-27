@@ -11,9 +11,17 @@ import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.unit.Density
 import kotlin.math.roundToInt
 
-/** Presentation only: applications own persisted codes and their system-theme resolution. */
+/** Applications own persisted codes; the shared resolver follows the current window configuration. */
 enum class NativeThemeMode(@param:StringRes @field:StringRes val labelRes: Int) {
-    SYSTEM(R.string.native_theme_system), LIGHT(R.string.native_theme_light), DARK(R.string.native_theme_dark),
+    SYSTEM(R.string.native_theme_system), LIGHT(R.string.native_theme_light), DARK(R.string.native_theme_dark);
+
+    fun isDark(configuration: Configuration): Boolean = isDark(configuration.uiMode)
+
+    fun isDark(uiMode: Int): Boolean = when (this) {
+        SYSTEM -> (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        LIGHT -> false
+        DARK -> true
+    }
 }
 
 /** Explicit custom retained rendering. Localized copy and selector layout remain library-owned. */

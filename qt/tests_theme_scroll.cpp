@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 ItsMeSamey
-#include <smallthingz/desktop_theme.hpp>
+#include <smallthingz/desktop_ui.hpp>
 #include <smallthingz/thin_scroll_style.hpp>
 #include <QTemporaryDir>
 #include <QStyleOption>
@@ -36,17 +36,38 @@ int main(int argc,char **argv) {
  app.setStyle("Fusion");
  smallthingz::DesktopThemeOptions options;
  options.refreshedPopupNames={QStringLiteral("frostPopup")};
- smallthingz::DesktopTheme theme(options);
+ smallthingz::DesktopUi theme(app,options);
+ CHECK(dynamic_cast<smallthingz::SharpMenuStyle*>(app.style()));
  app.setStyleSheet(QStringLiteral("QWidget { color: palette(window-text); }"));
  QWidget popup;popup.setObjectName("frostPopup");
  popup.setStyleSheet(QStringLiteral("background: palette(window);"));
  const auto global=app.styleSheet(),local=popup.styleSheet();
- theme.trackStyles();
  auto palette=app.palette();palette.setColor(QPalette::Window,QColor(24,36,48));
  app.setPalette(palette);
  QCoreApplication::processEvents();
  CHECK(app.palette().color(QPalette::Window)==QColor(24,36,48));
  CHECK(app.styleSheet()==global && popup.styleSheet()==local);
+ // The System base must survive explicit appearance changes, including
+ // a native palette replacement while a forced mode is active.
+ const auto base=app.palette();
+ theme.setThemeMode(smallthingz::ThemeMode::Light);
+ CHECK(app.palette().color(QPalette::Window).lightness()>=128);
+ CHECK(app.palette().color(QPalette::Highlight)==base.color(QPalette::Highlight));
+ auto replacement=base;replacement.setColor(QPalette::Window,QColor(40,50,60));
+ app.setPalette(replacement);
+ CHECK(app.palette().color(QPalette::Window).lightness()>=128);
+ theme.setThemeMode(smallthingz::ThemeMode::System);
+ CHECK(app.palette().color(QPalette::Window)==QColor(40,50,60));
+ QCoreApplication::processEvents();
+ CHECK(app.styleSheet()==global && popup.styleSheet()==local);
+ CHECK(QToolTip::palette().color(QPalette::Inactive,QPalette::ToolTipText)==app.palette().color(QPalette::Inactive,QPalette::WindowText));
+ // The application-selected QPA never loses authority to KDE fallback.
+ qputenv("XDG_CURRENT_DESKTOP","mywm");qputenv("QT_QPA_PLATFORMTHEME","xdgdesktopportal");
+ qputenv("MYWM_QT_THEME_DEFAULT","xdgdesktopportal");
+ CHECK(smallthingz::SystemPalette::needsKdeFallback());
+ qputenv("MYWM_QT_THEME_DEFAULT","other");
+ CHECK(!smallthingz::SystemPalette::needsKdeFallback());
+
  // Use the production dispatch helper with real QWidget handlers. Whichever
  // button receives ThemeChange first destroys both itself and the other
  // pending recipient. No subsequent raw-pointer update/send is legal.

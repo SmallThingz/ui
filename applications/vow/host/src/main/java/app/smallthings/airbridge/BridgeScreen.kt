@@ -1,5 +1,7 @@
 package app.smallthings.airbridge
 
+import smallthingz.ui.components.NativeThemeMode
+
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
@@ -7,7 +9,6 @@ import android.animation.ValueAnimator
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.SystemClock
@@ -130,8 +131,7 @@ internal class BridgeScreen(
         fun declineOffer(id: String)
     }
 
-    private val dark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-        Configuration.UI_MODE_NIGHT_YES
+    private val dark = NativeThemeMode.SYSTEM.isDark(activity.resources.configuration)
     private val environment = ReverbEnvironment(activity, dark).forSettings()
     private val appearance = environment.appearance
     private val theme = environment.theme.controlTheme

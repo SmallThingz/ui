@@ -1,5 +1,7 @@
 package smallthingz.ui.email
 
+import smallthingz.ui.components.NativeThemeMode
+
 import smallthingz.ui.R
 
 import smallthingz.ui.components.NativeToolbarStyle
@@ -33,7 +35,7 @@ class ReverbUiEnvironment internal constructor(
  * typography bindings. The window's real font scale is preserved.
  */
 fun Context.reverbUiEnvironment(): ReverbUiEnvironment {
-    val darkTheme = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+    val darkTheme = NativeThemeMode.SYSTEM.isDark(resources.configuration)
     val colors = NativeUiAppearance.Default.resolveColorScheme(this, darkTheme)
     return ReverbUiEnvironment(
         appearance = NativeUiAppearance.Default,
@@ -46,4 +48,4 @@ fun Context.reverbUiEnvironment(): ReverbUiEnvironment {
 
 
 fun Context.nativeBackIcon() = checkNotNull(getDrawable(R.drawable.ic_arrow_back)).mutate()
-fun Context.nativeColorScheme() = NativeUiAppearance.Default.resolveColorScheme(this, resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES)
+fun Context.nativeColorScheme() = NativeUiAppearance.Default.resolveColorScheme(this, NativeThemeMode.SYSTEM.isDark(resources.configuration))

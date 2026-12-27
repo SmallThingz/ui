@@ -3,6 +3,7 @@ package smallthingz.ui.common
 import android.content.Context
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeUiAppearance
+import smallthingz.ui.components.NativeThemeMode
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.unit.Density
@@ -24,6 +25,11 @@ class ControlTheme internal constructor(
         else ControlTheme(appearance, colors, density, fontResolver)
 
     companion object {
+        /** Resolve system or explicit appearance without duplicating night-mode policies. */
+        fun resolve(context: Context, mode: NativeThemeMode = NativeThemeMode.SYSTEM,
+                    appearance: NativeUiAppearance = NativeUiAppearance.Default): ControlTheme =
+            resolve(context, mode.isDark(context.resources.configuration), appearance)
+
         fun resolve(context: Context, dark: Boolean): ControlTheme =
             resolve(context, dark, NativeUiAppearance.Default)
 
