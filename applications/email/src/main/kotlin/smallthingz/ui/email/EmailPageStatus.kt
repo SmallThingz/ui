@@ -13,6 +13,8 @@ object EmailPageStatus {
     fun draftsFailed(detail: String?) = NativeOperationStatus.Failed("Local drafts unavailable",
         detail?.takeUnless(String::isBlank) ?: "Local drafts unavailable")
 
+    fun attachmentLoading(operationId: Long) = NativeOperationStatus.Busy(operationId, "Preparing attachment")
+
     fun headersLoading(sourceId: Long) = NativeOperationStatus.Busy(sourceId, "Loading message headers")
 
     fun headersFailed(changed: Boolean) = NativeOperationStatus.Failed("Message headers unavailable",

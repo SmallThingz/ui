@@ -5,6 +5,8 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
+import android.view.Choreographer
+import android.view.Gravity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import smallthingz.ui.common.ToggleRow
@@ -27,6 +29,11 @@ import smallthingz.ui.mail.MailComposerFields
 import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextRole
+import smallthingz.ui.components.NativeCompactStatusSlot
+import smallthingz.ui.components.NativeOperationStatus
+import smallthingz.ui.email.EmailPageStatus
+import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
+import smallthingz.ui.platform.AndroidUiFrameClock
 
 internal class Composer(private val ui: MainActivity, private val draft: JSONObject) : DefaultLifecycleObserver {
     private enum class Login(val key: String, val label: String) {
@@ -47,6 +54,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     private var warnedSubject = draft.optBoolean("warnedSubject")
     private var uncertain = draft.optBoolean("uncertain")
     private var loading: Job? = null
+    private var attachmentOperation = 0L
     private val fields = MailComposerFields(ui, ui.controls, "Subject")
     private val subject = fields.subjectEditor
     private val body = ui.field("Message", multiline = true).apply {
@@ -277,15 +285,26 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         if (model.busy.value || loading != null || !current()) return
         if (attachments.length() >= 16) return failure("Attach up to 16 files")
         val limit = 12 * 1024 * 1024 - attachments.objects().sumOf { it.optInt("size") }
+        val operationId = ++attachmentOperation
         enable(false)
         loading = ui.lifecycleScope.launch {
             val job = coroutineContext[Job]
             val progress = launch {
                 delay(300)
-                if (current()) popup = MailSheet(ui).setTitle("Preparing attachment")
-                    .setMessage("Waiting for the file to finish loading.")
-                    .setOnDismissListener { if (loading === job) cancelAttachment() }
-                    .setNegativeButton("Cancel", null).show()
+                if (current() && loading === job) {
+                    val status = NativeCompactStatusSlot(ui, ui.palette, AndroidUiFrameClock(Choreographer.getInstance()),
+                        ui.lifecycleScope, { readCachedAnimatorDurationScale(ui) })
+                    status.bind(EmailPageStatus.attachmentLoading(operationId), ui.palette)
+                    val body = ui.column().apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        addView(status, -2, -2)
+                    }
+                    popup = MailSheet(ui).setTitle("Attachment").setView(body)
+                        .setOnDismissListener {
+                            status.bind(NativeOperationStatus.Idle, ui.palette)
+                            if (loading === job) cancelAttachment()
+                        }.setNegativeButton("Cancel", null).show()
+                }
             }
             val part = withContext(Dispatchers.IO) {
                 runCatching {
