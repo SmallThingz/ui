@@ -33,3 +33,63 @@ It does not evaluate shell, bump pkgrel or regenerate other metadata.
 Compare makepkg --printsrcinfo in the trusted package environment and run
 the existing package checks before publication. Use qualify.py separately
 for recorded build/test stages. Run python3 -B scripts/test_pin_ui.py.
+
+
+## Selective source staging
+
+The legacy `stage_ui.py` full-tree CLI and `pin_ui.py` above remain
+available. For consumers needing a specific C++ module or a few headers,
+use the selective API instead of copying the archive parser into each app.
+
+Keep the existing exact two-line `ui.lock`. Add a trusted app-local
+copy of the small reviewed `stage_ui_bootstrap.py` (Apache-2.0; preserve
+its SPDX identifier and redistribute the exact shared root `LICENSE.txt`
+with that bootstrap) and a second data-only `ui.stage.lock` with exactly
+these LF-separated fields (one SHA-256 per field):
+
+    _ui_helper_sha256=HELPER_SHA
+    _ui_selection_sha256=SELECTION_SHA
+
+`ui.sources.sha256` is the exact, nonempty, sorted closure of required
+regular source files and notices, one lowercase SHA-256, two spaces,
+repository-relative path and LF per row. The stage lock independently
+pins the manifest bytes. Do not select the helper itself as a UI input.
+
+Add two ordinary hash-pinned source entries in a package manifest. Resolve
+both lock files as data; never evaluate or source them as shell:
+
+    smallthingz-ui-COMMIT.tar.gz::https://codeload.github.com/SmallThingz/ui/tar.gz/COMMIT
+    smallthingz-stage-HELPER_SHA.py::https://raw.githubusercontent.com/SmallThingz/ui/COMMIT/scripts/stage_ui.py
+
+The first checksum is the exact official compressed archive digest, the
+second the independently reviewed raw helper digest. Both are noextract
+sources. The helper's content-addressed alias lets unchanged helper bytes
+reuse the ordinary package source cache across UI revisions. For a
+standalone offline build, supply the same verified files explicitly.
+
+    python3 -I -B scripts/stage_ui_bootstrap.py \
+      --archive "$archive" --helper "$helper" --cache "$private_cache" \
+      --policy archive-manifest-v1 --namespace myapp-ui-sources-v1
+
+The bootstrap authenticates both exact source bytes and the manifest
+before loading the raw helper into an isolated Python process. The helper
+then validates every archive member, compares its own archive member as
+inert bytes, and stages only the manifest's selected paths. No archive-selected
+helper is executed or written to the stage. Existing verified
+cache entries are reused without writes. Selected regular source files
+are explicitly normalized to mode 0644, independent of archive mode and
+umask; modified mode (including executable bits), bytes or cache paths
+fail closed without repair. The cache must be private and have no
+concurrent untrusted writers. The legacy whole-tree stage retains its
+prior mode behavior.
+
+The `archive-manifest-v1` policy preserves a digest + exact manifest
+identity scoped by the app's namespace. `content-json-v1` (without a
+namespace) preserves the legacy MyTed selected-content key so identical
+selected source remains warm across unrelated UI changes. Use the
+consumer's existing policy rather than silently moving its cache. An
+existing content cache created under a restrictive umask may have mode
+0600 and will fail closed; use a new private cache location if needed,
+rather than silently rewriting an existing cache. The legacy three-file `pin_ui.py` updater above does not update selective
+locks or manifests: review their exact changes, normal source metadata
+and required file closure before repinning an app.
