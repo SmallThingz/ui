@@ -26,7 +26,7 @@
 class FileGrid final : public QListView {
     QPersistentModelIndex anchor, clickIndex, renameCandidate, previousClick;
     QItemSelection previous;
-    QIcon admittedDragIcon;
+    MyfmDragAppearance::Item admittedDragItem;
     QPoint origin, clickOrigin;
     QElapsedTimer clickAge;
     bool tracking=false, consumed=false, directArchiveDrop=false, leftPress=false, revoked=false;
@@ -44,7 +44,7 @@ class FileGrid final : public QListView {
         bandTracking=bandMoved=false;
         if(!band.isEmpty()){const auto old=band;band={};viewport()->update(old);}
     }
-    void advanceDragGesture(){admittedDragIcon=QIcon();if(++dragGesture_==0)++dragGesture_;}
+    void advanceDragGesture(){admittedDragItem={};if(++dragGesture_==0)++dragGesture_;}
     bool soleSelected(const QModelIndex&i)const{
         if(!i.isValid()||!selectionModel()->isSelected(i))return false;
         const auto selection=selectionModel()->selection();
@@ -53,6 +53,7 @@ class FileGrid final : public QListView {
     void forgetClick(){previousClick=QPersistentModelIndex();renameCandidate=QPersistentModelIndex();clickIndex=QPersistentModelIndex();clickAge.invalidate();}
 public:
     std::function<void()> beginFileDrag, cancelPreparation, beginInlineRename;
+    std::function<QPixmap(const QModelIndex&)> dragThumbnail;
     std::function<bool(const QModelIndex&,QPoint)> renameLabelHit;
     static constexpr auto localMarker="application/x-myfm-local-drag";
     static constexpr auto archiveMarker="application/x-myfm-archive-copy";
@@ -85,7 +86,7 @@ public:
             mime->setData("application/x-myfm-archive-items+json",archiveItems);
         MyfmPortalDrag::attach(mime,std::move(portal));
         drag->setMimeData(mime);
-        MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,urls.size());admittedDragIcon=QIcon();
+        MyfmDragAppearance::apply(*drag,*this,admittedDragItem,urls.size());admittedDragItem={};
         // No deletion based on an external application's reported action.
         // Internal explicit Shift-drop can move an original local file.
         setState(QAbstractItemView::NoState);
@@ -100,7 +101,7 @@ public:
         // source deletion from an external drop.
         mime->setData(type,payload);if(extraType&&!extraPayload.isEmpty())mime->setData(extraType,extraPayload);
         if(!urls.isEmpty())mime->setUrls(urls);drag->setMimeData(mime);
-        MyfmDragAppearance::apply(*drag,*this,admittedDragIcon,itemCount);admittedDragIcon=QIcon();
+        MyfmDragAppearance::apply(*drag,*this,admittedDragItem,itemCount);admittedDragItem={};
         setState(QAbstractItemView::NoState);
         return drag->exec(Qt::CopyAction,Qt::CopyAction);
     }
@@ -160,7 +161,7 @@ protected:
             previous.clear();
             if(!selectionModel()->isSelected(anchor))
                 selectionModel()->select(anchor,QItemSelectionModel::Select);
-            admittedDragIcon=MyfmDragAppearance::representative(*this,anchor);
+            admittedDragItem=MyfmDragAppearance::representative(*this,anchor,dragThumbnail?dragThumbnail(anchor):QPixmap());
             setState(QAbstractItemView::NoState);
             event->accept();
             if(beginFileDrag)beginFileDrag();
