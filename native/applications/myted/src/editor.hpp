@@ -1413,10 +1413,14 @@ protected:
         if(pixelScroll&&(e->modifiers()&Qt::ShiftModifier)&&horizontalScrollBar()->maximum()>0){
             auto *h=horizontalScrollBar();h->setValue(h->value()-qRound(byPixel?(pixel.x()!=0?pixel.x():pixel.y()):qreal(angle.x()!=0?angle.x():angle.y())*h->singleStep()/120.));e->accept();return;
         }
-        if(pageScroll&&dy!=0&&((dy<0&&bar->value()==bar->maximum())||(dy>0&&bar->value()==bar->minimum()&&clippedRows().first==0))){
+        const bool horizontalPixels=pixelScroll&&byPixel&&pixel.x()!=0&&horizontalScrollBar()->maximum()>0;
+        // A horizontal-dominant touchpad scroll can have a small vertical
+        // component. At a page boundary, that must not replace the intended
+        // local scroll with a whole-page navigation.
+        const bool horizontalDominant=horizontalPixels&&qAbs(qreal(pixel.x()))>qAbs(dy);
+        if(pageScroll&&dy!=0&&!horizontalDominant&&((dy<0&&bar->value()==bar->maximum())||(dy>0&&bar->value()==bar->minimum()&&clippedRows().first==0))){
             pageScroll(dy<0);e->accept();return;
         }
-        const bool horizontalPixels=byPixel&&pixel.x()!=0&&horizontalScrollBar()->maximum()>0;
         if(pixelScroll&&(dy!=0||horizontalPixels)){
             if(dy!=0)pixelScroll(-dy);
             e->accept();

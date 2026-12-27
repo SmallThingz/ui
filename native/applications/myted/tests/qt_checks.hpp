@@ -1554,7 +1554,24 @@ public:
                     fprintf(stderr,"PAGED_SHIFT_WHEEL horizontal pixel delta expected %d got %d\n",-dx,h->value()-x);
                     return false;
                 }
+                // Real touchpads deliver both axes; a small outward
+                // vertical component must not admit a mapped page change.
+                const int diagonalX=h->value();
+                wheel(bottom?-1:1,true,Qt::NoModifier,phase,dx);
+                if(h->value()!=diagonalX-dx||e->displayVerticalBar()->value()!=y||!pages.isEmpty()){
+                    fprintf(stderr,"PAGED_SHIFT_WHEEL diagonal horizontal owner lost at %s\n",bottom?"bottom":"top");
+                    return false;
+                }
             }
+            // Even at the horizontal limit the same gesture is consumed;
+            // exhausting horizontal motion does not leak into page change.
+            h->setValue(bottom?h->maximum():h->minimum());
+            const int edge=h->value();
+            wheel(bottom?-1:1,true,Qt::NoModifier,Qt::ScrollMomentum,dx);
+            if(!pages.isEmpty()||h->value()!=edge||!boundary(bottom))return false;
+            // A genuinely vertical-dominant diagonal still navigates.
+            wheel(bottom?-8:8,true,Qt::NoModifier,Qt::ScrollUpdate,dx);
+            if(pages!=QList<bool>{bottom}||h->value()!=edge)return false;
             for(bool pixel:{false,true}){
                 pages.clear();if(!boundary(bottom))return false;
                 h->setValue((h->minimum()+h->maximum())/2);
@@ -1582,7 +1599,10 @@ public:
         if(!pages.isEmpty()||!boundary(false))return false;
         wheel(120,false,Qt::ShiftModifier,Qt::NoScrollPhase);
         if(pages!=QList<bool>{false})return false;
-        fprintf(stderr,"PAGED_SHIFT_WHEEL PASS native top/bottom angle/pixel horizontal precedence, vertical and no-overflow fallback\n");
+        pages.clear();
+        wheel(1,true,Qt::NoModifier,Qt::ScrollUpdate,8);
+        if(pages!=QList<bool>{false})return false;
+        fprintf(stderr,"PAGED_SHIFT_WHEEL PASS native top/bottom angle/pixel and diagonal horizontal precedence, vertical and no-overflow fallback\n");
         return true;
     }
     bool scrollEndSmoke() {
