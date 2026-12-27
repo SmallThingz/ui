@@ -8,9 +8,40 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 @RunWith(AndroidJUnit4::class)
 class ManagedMailStorageIntegrationTest {
+    @Test fun cancelledScanPropagatesAndFollowingScanCompletes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val isolated = context.cacheDir.resolve("storage-cancel-fixture-${UUID.randomUUID()}")
+        assertTrue(isolated.mkdir())
+        try {
+            val files = isolated.resolve("files").apply { assertTrue(mkdir()) }
+            val cache = isolated.resolve("cache").apply { assertTrue(mkdir()) }
+            val images = cache.resolve("images").apply { assertTrue(mkdir()) }
+            repeat(32) { index ->
+                images.resolve(index.toString(16).padStart(64, '0') + ".img").writeText("x")
+            }
+            val storage = ManagedMailStorage(files, cache)
+            var checkpoints = 0
+            val expected = CancellationException("fixture cancelled")
+            try {
+                storage.scan { if (++checkpoints == 12) throw expected }
+                fail("Cancellation must propagate, not return a partial snapshot")
+            } catch (actual: CancellationException) {
+                assertSame(expected, actual)
+            }
+            assertEquals(12, checkpoints)
+            val complete = storage.scan()
+            assertFalse(complete.partial)
+            assertEquals(32, complete.entries(ManagedMailStorage.Category.IMAGES).size)
+            assertEquals(32, images.listFiles()!!.size)
+        } finally {
+            isolated.deleteRecursively()
+        }
+    }
+
     @Test fun nonSecureDirectoryProviderCannotDelete() {
         val unsupported = object : java.nio.file.DirectoryStream<java.nio.file.Path> {
             override fun iterator(): MutableIterator<java.nio.file.Path> = mutableListOf<java.nio.file.Path>().iterator()

@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 /** App-owned cache inventory only. Never reads message payloads, secrets or arbitrary paths. */
 class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: () -> Long = System::currentTimeMillis) {
@@ -83,14 +84,20 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
         Category.OTHER -> "Unrecognized data"
     }
 
+    // Read-only inventory must not queue behind a long mail/network command.
+    // Deletes still run on the serialized mail worker and revalidate their receipt.
+    suspend fun scanReadOnly(): Snapshot = readMailStorageInventory { checkpoint -> scan(checkpoint) }
+
     // A bounded metadata-only scan; a partial result is explicitly marked, never an exact total.
-    fun scan(): Snapshot {
+    fun scan(checkActive: () -> Unit = {}): Snapshot {
+        checkActive()
         val nonce = UUID.randomUUID().toString()
         val rows = mutableListOf<Item>()
         val receipts = LinkedHashMap<String, Receipt>()
         var visited = 0
         var partial = false
         fun walk(root: String, directory: File, access: File, parts: List<String>, parents: List<Pair<File, DirectoryId>>) {
+            checkActive()
             if (parts.size >= 8 || visited >= 4096) { partial = true; return }
             try {
                 val fd = Os.open(access.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK, 0)
@@ -101,6 +108,7 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
                         val anchor = File("/proc/self/fd/${held.fd}")
                         Files.newDirectoryStream(anchor.toPath()).use { entries ->
                             for (entry in entries) {
+                                checkActive()
                                 if (++visited > 4096) { partial = true; break }
                                 val name = entry.fileName.toString()
                                 val next = directory.resolve(name)
@@ -122,9 +130,12 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
                         }
                     }
                 } finally { Os.close(fd) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) { partial = true }
         }
         for ((base, root) in listOf(files to "bettermail-v1", cache to "images", cache to "view-attachments", files to "bettermail-drafts-v1")) {
+            checkActive()
             val baseStat = stat(base)
             if (baseStat == null || !dir(baseStat)) { partial = true; continue }
             val directory = base.resolve(root)
@@ -135,6 +146,7 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
             if (!dir(s)) { partial = true; continue }
             walk(root, directory, directory, emptyList(), listOf(base to id(baseStat), directory to id(s)))
         }
+        checkActive()
         return Snapshot(rows.toList(), partial, owner, receipts.toMap())
     }
 

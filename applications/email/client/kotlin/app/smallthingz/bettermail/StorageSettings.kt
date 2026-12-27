@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.email.EmailStorageChart
 import smallthingz.ui.email.ManagedMailStorage
+import smallthingz.ui.email.MailStorageFlight
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import java.util.Date
 
@@ -25,8 +26,7 @@ internal fun MainActivity.storageSettings() {
     val spacing = NativeUiAppearance.Default.settingsSelectors.retentionSection
     var current: ManagedMailStorage.Snapshot? = null
     val drilldown = MailStorageDrilldown<ManagedMailStorage.Category>()
-    var working = true
-    var closed = false
+    val flight = MailStorageFlight()
     var job: Job? = null
     var confirmation: MailSheet? = null
     fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
@@ -41,21 +41,19 @@ internal fun MainActivity.storageSettings() {
         (body.parent as? ScrollView)?.scrollTo(0, 0)
     }
     fun refresh() {
-        if (closed) return
-        working = true
+        val token = flight.begin() ?: return
         render()
         job = lifecycleScope.launch {
-            val measured = withContext(MailEngine.worker) { storage.scan() }
+            val measured = storage.scanReadOnly()
             // A restored route may receive its result before initial window attachment.
             // Only the route cleanup retires ownership; attachment is an admission gate.
-            if (closed) return@launch
+            if (!flight.finish(token)) return@launch
             current = measured
-            working = false
             render()
         }
     }
     fun confirm(item: ManagedMailStorage.Item, snapshot: ManagedMailStorage.Snapshot) {
-        if (closed || working || !body.isAttachedToWindow || current !== snapshot || !item.removable) return
+        if (flight.closed || flight.working || !body.isAttachedToWindow || current !== snapshot || !item.removable) return
         confirmation?.dismiss()
         val note = when (item.category) {
             ManagedMailStorage.Category.MESSAGES -> "Only the downloaded offline copy is removed. The original message on your mail server is not deleted. Reconnecting may download it again."
@@ -67,16 +65,15 @@ internal fun MainActivity.storageSettings() {
             .setMessage("${item.label}\n${size(item.bytes)}\n\n$note")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
-                if (!closed && body.isAttachedToWindow && !working && current === snapshot) {
-                    working = true
+                if (body.isAttachedToWindow && current === snapshot) {
+                    val token = flight.begin() ?: return@setPositiveButton
                     render()
                     job = lifecycleScope.launch {
-                        val (result, measured) = withContext(MailEngine.worker) {
-                            storage.delete(snapshot, item.id) to storage.scan()
-                        }
-                        if (closed) return@launch
+                        // Only removal must exclude the serialized mail cache writers.
+                        val result = withContext(MailEngine.worker) { storage.delete(snapshot, item.id) }
+                        val measured = storage.scanReadOnly()
+                        if (!flight.finish(token)) return@launch
                         current = measured
-                        working = false
                         render()
                         notice(when (result) {
                             ManagedMailStorage.DeleteResult.DELETED -> "Cached item removed"
@@ -92,9 +89,9 @@ internal fun MainActivity.storageSettings() {
         body.removeAllViews()
         val snapshot = current
         val overview = group()
-        overview.row("Storage used", if (working) "Measuring local storage…" else if (snapshot?.partial == true)
+        overview.row("Storage used", if (flight.working) "Measuring local storage…" else if (snapshot?.partial == true)
             "Partial inventory • at least ${size(snapshot.bytes)}" else "Logical file sizes in managed storage",
-            if (!working && snapshot != null && !snapshot.partial) size(snapshot.bytes) else null)
+            if (!flight.working && snapshot != null && !snapshot.partial) size(snapshot.bytes) else null)
         if (snapshot != null) {
             val selected = drilldown.category
             if (selected == null) {
@@ -112,7 +109,7 @@ internal fun MainActivity.storageSettings() {
                     }
                     categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
                         icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
-                        onClick = if (!working) ({ drilldown.open(entry); navigate() }) else null)
+                        onClick = if (!flight.working) ({ drilldown.open(entry); navigate() }) else null)
                 }
             } else {
                 val entries = snapshot.entries(selected)
@@ -126,7 +123,7 @@ internal fun MainActivity.storageSettings() {
                 page.rows.forEach { item ->
                     val date = dateFormat.format(Date(item.modifiedMillis))
                     val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"
-                    items.row(item.label, detail, size(item.bytes), onClick = if (!working && item.removable) ({ confirm(item, snapshot) }) else null)
+                    items.row(item.label, detail, size(item.bytes), onClick = if (!flight.working && item.removable) ({ confirm(item, snapshot) }) else null)
                 }
                 if (page.hasPrevious) items.row("Previous items", onClick = { drilldown.move(-1); navigate() })
                 if (page.hasNext) items.row("Next items", onClick = { drilldown.move(1); navigate() })
@@ -134,10 +131,10 @@ internal fun MainActivity.storageSettings() {
         }
         val info = group()
         info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected.")
-        info.row("Refresh storage", onClick = if (!working) ({ refresh() }) else null)
+        info.row("Refresh storage", onClick = if (!flight.working) ({ refresh() }) else null)
     }
     showPage("Storage", body, "storage", onBack = { if (drilldown.back()) navigate() else settings() }) {
-        closed = true
+        flight.close()
         confirmation?.dismiss()
         confirmation = null
         job?.cancel()
