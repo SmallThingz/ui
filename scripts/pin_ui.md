@@ -86,8 +86,15 @@ prior mode behavior.
 The `archive-manifest-v1` policy preserves a digest + exact manifest
 identity scoped by the app's namespace. `content-json-v1` (without a
 namespace) preserves the legacy MyTed selected-content key so identical
-selected source remains warm across unrelated UI changes. Use the
-consumer's existing policy rather than silently moving its cache. An
+selected source remains warm across unrelated UI changes.
+`content-framed-v1` retains an existing length-framed content identity
+using the consumer's bounded ASCII namespace and optional safe filename
+prefix; only this policy accepts `--cache-prefix`. For example, MyVid's
+legacy cache identity is preserved with:
+
+    --policy content-framed-v1 --namespace smallthingz-myvid-ui-header-closure-v1 --cache-prefix myvid-
+
+Use the consumer's existing policy rather than silently moving its cache. An
 existing content cache created under a restrictive umask may have mode
 0600 and will fail closed; use a new private cache location if needed,
 rather than silently rewriting an existing cache. The legacy three-file `pin_ui.py` updater above does not update selective

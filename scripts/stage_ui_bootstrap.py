@@ -29,7 +29,8 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(lock, stage_lock, selection, cache, policy, namespace="", archive=None, helper=None):
+def run(lock, stage_lock, selection, cache, policy, namespace="", archive=None, helper=None,
+        cache_prefix=""):
     # No archive member ever becomes executable. Both sources are independently
     # pinned and checked before executing the exact raw helper bytes in memory.
     pin = re.fullmatch(rb"_ui_commit=([a-f0-9]{40})\n_ui_sha256=([a-f0-9]{64})\n",
@@ -51,11 +52,17 @@ def run(lock, stage_lock, selection, cache, policy, namespace="", archive=None, 
     require(sha(source) == helper_digest, "UI helper SHA-256 mismatch")
     manifest = read_regular(selection, 8192, True)
     require(sha(manifest) == selection_digest, "UI selection SHA-256 mismatch")
+    require(not cache_prefix or policy == "content-framed-v1", "cache prefix requires content-framed-v1")
     module = {"__name__": "verified_smallthingz_stage_ui", "__file__": str(helper)}
     exec(compile(source, "<verified SmallThingz stage_ui.py>", "exec"), module)
-    require(callable(module.get("stage_verified_selection")), "verified UI helper lacks selective staging API")
-    return module["stage_verified_selection"](data, commit, digest, manifest,
-        selection_digest, helper_digest, cache, policy, namespace)
+    stage = module.get("stage_verified_selection")
+    require(callable(stage), "verified UI helper lacks selective staging API")
+    args = (data, commit, digest, manifest, selection_digest, helper_digest, cache, policy, namespace)
+    # Existing consumers can continue pairing the two original policies
+    # with their previously verified helper signature.
+    if policy == "content-framed-v1":
+        return stage(*args, cache_prefix)
+    return stage(*args)
 
 
 if __name__ == "__main__":
@@ -66,11 +73,13 @@ if __name__ == "__main__":
     parser.add_argument("--archive", type=Path, default=os.getenv("SMALLTHINGZ_UI_ARCHIVE"))
     parser.add_argument("--helper", type=Path, default=os.getenv("SMALLTHINGZ_UI_HELPER"))
     parser.add_argument("--cache", type=Path, required=True)
-    parser.add_argument("--policy", choices=("content-json-v1", "archive-manifest-v1"), required=True)
+    parser.add_argument("--policy", choices=("content-json-v1", "archive-manifest-v1", "content-framed-v1"),
+                        required=True)
     parser.add_argument("--namespace", default="")
+    parser.add_argument("--cache-prefix", default="")
     args = parser.parse_args()
     try:
         print(run(args.lock, args.stage_lock, args.selection, args.cache,
-                  args.policy, args.namespace, args.archive, args.helper))
+                  args.policy, args.namespace, args.archive, args.helper, args.cache_prefix))
     except (OSError, ValueError, EOFError, tarfile.TarError) as exc:
         parser.error(str(exc))

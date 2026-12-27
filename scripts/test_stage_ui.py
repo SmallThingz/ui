@@ -149,15 +149,17 @@ class SelectiveStageTest(unittest.TestCase):
         self.digest = sha(self.data)
         self.lock.write_text(f"_ui_commit={self.commit}\n_ui_sha256={self.digest}\n")
 
-    def select(self, manifest=None, digest=None, policy="archive-manifest-v1", namespace="fixture-v1"):
+    def select(self, manifest=None, digest=None, policy="archive-manifest-v1", namespace="fixture-v1",
+               cache_prefix=""):
         manifest = self.manifest if manifest is None else manifest
         return stage_verified_selection(self.data, self.commit, self.digest, manifest,
             sha(manifest) if digest is None else digest, self.helper_digest,
-            self.cache, policy, namespace)
+            self.cache, policy, namespace, cache_prefix)
 
-    def boot(self, helper=None, archive=None):
+    def boot(self, helper=None, archive=None, policy="archive-manifest-v1", namespace="fixture-v1",
+             cache_prefix=""):
         return bootstrap(self.lock, self.stage_lock, self.selection, self.cache,
-                         "archive-manifest-v1", "fixture-v1", archive, helper)
+                         policy, namespace, archive, helper, cache_prefix)
 
     def test_exact_selection_and_warm_cache(self):
         root = self.select()
@@ -200,6 +202,55 @@ class SelectiveStageTest(unittest.TestCase):
         self.assertEqual(root.stat().st_ino, previous)
         with self.assertRaises(ValueError):
             self.select(policy="content-json-v1", namespace="unexpected")
+
+    def test_content_framed_policy_retains_length_framed_legacy_key(self):
+        domain = "smallthingz-myvid-ui-header-closure-v1"
+        prefix = "myvid-"
+        digest = hashlib.sha256(b"smallthingz-myvid-ui-header-closure-v1\0")
+        for path, content in sorted(self.selected.items()):
+            name = path.encode("ascii")
+            digest.update(len(name).to_bytes(4, "big"))
+            digest.update(name)
+            digest.update(len(content).to_bytes(8, "big"))
+            digest.update(content)
+        expected = prefix + digest.hexdigest()
+        root = self.select(policy="content-framed-v1", namespace=domain, cache_prefix=prefix)
+        self.assertEqual(root.name, expected)
+        before = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in root.rglob("*")}
+        self.make([(self.prefix + "unrelated/new.hpp", b"changed", tarfile.REGTYPE)])
+        self.assertEqual(self.boot(policy="content-framed-v1", namespace=domain, cache_prefix=prefix), root)
+        self.assertEqual({p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in root.rglob("*")}, before)
+
+    def test_bootstrap_retains_original_helper_call_signature(self):
+        # Model the original verified helper signature without
+        # vendoring another copy of the shared parser.
+        helper = ("def stage_verified_selection(data, commit, digest, manifest, "
+                  "selection_digest, helper_digest, cache, policy, namespace):\n"
+                  "    return cache / (policy + '-' + namespace)\n").encode()
+        raw_helper = self.base / "old-api-helper.py"
+        raw_helper.write_bytes(helper)
+        self.write_selection(self.manifest, sha(helper))
+        self.make(archive_helper=helper)
+        root = self.boot(helper=raw_helper)
+        self.assertEqual(root, self.cache / "archive-manifest-v1-fixture-v1")
+        self.assertFalse(self.cache.exists())
+
+    def test_content_framed_policy_rejects_unsafe_domain_and_prefix(self):
+        for namespace in ("", "../domain", "dot.name", "UPPER", "a"*65, "under_score"):
+            with self.subTest(namespace=namespace), self.assertRaises(ValueError):
+                self.select(policy="content-framed-v1", namespace=namespace, cache_prefix="valid-")
+        for prefix in ("../outside-", "/absolute-", "missingdash", "-leading-", "a"*32+"-", "under_score-"):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                self.select(policy="content-framed-v1", namespace="valid", cache_prefix=prefix)
+        with self.assertRaises(ValueError):
+            self.select(policy="content-json-v1", namespace="", cache_prefix="other-")
+        with self.assertRaises(ValueError):
+            self.select(policy="archive-manifest-v1", namespace="valid", cache_prefix="other-")
+        self.assertFalse(self.cache.exists())
+        # Accept the documented bounded 64-character domain and 32-character prefix.
+        root = self.select(policy="content-framed-v1", namespace="a"*64, cache_prefix="b"*31+"-")
+        self.assertTrue(root.name.startswith("b"*31+"-"))
+        self.assertEqual(len(root.name), 96)
 
     def test_manifest_format_and_independent_digest(self):
         good = self.manifest

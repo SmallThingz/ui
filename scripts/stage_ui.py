@@ -14,6 +14,7 @@ import tempfile
 
 MIB = 1024 * 1024
 STAGE_HELPER = Path("scripts/stage_ui.py")
+CACHE_PREFIX = r"[a-z0-9][a-z0-9-]{0,30}-"
 
 
 def require(ok, message):
@@ -110,7 +111,8 @@ def stage(lock, archive, cache):
 
 def materialize(cache, identity, files, exact_mode=None):
     # Private build directory, no concurrent untrusted writers.
-    require(re.fullmatch(r"[a-f0-9]{64}", identity), "invalid UI cache identity")
+    require(re.fullmatch(rf"(?:{CACHE_PREFIX})?[a-f0-9]{{64}}", identity),
+            "invalid UI cache identity")
     cache = Path(cache).absolute()
     for directory in [*reversed(cache.parents), cache]:
         require(directory.name != ".." and not directory.is_symlink(), "unsafe cache path")
@@ -166,20 +168,35 @@ def read_selection(data, digest):
     return selected
 
 
-def selection_identity(files, archive_digest, selection, policy, namespace):
+def selection_identity(files, archive_digest, selection, policy, namespace, cache_prefix=""):
     if policy == "content-json-v1":
-        require(not namespace, "content cache does not use a namespace")
+        require(not namespace and not cache_prefix, "content cache does not use a namespace or prefix")
         # Preserve the existing MyTed content-manifest key and warm cache.
         manifest = {str(p): sha(data) for p, data in files.items()}
         return sha(json.dumps(manifest, sort_keys=True).encode())
-    require(policy == "archive-manifest-v1" and isinstance(namespace, str)
-            and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", namespace), "invalid UI cache policy")
-    return sha(namespace.encode("ascii") + b"\0" + archive_digest.encode("ascii")
-               + b"\0" + selection)
+    require(isinstance(namespace, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", namespace),
+            "invalid UI cache namespace")
+    if policy == "archive-manifest-v1":
+        require(not cache_prefix, "archive cache does not use a prefix")
+        return sha(namespace.encode("ascii") + b"\0" + archive_digest.encode("ascii")
+                   + b"\0" + selection)
+    require(policy == "content-framed-v1" and isinstance(cache_prefix, str)
+            and (not cache_prefix or re.fullmatch(CACHE_PREFIX, cache_prefix)),
+            "invalid UI cache policy or prefix")
+    # Preserve length-framed MyVid content keys without requiring a second
+    # extraction or any app-specific code in the common stager.
+    digest = hashlib.sha256(namespace.encode("ascii") + b"\0")
+    for path, content in sorted(files.items(), key=lambda item: item[0].as_posix()):
+        name = path.as_posix().encode("ascii")
+        digest.update(len(name).to_bytes(4, "big"))
+        digest.update(name)
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return cache_prefix + digest.hexdigest()
 
 
 def stage_verified_selection(data, commit, digest, selection, selection_digest,
-                             helper_digest, cache, policy, namespace=""):
+                             helper_digest, cache, policy, namespace="", cache_prefix=""):
     """Stage exact app-selected source using the separately verified raw helper.
 
     The caller checks the pinned helper and archive before executing this code.
@@ -196,7 +213,7 @@ def stage_verified_selection(data, commit, digest, selection, selection_digest,
             "UI archive helper mismatch")
     require(all(sha(content) == selected[path] for path, content in files.items()),
             "selected UI file hash mismatch")
-    identity = selection_identity(files, digest, selection, policy, namespace)
+    identity = selection_identity(files, digest, selection, policy, namespace, cache_prefix)
     return materialize(cache, identity, files, exact_mode=0o644)
 
 
