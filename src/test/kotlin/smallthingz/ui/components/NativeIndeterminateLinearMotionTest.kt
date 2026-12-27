@@ -65,7 +65,7 @@ class NativeIndeterminateLinearMotionTest {
 
     @Test fun frameAdmissionRequiresAllPresentationAndVisibilityConditions() {
         for (mask in 0 until 16) {
-            assertEquals(mask == 15, nativeIndeterminateLinearFramesAdmitted(
+            assertEquals(mask == 15, nativeIndeterminateProgressFramesAdmitted(
                 (mask and 1) != 0, (mask and 2) != 0, (mask and 4) != 0, (mask and 8) != 0))
         }
     }

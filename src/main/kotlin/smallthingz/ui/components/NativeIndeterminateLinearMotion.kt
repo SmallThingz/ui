@@ -54,14 +54,6 @@ internal class NativeIndeterminateLinearMotion {
     }
 }
 
-/** Match circular progress admission; clipping and alpha are host-owned. */
-internal fun nativeIndeterminateLinearFramesAdmitted(
-    presentationActive: Boolean,
-    attached: Boolean,
-    shown: Boolean,
-    windowVisible: Boolean,
-): Boolean = presentationActive && attached && shown && windowVisible
-
 private object LinearIndeterminateTracks {
     private val easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
     private fun track(delay: Int, duration: Int) = TargetBasedAnimation(

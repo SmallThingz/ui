@@ -121,8 +121,11 @@ open class NativeCircularProgress(
         updateScheduling()
     }
 
+    private fun framesAdmitted(): Boolean = nativeIndeterminateProgressFramesAdmitted(
+        presentationActive, isAttachedToWindow, isShown, windowVisibility == VISIBLE)
+
     private fun updateScheduling() {
-        if (!presentationActive || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+        if (!framesAdmitted()) {
             stopFrames()
             return
         }
@@ -136,7 +139,7 @@ open class NativeCircularProgress(
             invalidate()
         } else if (frameJob?.isActive != true) {
             frameJob = scope.launch {
-                while (isActive && presentationActive && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
+                while (isActive && framesAdmitted()) {
                     frames.withFrameNanos(::frame)
                 }
             }
@@ -144,12 +147,16 @@ open class NativeCircularProgress(
     }
 
     private fun stopFrames() {
-        frameJob?.cancel()
+        // Reanchor only when retiring owned frame work. Besides avoiding needless
+        // resets, this keeps early View callbacks safe before the clock is initialized.
+        val job = frameJob ?: return
         frameJob = null
+        job.cancel()
+        clock.reanchor()
     }
 
     private fun frame(frameTimeNanos: Long) {
-        if (!presentationActive || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
+        if (!framesAdmitted()) return
         val scale = durationScale()
         if (scale == 0f) { updateScheduling(); return }
         val playTime = clock.advance(frameTimeNanos, scale)

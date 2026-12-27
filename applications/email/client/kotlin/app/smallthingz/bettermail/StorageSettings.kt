@@ -39,7 +39,9 @@ internal fun MainActivity.storageSettings() {
         })
     }
     lateinit var render: () -> Unit
-    fun navigate() {
+    fun navigate(change: () -> Unit) {
+        if (!flight.admitsNavigation(current != null)) return
+        change()
         render()
         (body.parent as? ScrollView)?.scrollTo(0, 0)
     }
@@ -116,7 +118,7 @@ internal fun MainActivity.storageSettings() {
                     }
                     categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
                         icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
-                        onClick = if (!flight.working) ({ drilldown.open(entry); navigate() }) else null)
+                        onClick = { navigate { drilldown.open(entry) } })
                 }
             } else {
                 val entries = snapshot.entries(selected)
@@ -125,15 +127,15 @@ internal fun MainActivity.storageSettings() {
                 items.row(selected.label, if (entries.isEmpty()) {
                     if (snapshot.partial) "No items found in partial scan" else "No items"
                 } else "Showing ${page.start + 1}–${page.end} of ${page.total}", size(snapshot.totals.getValue(selected)))
-                items.row("All categories", onClick = { drilldown.back(); navigate() })
+                items.row("All categories", onClick = { navigate { drilldown.back() } })
                 val dateFormat = android.text.format.DateFormat.getDateFormat(this)
                 page.rows.forEach { item ->
                     val date = dateFormat.format(Date(item.modifiedMillis))
                     val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"
                     items.row(item.label, detail, size(item.bytes), onClick = if (!flight.working && item.removable) ({ confirm(item, snapshot) }) else null)
                 }
-                if (page.hasPrevious) items.row("Previous items", onClick = { drilldown.move(-1); navigate() })
-                if (page.hasNext) items.row("Next items", onClick = { drilldown.move(1); navigate() })
+                if (page.hasPrevious) items.row("Previous items", onClick = { navigate { drilldown.move(-1) } })
+                if (page.hasNext) items.row("Next items", onClick = { navigate { drilldown.move(1) } })
             }
         }
         val info = group()
@@ -141,7 +143,11 @@ internal fun MainActivity.storageSettings() {
         info.row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
             onClick = { refresh() })
     }
-    showPage("Storage", body, "storage", onBack = { if (drilldown.back()) navigate() else settings() }) {
+    showPage("Storage", body, "storage", onBack = {
+        if (!flight.closed) {
+            if (drilldown.category != null) navigate { drilldown.back() } else settings()
+        }
+    }) {
         flight.close()
         confirmation?.dismiss()
         confirmation = null

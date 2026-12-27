@@ -101,7 +101,7 @@ open class NativeIndeterminateLinearProgress(
     }
 
     private fun framesAdmitted(): Boolean =
-        scaleChanges != null && nativeIndeterminateLinearFramesAdmitted(
+        scaleChanges != null && nativeIndeterminateProgressFramesAdmitted(
             presentationActive, isAttachedToWindow, isShown, windowVisibility == VISIBLE)
 
     private fun updateScheduling() {

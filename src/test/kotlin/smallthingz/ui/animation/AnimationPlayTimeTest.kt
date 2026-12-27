@@ -32,4 +32,15 @@ class AnimationPlayTimeTest {
         assertEquals(0L, clock.advance(40L, 2f))
         assertEquals(3L, clock.advance(46L, 2f))
     }
+    @Test fun reanchorPreservesPhaseAcrossAHiddenGapAndScaleChange() {
+        val clock = AnimationPlayTime()
+        assertEquals(0L, clock.advance(100L, 1f))
+        assertEquals(700L, clock.advance(800L, 1f))
+        clock.reanchor()
+        clock.reanchor()
+        assertEquals(700L, clock.advance(30_000_000_000L, 2f))
+        assertEquals(900L, clock.advance(30_000_000_400L, 2f))
+        clock.reset()
+        assertEquals(0L, clock.advance(40_000_000_000L, 1f))
+    }
 }

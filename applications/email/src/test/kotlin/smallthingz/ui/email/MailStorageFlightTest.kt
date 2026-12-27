@@ -34,6 +34,49 @@ class MailStorageFlightTest {
         assertNull(flight.begin())
     }
 
+    @Test fun snapshotNavigationSurvivesRefreshAndRemovalWithoutReadmittingWork() {
+        val flight = MailStorageFlight()
+        val drilldown = MailStorageDrilldown<String>()
+        val rows = (1..81).toList()
+        fun browse(hasSnapshot: Boolean, change: () -> Unit): Boolean {
+            if (!flight.admitsNavigation(hasSnapshot)) return false
+            change()
+            return true
+        }
+
+        val initial = requireNotNull(flight.begin())
+        assertFalse(browse(false) { drilldown.open("Images") })
+        assertNull(drilldown.category)
+        assertTrue(flight.finish(initial))
+
+        val refresh = requireNotNull(flight.begin())
+        assertTrue(browse(true) { drilldown.open("Images") })
+        assertEquals((1..40).toList(), drilldown.window(rows).rows)
+        assertTrue(browse(true) { drilldown.move(1) })
+        assertEquals((41..80).toList(), drilldown.window(rows).rows)
+        assertTrue(browse(true) { drilldown.move(-1) })
+        assertEquals((1..40).toList(), drilldown.window(rows).rows)
+        assertTrue(browse(true) { drilldown.back() })
+        assertTrue(browse(true) { drilldown.open("Messages") })
+        assertEquals("Messages", drilldown.category)
+        assertNull(flight.begin())
+        assertFalse(flight.finish(initial))
+        assertTrue(flight.working)
+        assertTrue(flight.finish(refresh))
+
+        val removal = requireNotNull(flight.begin())
+        assertTrue(browse(true) { drilldown.back() })
+        assertTrue(browse(true) { drilldown.open("Drafts") })
+        assertTrue(browse(true) { drilldown.move(1) })
+        assertEquals((41..80).toList(), drilldown.window(rows).rows)
+        assertNull(flight.begin())
+        flight.close()
+        assertFalse(browse(true) { drilldown.move(-1) })
+        assertEquals((41..80).toList(), drilldown.window(rows).rows)
+        assertFalse(flight.finish(removal))
+        assertNull(flight.begin())
+    }
+
     @Test fun readOnlyInventoryCompletesWithOccupiedMailWorker() = runBlocking {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)

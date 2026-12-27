@@ -12,6 +12,10 @@ class MailStorageFlight {
         private set
     val working: Boolean get() = active != null
 
+    /** Browse the last immutable inventory while refresh/removal is in flight.
+     * This admits navigation only, never another mutation or inventory job. */
+    fun admitsNavigation(hasSnapshot: Boolean): Boolean = !closed && hasSnapshot
+
     fun begin(): Any? {
         if (closed || working) return null
         return Any().also { active = it }
