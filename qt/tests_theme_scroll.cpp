@@ -96,6 +96,73 @@ static void verifyEffectiveThemeRevision(QApplication& app,const QTemporaryDir& 
  settle(250);CHECK(seen.size()==count); // No queued delivery to a destroyed controller.
  qInfo("SMALLTHINGZ_QT_EFFECTIVE_THEME_REVISION_PASS");
 }
+// A forced app appearance must keep configured Breeze icons readable even
+// when the native platform (rather than the KDE fallback) owns System colors.
+static void verifyExplicitModeIconContrast(QApplication& app,const QTemporaryDir& fixture){
+ const auto originalPalette=app.palette();
+ const auto originalName=QIcon::themeName();const auto originalRoots=QIcon::themeSearchPaths();
+ const auto config=fixture.filePath("kdeglobals");
+ const auto root=fixture.filePath("mode-icons");
+ const QString actionName="smallthingz-mode-fixture-action";
+ const auto write=[](const QString& path,const QByteArray& bytes){
+  QSaveFile file(path);CHECK(file.open(QIODevice::WriteOnly));
+  CHECK(file.write(bytes)==bytes.size());CHECK(file.commit());
+ };
+ const auto install=[&](const QString& name,QColor foreground){
+  const auto dir=root+"/"+name;
+  CHECK(QDir().mkpath(dir+"/16x16/actions"));
+  write(dir+"/index.theme","[Icon Theme]\nName="+name.toUtf8()+
+   "\nDirectories=16x16/actions\n[16x16/actions]\nSize=16\nContext=Actions\nType=Fixed\n");
+  QImage pixel(16,16,QImage::Format_ARGB32);pixel.fill(foreground);
+  CHECK(pixel.save(dir+"/16x16/actions/"+actionName+".png"));
+ };
+ install("breeze",Qt::black);install("breeze-dark",Qt::white);
+ install("smallthingz-mode-custom",Qt::magenta);
+ auto light=originalPalette;
+ for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+  light.setColor(group,QPalette::Window,Qt::white);
+  light.setColor(group,QPalette::WindowText,Qt::black);
+ }
+ app.setPalette(light);QIcon::setThemeSearchPaths({root});
+ write(config,"[Icons]\nTheme=breeze\n");
+ smallthingz::DesktopThemeOptions options;options.stylePolicy=smallthingz::DesktopStylePolicy::Native;
+ {
+  smallthingz::DesktopUi ui(app,options);
+  QPushButton existing;existing.setIcon(QIcon::fromTheme(actionName));
+  const auto waitTheme=[](const QString& iconName){
+   QElapsedTimer elapsed;elapsed.start();
+   while(QIcon::themeName()!=iconName&&elapsed.elapsed()<3000)settle(25);
+   CHECK(QIcon::themeName()==iconName);
+  };
+  const auto check=[&](smallthingz::ThemeMode mode,const QString& iconName,QColor foreground,bool dark){
+   ui.setThemeMode(mode);waitTheme(iconName);settle(150);
+   CHECK((app.palette().color(QPalette::Window).lightness()<128)==dark);
+   CHECK(QIcon::themeName()==iconName);
+   for(const auto& icon:{QIcon::fromTheme(actionName),existing.icon()}){
+    const auto pixmap=icon.pixmap(QSize(16,16));
+    CHECK(!pixmap.isNull());const auto image=pixmap.toImage();
+    CHECK(image.pixelColor(image.width()/2,image.height()/2)==foreground);
+   }
+  };
+  check(smallthingz::ThemeMode::System,"breeze",Qt::black,false);
+  check(smallthingz::ThemeMode::Dark,"breeze-dark",Qt::white,true);
+  check(smallthingz::ThemeMode::Light,"breeze",Qt::black,false);
+  check(smallthingz::ThemeMode::Dark,"breeze-dark",Qt::white,true);
+  check(smallthingz::ThemeMode::System,"breeze",Qt::black,false);
+  // Do not apply this appearance policy to the native System preference.
+  write(config,"[Icons]\nTheme=breeze-dark\n");waitTheme("breeze-dark");
+  check(smallthingz::ThemeMode::System,"breeze-dark",Qt::white,false);
+  check(smallthingz::ThemeMode::Light,"breeze",Qt::black,false);
+  check(smallthingz::ThemeMode::System,"breeze-dark",Qt::white,false);
+  write(config,"[Icons]\nTheme=smallthingz-mode-custom\n");waitTheme("smallthingz-mode-custom");
+  check(smallthingz::ThemeMode::Dark,"smallthingz-mode-custom",Qt::magenta,true);
+  check(smallthingz::ThemeMode::Light,"smallthingz-mode-custom",Qt::magenta,false);
+  check(smallthingz::ThemeMode::System,"smallthingz-mode-custom",Qt::magenta,false);
+  CHECK(QFile::remove(config));settle(450);
+ }
+ app.setPalette(originalPalette);QIcon::setThemeName(originalName);QIcon::setThemeSearchPaths(originalRoots);
+ settle(150);qInfo("SMALLTHINGZ_QT_EXPLICIT_MODE_ICON_CONTRAST_PASS");
+}
 // Reproduce the real style-identity loss: the public QProxyStyle interface
 // is visible before QSS and hidden by QStyleSheetStyle afterward. The test
 // uses real stock Fusion tooltip rendering and actual popup pixel grabs.
@@ -196,9 +263,11 @@ int main(int argc,char **argv) {
  qputenv("XDG_CURRENT_DESKTOP","smallthingz-test");
  QApplication app(argc,argv);
  app.setStyle("Fusion");
+ if(app.arguments().contains("--explicit-mode-icons-only")){verifyExplicitModeIconContrast(app,fixture);return 0;}
  verifyTooltipProvider(app);
  if(app.arguments().contains("--tooltip-provider-only"))return 0;
  verifyEffectiveThemeRevision(app,fixture);
+ verifyExplicitModeIconContrast(app,fixture);
  smallthingz::DesktopThemeOptions options;
  options.refreshedPopupNames={QStringLiteral("frostPopup")};
  smallthingz::DesktopUi theme(app,options);

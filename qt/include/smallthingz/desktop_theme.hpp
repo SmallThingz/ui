@@ -149,7 +149,10 @@ class DesktopTheme final : public QObject {
    if(!roots.contains(root))roots.append(root);
   if(!roots.contains("/usr/share/icons"))roots.append("/usr/share/icons");
   auto configured=configuredIcons(roots);
-  if(systemFallback&&mode==ThemeMode::System)configured=matchingIconTheme(configured,roots,qApp->palette());
+  // An explicit app appearance changes the effective palette even when the
+  // platform owns the system palette. Match only the two installed Breeze
+  // variants; native System mode and all custom themes retain authority.
+  if(systemFallback||mode!=ThemeMode::System)configured=matchingIconTheme(configured,roots,qApp->palette());
   // Do not claim ownership of a native theme already equal to the user's
   // preference. Relinquishing an owned override can reset Qt's search roots;
   // restore our admitted resource/custom roots before resolving the new name.
