@@ -9,6 +9,8 @@
 #include <QScrollArea>
 #include <QToolButton>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <QFormLayout>
 
 namespace smallthingz {
 enum class Surface { Content, Side, Chrome };
@@ -58,6 +60,16 @@ private:
     QStyle::StandardPixmap fallback_;
 };
 
+// Set DecorationRole for the leading symbol and Subtitle for the second line.
+class SummaryDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    enum { Subtitle = Qt::UserRole + 50 };
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override;
+    void paint(QPainter *, const QStyleOptionViewItem &, const QModelIndex &) const override;
+};
+
+void compactForm(QFormLayout &);
 void compact(QAbstractItemView &);
 void compact(QMenu &);
 void scrollContent(QScrollArea &, QWidget *content);

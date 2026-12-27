@@ -1,5 +1,9 @@
 #include <smallthingz/widgets.hpp>
 #include <QApplication>
+#include <QAbstractSpinBox>
+#include <QLineEdit>
+#include <QDialogButtonBox>
+#include <QPushButton>
 #include <QEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -99,6 +103,30 @@ QIcon symbol(const QString &name)
         s.addRoundedRect(2,13,20,7,2,2); line(3,13,6,4); s.lineTo(18,4); s.lineTo(21,13); line(16,16,18,16);
     } else if (name=="computer") {
         s.addRoundedRect(2,4,20,13,1,1); line(12,17,12,21); line(8,21,16,21);
+    } else if (name=="notifications" || name=="notification-active") {
+        s.moveTo(4,17); s.cubicTo(8,12,3,5,12,4);
+        s.cubicTo(21,5,16,12,20,17); s.closeSubpath();
+        line(12,2,12,4); s.moveTo(10,20); s.quadTo(12,23,14,20);
+        if (name=="notification-active") { line(2,8,4,4); line(20,4,22,8); }
+    } else if (name=="dialog-password") {
+        s.addEllipse(QPointF(8,8),5,5); line(12,12,21,21); line(17,17,20,14);
+        line(20,20,22,18); s.addEllipse(QPointF(7,7),.5,.5);
+    } else if (name=="edit-find") {
+        s.addEllipse(QPointF(10,10),7,7); line(15,15,21,21);
+    } else if (name=="document-properties") {
+        s.addRoundedRect(4,3,16,18,1,1); line(8,8,16,8); line(8,12,16,12); line(8,16,12,16);
+    } else if (name=="wallet") {
+        s.addRoundedRect(2,5,20,14,2,2); line(3,10,21,10); line(6,15,10,15);
+    } else if (name=="user-identity") {
+        s.addEllipse(QPointF(12,8),4,4); s.moveTo(4,21); s.cubicTo(4,12,20,12,20,21);
+    } else if (name=="clock") {
+        s.addEllipse(QPointF(12,12),9,9); line(12,6,12,12); s.lineTo(16,14);
+    } else if (name=="view-grid") {
+        for (int x : {3,14}) for (int y : {3,14}) s.addRect(x,y,7,7);
+    } else if (name=="vault") {
+        s.addRoundedRect(2,2,20,20,3,3);
+        line(6,3,6,21); line(20,7,22,7); line(20,17,22,17);
+        s.addEllipse(QPointF(13,11),3,3); line(13,14,13,17);
     } else if (name=="phone") {
         s.addRoundedRect(6,2,12,20,2,2); line(11,18,13,18);
     } else return {};
@@ -111,6 +139,73 @@ QIcon systemIcon(const QWidget &widget, const QString &name, QStyle::StandardPix
     if (!icon.isNull()) return icon;
     icon = QIcon::fromTheme(name);
     return icon.isNull() ? widget.style()->standardIcon(fallback, nullptr, &widget) : icon;
+}
+
+QSize SummaryDelegate::sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const
+{
+    return {1, qMax(44, o.fontMetrics.height()*2+14)};
+}
+
+void SummaryDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
+{
+    auto o = option;
+    initStyleOption(&o,index);
+    const auto title = o.text;
+    const auto subtitle = index.data(Subtitle).toString();
+    const auto icon = o.icon;
+    o.text.clear();
+    o.icon = {};
+    o.features &= ~QStyleOptionViewItem::HasDecoration;
+    const auto style = o.widget ? o.widget->style() : QApplication::style();
+    p->save();
+    p->setClipRect(o.rect, Qt::IntersectClip);
+    style->drawControl(QStyle::CE_ItemViewItem, &o, p, o.widget);
+    const bool selected = o.state & QStyle::State_Selected;
+    const auto group = !(o.state & QStyle::State_Enabled) ? QPalette::Disabled :
+        o.state & QStyle::State_Active ? QPalette::Active : QPalette::Inactive;
+    auto area = o.rect.adjusted(10,0,-10,0);
+    auto visual = [&](QRect r) { return QStyle::visualRect(o.direction,o.rect,r); };
+    const int h = o.fontMetrics.height();
+    if (!icon.isNull()) {
+        const int width = qMax(18,h+3);
+        icon.paint(p,visual(QRect(area.left(),area.center().y()-width/2,width,width)),
+                   Qt::AlignCenter,selected ? QIcon::Selected : QIcon::Normal);
+        area.adjust(width+10,0,0,0);
+    }
+    p->setPen(o.palette.color(group, selected ? QPalette::HighlightedText : QPalette::Text));
+    auto draw = [&](const QString &text,int y,bool bold) {
+        auto font = o.font;
+        font.setBold(bold);
+        p->setFont(font);
+        const QRect r(area.left(),y,area.width(),h+2);
+        p->drawText(visual(r), Qt::AlignLeading|Qt::AlignVCenter,
+                    p->fontMetrics().elidedText(text,Qt::ElideRight,qMax(0,r.width())));
+    };
+    const int center = area.center().y();
+    draw(title, center - (subtitle.isEmpty() ? h/2 : h+1),true);
+    if (!subtitle.isEmpty()) {
+        if (!selected) p->setOpacity(.78);
+        draw(subtitle,center,false);
+    }
+    p->restore();
+}
+
+void compactForm(QFormLayout &form)
+{
+    auto *host = form.parentWidget();
+    if (!host) return;
+    const int gap = spacing(*host);
+    form.setContentsMargins(4*gap,4*gap,4*gap,4*gap);
+    form.setHorizontalSpacing(3*gap);
+    form.setVerticalSpacing(2*gap);
+    form.setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form.setLabelAlignment(Qt::AlignLeading|Qt::AlignVCenter);
+    for (auto *field : host->findChildren<QLineEdit*>())
+        if (!qobject_cast<QAbstractSpinBox*>(field->parentWidget()))
+            field->setMinimumHeight(field->fontMetrics().height()+14);
+    for (auto *box : host->findChildren<QDialogButtonBox*>())
+        if (auto *save = box->button(QDialogButtonBox::Save))
+            save->setProperty("smallthingzPrimary",true);
 }
 
 IconButton::IconButton(const QString &label, const QString &themeName,

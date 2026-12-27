@@ -18,3 +18,16 @@ fun Activity.setNativeContentView(
 fun View.nativePanel(colors: NativeColorScheme) {
     background = NativeForeground.foregroundBackground(colors.pageControls)
 }
+
+/** Flat actions and compact editors. Retain the caller's typography, textures and palette. */
+fun NativeUiAppearance.sharpControls(): NativeUiAppearance {
+    fun NativeButtonRecipe.flat() = copy(surface = surface.copy(radiusDp = 0f), elevated = false)
+    return copy(
+        groupSurfaces = groupSurfaces.copy(settingsGroup = groupSurfaces.settingsGroup.copy(cornerRadiusDp = 0f)),
+        buttons = NativeButtonRecipes(
+            filled = buttons.filled.flat(), text = buttons.text.flat(),
+            neutralText = buttons.neutralText.flat(), tonal = buttons.tonal.flat(),
+        ),
+        compactField = compactField.copy(style = compactField.style.copy(radiusDp = 0f)),
+    )
+}

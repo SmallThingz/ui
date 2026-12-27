@@ -66,3 +66,8 @@ ctest --test-dir build/qt --output-on-failure
 See [showcase.cpp](showcase.cpp), [theme and scrollbars](desktop_theme_scroll.md) and [desktop bindings](../docs/desktop.md).
 
 Keep the [Apache license](../LICENSE.txt), [MyTed notice](include/smallthingz/LICENSE-myted), [MyVid notice](licenses/MyVid-MIT.txt) and source notices when distributing the corresponding files.
+
+Use `compactForm(form)` after attaching a QFormLayout to its parent.
+For two-line rows, install `new smallthingz::SummaryDelegate(list)` with
+`list->setItemDelegate()`. Set the title and icon normally and put the
+second line in `smallthingz::SummaryDelegate::Subtitle`.

@@ -1,6 +1,7 @@
 #include <smallthingz/chrome.hpp>
 #include <smallthingz/overview.hpp>
 #include <smallthingz/widgets.hpp>
+#include <QFormLayout>
 #include <QProxyStyle>
 #include <QApplication>
 #include <QListWidget>
@@ -14,6 +15,17 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setStyle("Fusion");
     using namespace smallthingz;
+    {
+        QWidget host;
+        QFormLayout form(&host);
+        compactForm(form);
+        CHECK(form.fieldGrowthPolicy() == QFormLayout::AllNonFixedFieldsGrow);
+        CHECK(form.verticalSpacing() > 0);
+        SummaryDelegate delegate;
+        QStyleOptionViewItem row;
+        row.fontMetrics = QFontMetrics(QFont(app.font().family(), 22));
+        CHECK(delegate.sizeHint(row, {}).height() >= 2 * row.fontMetrics.height());
+    }
     QWidget owner;
     ChromeMenu popup(&owner);
     popup.addAction("Open");
