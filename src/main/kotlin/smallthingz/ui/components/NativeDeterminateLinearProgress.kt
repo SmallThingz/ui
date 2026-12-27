@@ -10,6 +10,7 @@ import android.animation.ValueAnimator
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.Choreographer
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import androidx.core.view.accessibility.AccessibilityEventCompat
@@ -29,6 +30,10 @@ open class NativeDeterminateLinearProgress(
     private val motion=ClearProgressMotion()
     private val choreographer=Choreographer.getInstance()
     private var motionPosted=false
+    // View may dispatch visibility callbacks during construction. Only the
+    // owned attached lifetime can access motion or enqueue work.
+    private var attached=false
+    private var windowVisible=false
     private var scaleReadDenied=false
     private val manager=context.getSystemService(AccessibilityManager::class.java)
     private var lastSemanticsProgress=0f
@@ -38,7 +43,7 @@ open class NativeDeterminateLinearProgress(
         val next=progress
         val previous=lastSemanticsProgress
         lastSemanticsProgress=next
-        if(next!=previous && isAttachedToWindow && manager?.isEnabled==true && sourceNode()?.present!=false) {
+        if(next!=previous && presented() && manager?.isEnabled==true && sourceNode()?.present!=false) {
             sourceContentEvent(AccessibilityEventCompat.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION)
             // Pinned delegate2643–2658 refreshes its accessibility-focused node with a second event.
             sourceContentEvent(AccessibilityEventCompat.CONTENT_CHANGE_TYPE_UNDEFINED)
@@ -52,15 +57,15 @@ open class NativeDeterminateLinearProgress(
         if (progressChanged) scaleReadDenied = false
         val densityChanged = bindAppearance(indicatorColor, trackColor, density)
         progress=changedProgress
-        motion.bind(operationId,progress,terminal,frameScale())
-        if(!isAttachedToWindow||!isShown)motion.snap()
+        val presented = presented()
+        motion.bind(operationId,progress,terminal,if(presented)frameScale() else 0f)
         scheduleMotion()
         if(densityChanged)requestLayout()
         invalidate()
-        if(progressChanged && isAttachedToWindow && manager?.isEnabled==true && !semanticsPosted) {
+        if(progressChanged && presented && manager?.isEnabled==true && !semanticsPosted) {
             semanticsPosted=true
             post(semanticsChanged)
-        } else if(!isAttachedToWindow || manager?.isEnabled!=true) lastSemanticsProgress=progress
+        } else if(!presented || manager?.isEnabled!=true) retireSemantics()
     }
 
     override fun onDraw(canvas:Canvas) {
@@ -92,18 +97,48 @@ open class NativeDeterminateLinearProgress(
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        windowVisible=windowVisibility==VISIBLE
+        attached=true
         lastSemanticsProgress=progress
     }
     override fun onDetachedFromWindow() {
-        motion.snap();scheduleMotion()
-        removeCallbacks(semanticsChanged);semanticsPosted=false
+        attached=false;windowVisible=false
+        retireHiddenWork()
         super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if(attached && !presented())retireHiddenWork()
+    }
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if(!attached)return
+        // Unlike isShown, this is the visibility of the hosting window.
+        windowVisible=visibility==VISIBLE
+        if(!presented())retireHiddenWork()
+    }
+
+    private fun presented() = nativeIndeterminateProgressFramesAdmitted(
+        true, attached, isShown, windowVisible)
+
+    private fun retireSemantics() {
+        if(semanticsPosted)removeCallbacks(semanticsChanged)
+        semanticsPosted=false
+        lastSemanticsProgress=progress
+    }
+    private fun retireHiddenWork() {
+        motion.snap();scheduleMotion()
+        retireSemantics()
     }
 
     override fun doFrame(frameTimeNanos:Long) {
         motionPosted=false
-        if(!isAttachedToWindow||!isShown)motion.snap()
-        else motion.frame(frameTimeNanos,frameScale())
+        if(!presented()) {
+            retireHiddenWork()
+            return
+        }
+        motion.frame(frameTimeNanos,frameScale())
         invalidate();scheduleMotion()
     }
     private fun scheduleMotion() {
