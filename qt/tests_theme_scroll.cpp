@@ -7,6 +7,8 @@
 #include <QImage>
 #include <QSaveFile>
 #include <QElapsedTimer>
+#include <QProxyStyle>
+#include <QToolTip>
 
 #define CHECK(condition) do { if (!(condition)) qFatal("Failed: " #condition); } while (false)
 class DeletingThemeButton final : public QPushButton {
@@ -94,6 +96,95 @@ static void verifyEffectiveThemeRevision(QApplication& app,const QTemporaryDir& 
  settle(250);CHECK(seen.size()==count); // No queued delivery to a destroyed controller.
  qInfo("SMALLTHINGZ_QT_EFFECTIVE_THEME_REVISION_PASS");
 }
+// Reproduce the real style-identity loss: the public QProxyStyle interface
+// is visible before QSS and hidden by QStyleSheetStyle afterward. The test
+// uses real stock Fusion tooltip rendering and actual popup pixel grabs.
+class TooltipWitnessStyle final : public QProxyStyle, public smallthingz::detail::TooltipSurface {
+public:
+ TooltipWitnessStyle():QProxyStyle(QStyleFactory::create("Fusion")){}
+ QColor tooltipColor(const QPalette&,QPalette::ColorGroup)const override{return QColor(255,0,255);}
+};
+static void verifyTooltipProvider(QApplication& app){
+ const auto originalPalette=app.palette(),originalTooltip=QToolTip::palette();
+ app.setStyle(new TooltipWitnessStyle);
+ CHECK(dynamic_cast<const smallthingz::detail::TooltipSurface*>(app.style()));
+ app.setStyleSheet(QStringLiteral("QPushButton { padding: 2px; }"));
+ CHECK(!dynamic_cast<const smallthingz::detail::TooltipSurface*>(app.style()));
+ const auto qss=app.styleSheet();
+ const auto provider=[](const QPalette& p,QPalette::ColorGroup g){
+  const auto native=p.color(g,QPalette::Window);
+  const auto base=native.lightness()<128?native.lighter(155):native.darker(108);
+  return smallthingz::TooltipPaletteColors{base,p.color(g,QPalette::WindowText),base.darker(125)};
+ };
+ const auto paletteFor=[&](bool dark){
+  auto p=originalPalette;
+  for(auto g:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+   const int shift=g==QPalette::Disabled?8:g==QPalette::Inactive?4:0;
+   p.setColor(g,QPalette::Window,dark?QColor(34+shift,36+shift,40+shift):QColor(235-shift,237-shift,240-shift));
+   p.setColor(g,QPalette::WindowText,dark?QColor(235,236,238):QColor(29,31,33));
+   p.setColor(g,QPalette::ToolTipBase,QColor(255,255,220));
+   p.setColor(g,QPalette::ToolTipText,Qt::black);
+  }return p;
+ };
+ app.setPalette(paletteFor(true));
+ // Default consumer behavior remains two-role-only; custom resolver is opt-in.
+ const auto old=QToolTip::palette();smallthingz::refreshTooltipPalette(app.palette());
+ for(auto g:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+  auto p=app.palette();p.setCurrentColorGroup(g);
+  const auto tip=QToolTip::palette();
+  CHECK(tip.color(g,QPalette::ToolTipBase)==smallthingz::detail::surfaceColor(p,smallthingz::Surface::Chrome).toRgb());
+  CHECK(tip.color(g,QPalette::ToolTipText)==p.color(g,QPalette::WindowText));
+  CHECK(tip.color(g,QPalette::Window)==old.color(g,QPalette::Window));
+  CHECK(tip.color(g,QPalette::Mid)==old.color(g,QPalette::Mid));
+ }
+ {
+  smallthingz::DesktopThemeOptions options;options.stylePolicy=smallthingz::DesktopStylePolicy::Native;
+  options.tooltipPalette=provider;smallthingz::DesktopUi ui(app,options);
+  // Real application may install QSS after DesktopUi construction; explicit
+  // one-shot observation is sufficient, later palette/font events automatic.
+  app.setStyleSheet(qss+QStringLiteral(" QToolButton { margin: 1px; }"));
+  ui.refreshTooltips();
+  const auto currentQss=app.styleSheet();
+  QPushButton anchor("Fixture");anchor.resize(220,80);anchor.show();settle(50);
+  const auto check=[&]{
+   const auto p=app.palette(),tip=QToolTip::palette();
+   for(auto g:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+    const auto c=provider(p,g);
+    CHECK(tip.color(g,QPalette::ToolTipBase)==c.base && tip.color(g,QPalette::Window)==c.base);
+    CHECK(tip.color(g,QPalette::ToolTipText)==c.text && tip.color(g,QPalette::WindowText)==c.text);
+    CHECK(tip.color(g,QPalette::Mid)==c.edge);
+    CHECK(tip.color(g,QPalette::Highlight)==p.color(g,QPalette::Highlight));
+   }
+   CHECK(app.styleSheet()==currentQss&&!dynamic_cast<const smallthingz::detail::TooltipSurface*>(app.style()));
+   const auto unchanged=QToolTip::palette().cacheKey();ui.refreshTooltips();ui.refreshTooltips();
+   CHECK(QToolTip::palette().cacheKey()==unchanged);
+   const QString label="Synthetic tooltip color witness";
+   QToolTip::showText(anchor.mapToGlobal(QPoint(20,20)),label,&anchor,QRect(),2000);settle(100);
+   CHECK(QToolTip::isVisible()&&QToolTip::text()==label);
+   QWidget* popup=nullptr;
+   for(auto* w:QApplication::topLevelWidgets())if(w->windowType()==Qt::ToolTip&&w->isVisible()){CHECK(!popup);popup=w;}
+   CHECK(popup);
+   const auto expected=provider(p,QPalette::Inactive);
+   CHECK(popup->palette().color(QPalette::Inactive,QPalette::ToolTipBase)==expected.base);
+   CHECK(popup->palette().color(QPalette::Inactive,QPalette::Mid)==expected.edge);
+   // Actual stock tooltip paint must include broad provider-colored interior,
+   // not the stale pale fallback or the unrelated style witness magenta.
+   const auto image=popup->grab().toImage();CHECK(image.width()>8&&image.height()>8);
+   int matches=0,total=0;
+   for(int y=2;y<image.height()-2;++y)for(int x=2;x<image.width()-2;++x){
+    const auto pixel=image.pixelColor(x,y);++total;
+    if(qAbs(pixel.red()-expected.base.red())+qAbs(pixel.green()-expected.base.green())+qAbs(pixel.blue()-expected.base.blue())<=5)++matches;
+   }
+   CHECK(matches*3>total);
+   QToolTip::hideText();settle(350);
+  };
+  check();
+  app.setPalette(paletteFor(false));settle(350);check();
+  app.setPalette(paletteFor(true));settle(350);check();
+  qInfo("SMALLTHINGZ_QT_QSS_TOOLTIP_PROVIDER_PALETTE_AND_PIXELS_PASS");
+ }
+ app.setStyleSheet({});app.setStyle("Fusion");app.setPalette(originalPalette);QToolTip::setPalette(originalTooltip);settle(100);
+}
 int main(int argc,char **argv) {
  QTemporaryDir fixture;
  CHECK(fixture.isValid());
@@ -105,6 +196,8 @@ int main(int argc,char **argv) {
  qputenv("XDG_CURRENT_DESKTOP","smallthingz-test");
  QApplication app(argc,argv);
  app.setStyle("Fusion");
+ verifyTooltipProvider(app);
+ if(app.arguments().contains("--tooltip-provider-only"))return 0;
  verifyEffectiveThemeRevision(app,fixture);
  smallthingz::DesktopThemeOptions options;
  options.refreshedPopupNames={QStringLiteral("frostPopup")};

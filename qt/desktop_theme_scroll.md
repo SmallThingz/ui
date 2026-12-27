@@ -72,3 +72,24 @@ or fallback setter does not promise a platform ThemeChange notification. After
 an app-owned programmatic icon setter, call `ui.observeIconThemeChange()` to
 request the same coalesced comparison; if Qt already notified the controller,
 this is a no-op. No polling or new platform hook is required.
+
+### Custom tooltip surface (optional)
+
+When an application already has a distinct native menu surface, supply
+`options.tooltipPalette` before constructing `DesktopUi`. This pure resolver
+accepts the effective `QPalette` and color group and returns valid
+`smallthingz::TooltipPaletteColors {base, text, edge}`. It must not capture
+a style pointer or short-lived widget. Shared code starts from the effective
+palette and assigns the corresponding Window/ToolTipBase, WindowText/ToolTipText
+and Mid roles, consistently for the three groups. The provider remains usable
+when Qt wraps the application style with `QStyleSheetStyle`; style identity is
+not used to discover it. Other applications retain their existing defaults.
+
+If the app intentionally changes its global stylesheet after initialization,
+call `ui.refreshTooltips()` once afterward. The shared controller handles live
+palette changes and reapplies the explicit provider after its palette/font
+QSS repolish; identical effective roles do not write the tooltip palette.
+No second watcher or per-revision app palette loop is needed. The existing
+Qt theme fixture supports `--tooltip-provider-only` to verify actual wrapped
+stock Qt tooltip pixels and palette transitions without repeating unrelated
+checks.

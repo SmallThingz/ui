@@ -28,6 +28,12 @@ static QColor navigationSurface(const QPalette&p,QPalette::ColorGroup group){
 static QColor menuSurface(const QPalette&p,QPalette::ColorGroup group){
  return navigationSurface(p,group);
 }
+// Tooltips match established FM active menu chrome across all QTipLabel
+// groups. A pure provider survives Qt's transient QStyleSheetStyle wrapper.
+static smallthingz::TooltipPaletteColors fmTooltipColors(const QPalette&p,QPalette::ColorGroup){
+ const auto bg=menuSurface(p,QPalette::Active),ink=p.color(QPalette::Active,QPalette::WindowText);
+ return {bg,ink,surfaceMix(bg,ink,0.16)};
+}
 static QColor menuSelectionSurface(const QPalette&p,QPalette::ColorGroup group){
  return surfaceMix(menuSurface(p,group),p.color(group,QPalette::Highlight),0.32);
 }
@@ -36,10 +42,7 @@ static QColor menuSelectionSurface(const QPalette&p,QPalette::ColorGroup group){
 // navigation surface, with one quiet outline and borderless item highlights.
 // QMenu still handles actions,
 // keyboard navigation, shortcut display, placement and real submenus.
-class SharpMenuStyle final:public QProxyStyle,public smallthingz::detail::TooltipSurface{
- // The shared controller owns tooltip palette admission; FM retains its
- // established active chrome tint and custom square tooltip paint.
- QColor tooltipColor(const QPalette&p,QPalette::ColorGroup)const override{return menuSurface(p,QPalette::Active);}
+class SharpMenuStyle final:public QProxyStyle{
  static constexpr int pad=7,iconSize=16,iconGap=4,arrowWidth=12,checkWidth=15;
  static bool menu(const QStyleOption*o,const QWidget*w){return qobject_cast<const QMenu*>(w)||qstyleoption_cast<const QStyleOptionMenuItem*>(o);}
  static int checkSpace(const QStyleOptionMenuItem&m){return m.menuHasCheckableItems?checkWidth:0;}

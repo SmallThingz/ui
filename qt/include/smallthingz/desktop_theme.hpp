@@ -5,6 +5,7 @@
 #include <QtWidgets>
 #include "system_palette.hpp"
 #include "icon_theme.hpp"
+#include "tooltip.hpp"
 #include <memory>
 #include <utility>
 #include <algorithm>
@@ -43,6 +44,7 @@ struct DesktopThemeOptions {
  // Optional, coalesced after effective Qt roles/icon identities/font settle.
  // No initial callback: consumers construct caches from the current theme.
  std::function<void(EffectiveThemeRevision)> onRevision;
+ TooltipPaletteProvider tooltipPalette;
 };
 
 // Qt's configured platform theme owns the live application palette.
@@ -103,6 +105,10 @@ class DesktopTheme final : public QObject {
    for(auto& entry:popups)if(entry.first)entry.first->setStyleSheet({});
    if(!global.isEmpty())qApp->setStyleSheet(global);
    for(auto& entry:popups)if(entry.first)entry.first->setStyleSheet(entry.second);
+   // Reapply the explicit app surface after stylesheet repolish, which can
+   // replace the effective tooltip palette. No duplicate app watcher or
+   // refresh for default consumers; identical roles perform no write.
+   if(options.tooltipPalette)refreshTooltips();
    stylePalette=qApp->palette();styleFont=qApp->font();styleRefreshing=false;
   });
  }
@@ -210,6 +216,7 @@ public:
  }
  ThemeMode themeMode()const{return mode;}
  quint64 themeRevision()const{return revision;}
+ void refreshTooltips(){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);}
  // Static QIcon setters do not promise a platform ThemeChange event. After
  // an app-owned explicit setter, request the same coalesced observation.
  void observeIconThemeChange(){scheduleRevision();}

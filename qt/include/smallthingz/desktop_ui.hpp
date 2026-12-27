@@ -16,9 +16,9 @@ public:
   if(options.stylePolicy==DesktopStylePolicy::Sharp&&!dynamic_cast<SharpMenuStyle*>(app.style()))
    app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
   theme_=std::make_unique<DesktopTheme>(std::move(options));
-  refreshTooltipPalette(app.palette());
-  QObject::connect(&app,&QGuiApplication::paletteChanged,this,[&app](const QPalette&){
-   refreshTooltipPalette(app.palette());
+  theme_->refreshTooltips();
+  QObject::connect(&app,&QGuiApplication::paletteChanged,this,[this](const QPalette&){
+   theme_->refreshTooltips();
   });
   theme_->trackStyles();
  }
@@ -26,5 +26,8 @@ public:
  ThemeMode themeMode()const{return theme_->themeMode();}
  quint64 themeRevision()const{return theme_->themeRevision();}
  void observeIconThemeChange(){theme_->observeIconThemeChange();}
+ // After intentionally installing an application stylesheet, refresh the
+ // same stored resolver once. Live palette/font changes are managed here.
+ void refreshTooltips(){theme_->refreshTooltips();}
 };
 } // namespace smallthingz
