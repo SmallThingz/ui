@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import smallthingz.ui.components.*
+import smallthingz.ui.email.handOffTemporaryMailAttachment
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 
 internal class ReaderDocuments(private val ui: MainActivity) {
@@ -59,19 +60,13 @@ internal class ReaderDocuments(private val ui: MainActivity) {
     private fun open(part: JSONObject) {
         ui.lifecycleScope.launch {
             runCatching {
-                val uri = withContext(Dispatchers.IO) {
-                    val root = ui.cacheDir.resolve("view-attachments")
-                    root.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
-                        ?.forEach { it.deleteRecursively() }
-                    val dir = root.resolve(java.util.UUID.randomUUID().toString())
-                    check(dir.mkdirs())
-                    val target = dir.resolve(part.getString("name"))
-                    check(target.canonicalFile.parentFile == dir.canonicalFile)
-                    target.writeBytes(model.attachment(part))
-                    FileProvider.getUriForFile(ui, ui.packageName + ".attachments", target)
-                }
-                ui.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, part.mime())
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                handOffTemporaryMailAttachment(ui.cacheDir.resolve("view-attachments"), part.getString("name"),
+                    fetch = { model.attachment(part) },
+                    prepare = { target -> FileProvider.getUriForFile(ui, ui.packageName + ".attachments", target) },
+                    handOff = { uri ->
+                        ui.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, part.mime())
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    })
             }.onFailure { if (it !is kotlinx.coroutines.CancellationException) ui.notice("Cannot open attachment") }
         }
     }
