@@ -1738,7 +1738,7 @@ class Window:public QMainWindow{
   if(op=="trash")return "Move to Trash";
   if(op=="trash-delete-checked")return "Delete from Trash";
   if(op=="delete"||op=="trash-delete"||op=="trash-empty")return "Delete files";
-  if(op=="restore")return "Restore from Trash";
+  if(op=="restore"||op=="trash-restore-checked")return "Restore from Trash";
   if(op=="archive")return "Compress archive";
   if(op=="archive-extract"||op=="archive-extract-here")return "Extract archive";
   if(op=="archive-member")return "Extract archive member";
@@ -2133,6 +2133,18 @@ class Window:public QMainWindow{
   const auto rows=list->selectionModel()->selectedRows(0);
   for(const auto&row:rows)appendTrashDelete(snapshot,row.data(TrashPathRole).toString(),row.data(TrashIdentityRole).toString(),row.data(TrashInfoIdentityRole).toString());
   return snapshot;
+ }
+ void restoreTrashChecked(){
+  if(!stableRows()||path!=trashPath||view!=list||mtpBusy||batchActive)return;
+  QStringList paths;QJsonArray receipts;QSet<int> seen;
+  for(const auto&range:list->selectionModel()->selection())if(range.left()==0){
+   for(int row=range.top();row<=range.bottom();++row){if(seen.contains(row))continue;seen.insert(row);
+    const auto item=trashModel.index(row,0);const auto stored=item.data(TrashPathRole).toString(),file=item.data(TrashIdentityRole).toString(),info=item.data(TrashInfoIdentityRole).toString(),original=item.data(TrashOriginalRole).toString();
+    if(stored.isEmpty()||file.isEmpty()||info.isEmpty()||!original.startsWith('/')){showOperationError("No exact Trash restoration receipt; refresh and select it again");return;}
+    paths<<stored;receipts.append(QJsonObject{{"stored",stored},{"file",file},{"info",info},{"original",original}});
+   }
+  }
+  if(!paths.isEmpty())batch("trash-restore-checked",QString::fromUtf8(QJsonDocument(receipts).toJson(QJsonDocument::Compact)),paths);
  }
  bool trashPlanPending=false;
  void emptyTrashConfirmed(){if(mtpBusy||batchActive||trashPlanPending||!trashFull||!stableRows())return;
@@ -3356,7 +3368,7 @@ public:
     }
    }
    if(!activeUsage()){if(!archiveCopy||path==dest)refresh();}else queueUsageDeviceRefresh();
-   if(op=="trash-delete-checked")queueTrashIcon();
+   if(op=="trash-delete-checked"||op=="trash-restore-checked")queueTrashIcon();
    if((code||exitStatus!=QProcess::NormalExit||taskFailed)&&!cancelled)showOperationError(taskError);
   });
   connect(p,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){
@@ -3371,12 +3383,12 @@ public:
    const auto payload=checkedDrop+"\n";
    if(payload.size()>1024*1024){batchActive=false;operationTasks.finish(task,false,"Drop selection is too large");p->deleteLater();return false;}
    p->start(core,{"drop-batch-task"});if(p->write(payload)!=payload.size())p->closeWriteChannel();
-  }else if(op=="trash-delete-checked"){
+  }else if(op=="trash-delete-checked"||op=="trash-restore-checked"){
    // Receipt line precedes any task-control command. No ARG_MAX limit on a
-   // large Empty Trash snapshot; the worker validates every row first.
+   // large Trash snapshot; the worker validates every row first.
    const auto payload=dest.toUtf8()+"\n";
    if(payload.size()>32*1024*1024){batchActive=false;operationTasks.finish(task,false,"Trash confirmation is too large");showOperationError("Trash confirmation is too large; select a smaller group");p->deleteLater();return false;}
-   p->start(core,{"trash-delete-task"});if(p->write(payload)!=payload.size()){p->closeWriteChannel();}
+   p->start(core,{op=="trash-restore-checked"?QStringLiteral("trash-restore-task"):QStringLiteral("trash-delete-task")});if(p->write(payload)!=payload.size()){p->closeWriteChannel();}
   }else{
    QStringList args=op=="archive-clipboard-copy"?QStringList{"archive-transfer-paste",dest}:trashTransfer?QStringList{"trash-transfer-paste",op=="trash-clipboard-move"?"move":"copy",dest}:QStringList{"batch-task",op,dest};args+=paths;p->start(core,args);
   }
@@ -3420,7 +3432,7 @@ public:
  void operation(QString op){if(!stableRows())return;if(!operationAvailableDuringMtp(op)){showOperationError("Finish the device transfer before changing files");return;}
   // Keyboard current-index focus can survive Ctrl-deselect. A destructive
   // selection operation requires explicit selection, never that old focus.
-  if((op=="trash"||op=="delete"||op=="restore"||op=="cut"||op=="rename")&&(!view||!view->selectionModel()->hasSelection()))return;if(op=="paste"&&!path.startsWith('/')&&QApplication::clipboard()->mimeData()&&(QApplication::clipboard()->mimeData()->hasFormat(trashClipboardMime)||QApplication::clipboard()->mimeData()->hasFormat(archiveClipboardMime))){showOperationError("Choose a local destination outside Trash or archives");return;}if(trashBrowsePath(path)){if(op=="copy"||op=="cut")copyTrashSelection(op=="cut");return;}if(activeUsage()){if(op=="trash")deleteUsage(selection(false),false);else if(op=="delete")deleteUsage(selection(false),true);return;}if(archivePath(path)){if(op=="copy")copyArchiveSelection();else showOperationError("Archive browsing is read-only");return;}if(path==trashPath){if(op=="copy"||op=="cut"){copyTrashSelection(op=="cut");return;}if(op=="empty"){emptyTrashConfirmed();return;}if(op=="restore"){const auto paths=selection(false);if(!paths.isEmpty())batch("restore","",paths);}else if(op=="trash"||op=="delete")deleteTrashConfirmed();return;}if(path.startsWith("mtp:/")){mtpOperation(op);return;}if(op=="rename"){
+  if((op=="trash"||op=="delete"||op=="restore"||op=="cut"||op=="rename")&&(!view||!view->selectionModel()->hasSelection()))return;if(op=="paste"&&!path.startsWith('/')&&QApplication::clipboard()->mimeData()&&(QApplication::clipboard()->mimeData()->hasFormat(trashClipboardMime)||QApplication::clipboard()->mimeData()->hasFormat(archiveClipboardMime))){showOperationError("Choose a local destination outside Trash or archives");return;}if(trashBrowsePath(path)){if(op=="copy"||op=="cut")copyTrashSelection(op=="cut");return;}if(activeUsage()){if(op=="trash")deleteUsage(selection(false),false);else if(op=="delete")deleteUsage(selection(false),true);return;}if(archivePath(path)){if(op=="copy")copyArchiveSelection();else showOperationError("Archive browsing is read-only");return;}if(path==trashPath){if(op=="copy"||op=="cut"){copyTrashSelection(op=="cut");return;}if(op=="empty"){emptyTrashConfirmed();return;}if(op=="restore")restoreTrashChecked();else if(op=="trash"||op=="delete")deleteTrashConfirmed();return;}if(path.startsWith("mtp:/")){mtpOperation(op);return;}if(op=="rename"){
   const auto paths=selection(false);if(paths.isEmpty())return;if(paths.size()>1){bulkRename();return;}
   // With one selected row, current may still be a different deselected row.
   const auto selectedRows=grid->selectionModel()->selectedIndexes();for(const auto&i:selectedRows)if(i.column()==0){grid->selectionModel()->setCurrentIndex(i,QItemSelectionModel::NoUpdate);grid->edit(i);break;}return;
