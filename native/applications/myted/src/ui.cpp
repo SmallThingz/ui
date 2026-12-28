@@ -188,7 +188,7 @@ class Window : public QMainWindow {
             return restoreMapped(o);
         add(o["path"].toString(), o["text"].toString(), o["name"].toString(), o["dirty"].toBool(),
             o["cursor"].toInt(), o["encoding"].toString("UTF-8"), o["newline"].toString("LF"),
-            QByteArray::fromHex(o["baseline"].toString().toLatin1()));
+            QByteArray::fromHex(o["baseline"].toString().toLatin1()), {}, o["saved_len"]);
         auto *editor = current().editor;
         editor->loadHistory(o["history"].toObject());
         editor->highlight->overrideLanguage = o["syntax"].toString();
@@ -286,14 +286,18 @@ class Window : public QMainWindow {
     }
     void add(QString path = {}, QString text = {}, QString name = {}, bool dirty = false, int pos = 0,
              QString encoding = "UTF-8", QString newline = "LF", QByteArray baseline = {},
-             std::unique_ptr<Editor> prepared = {}) {
-        auto meta = QJsonDocument(QJsonObject{{"path", path},
+             std::unique_ptr<Editor> prepared = {}, QJsonValue savedLen = {}) {
+        QJsonObject metadata{{"path", path},
                                               {"name", name},
                                               {"encoding", encoding},
                                               {"newline", newline},
                                               {"baseline", QString::fromLatin1(baseline.toHex())},
-                                              {"large", encoding == "Paged UTF-8"}})
-                        .toJson(QJsonDocument::Compact);
+                                              {"large", encoding == "Paged UTF-8"}};
+        // Recovery owns this optional exact saved-file receipt. The Rust
+        // model validates it; normal newly opened tabs do not supply it.
+        if (!savedLen.isUndefined() && !savedLen.isNull())
+            metadata.insert("saved_len", savedLen);
+        auto meta = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
         name = object(workspace_add(model.get(), meta.constData()))["name"].toString();
         auto *e = prepared?prepared.release():new Editor;
         const QPointer<Editor> owner(e);
