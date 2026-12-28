@@ -23,6 +23,7 @@ data class ReverbMenuAction(
     val icon: ReverbIcon,
     val isDestructive: Boolean = false,
     val enabled: Boolean = true,
+    val ownerKey: Any? = null,
     val onClick: () -> Unit,
 )
 
@@ -112,7 +113,7 @@ class ReverbActionMenuHost(
                 kind == ReverbActionMenuKind.INCIDENTS -> NativeMenuActionRole.MUTED_ICON
                 else -> NativeMenuActionRole.NORMAL
             }
-            NativeMenuAction(action.label, action.icon, role, action.enabled, onClick = {
+            NativeMenuAction(action.label, action.icon, role, action.enabled, ownerKey = action.ownerKey, onClick = {
                 if (action.enabled && !closed && entries[identity] === entry && entry.session === session &&
                     session.actionGeneration == generation && session.window.acceptAction()) {
                     // Acceptance owns this action even if a zero-duration exit already retired

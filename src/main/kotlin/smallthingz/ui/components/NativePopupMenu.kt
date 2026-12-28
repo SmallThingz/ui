@@ -88,7 +88,9 @@ class NativePopupMenu<I> private constructor(
 
     fun bindActions(actions: List<NativeMenuAction<I>>) {
         val snapshot = actions.map { action ->
-            action.copy(onClick = { if (acceptsInput) action.onClick() })
+            // Fresh unkeyed content cannot retain an in-flight press. Theme-only renders
+            // reuse this snapshot and its exact keys.
+            action.copy(ownerKey = action.ownerKey ?: Any(), onClick = { if (acceptsInput) action.onClick() })
         }
         render = { menu.bindActions(snapshot.map { it.resolve(palette) }, recipe.colors(palette)) }
         render()

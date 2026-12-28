@@ -15,9 +15,9 @@ internal class ReverbIncidentMenuHost(
 ) : IncidentCardMenuHost, AutoCloseable {
     private val host = ReverbActionMenuHost(theme, ReverbActionMenuKind.INCIDENTS, frames, scope)
     private fun actions(request: IncidentCardMenuRequest): List<ReverbMenuAction> = buildList {
-        add(ReverbMenuAction(copyText, ReverbIcon.Copy, onClick = request.copy))
+        add(ReverbMenuAction(copyText, ReverbIcon.Copy, ownerKey = ReverbIcon.Copy, onClick = request.copy))
         if (request.canDelete) add(ReverbMenuAction(deleteText, ReverbIcon.Delete,
-            isDestructive = true, onClick = request.delete))
+            isDestructive = true, ownerKey = ReverbIcon.Delete, onClick = request.delete))
     }
     override fun show(request: IncidentCardMenuRequest) {
         host.show(request.identity, request.anchor, actions(request), origin = request.origin)

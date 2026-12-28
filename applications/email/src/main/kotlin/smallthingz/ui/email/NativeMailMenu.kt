@@ -164,6 +164,7 @@ class NativeMailMenu @JvmOverloads constructor(
                     add(NativeMenuAction<MenuIcon?>(
                         label = back,
                         icon = MenuIcon(anchor.context.nativeBackIcon()),
+                        ownerKey = BackOwner(path.last()),
                     ) {
                         if (!closed && !dismissing && popup?.hasWindowFocus() == true && validPath()) {
                             path.removeAt(path.lastIndex)
@@ -180,6 +181,7 @@ class NativeMailMenu @JvmOverloads constructor(
                         role = if (row.item.groupId == R.id.native_menu_destructive)
                             NativeMenuActionRole.DESTRUCTIVE else NativeMenuActionRole.NORMAL,
                         enabled = row.enabled,
+                        ownerKey = row.item,
                     ) { admit(row.item) })
                 }
             },
@@ -200,6 +202,8 @@ class NativeMailMenu @JvmOverloads constructor(
         // Dispatch only through the authoritative menu; screen owners retain admission and side effects.
         menu.performIdentifierAction(boundItem.itemId, 0)
     }
+
+    private data class BackOwner(val item: MenuItem)
 
     private data class MenuRow(
         val item: MenuItem,

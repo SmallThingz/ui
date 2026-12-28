@@ -131,8 +131,9 @@ internal class NativeMenuColumn<I>(
             val row = rows.getOrNull(index) ?: NativeMenuRowView(
                 context, style, density, resolver, palette, icons, interestedParent,
             ).also { rows += it; addView(it) }
-            // The released forEach has no key; node identity belongs to position, not option value.
-            row.bind(content.optionLabel(option), option == content.selected, palette) { select(option) }
+            // Retain the view by position, but a gesture belongs to the actual option.
+            row.bind(content.optionLabel(option), option == content.selected, palette,
+                NativeMenuChoiceOwner(option)) { select(option) }
         }
         requestLayout()
     }
@@ -208,6 +209,7 @@ internal class NativeMenuRowView<I>(
     private var leading = false
     private var actionCheck: NativeMenuCheckState? = null
     private var action: (() -> Unit)? = null
+    private var actionOwner: Any = Any()
     private var closed = false
     private var supportingText: ParagraphView? = null
     private var customContent = false
@@ -235,15 +237,16 @@ internal class NativeMenuRowView<I>(
     }
     private fun dp(value: Float) = (value * density.density).roundToInt()
 
-    fun bind(label: String, selected: Boolean, palette: NativeMenuColors, action: () -> Unit) {
+    fun bind(label: String, selected: Boolean, palette: NativeMenuColors, ownerKey: Any = Any(), action: () -> Unit) {
         resetCustomContent()
         this.action = action
+        actionOwner = ownerKey
         val selectionChanged = this.selected != selected || actionCheck != null
         this.selected = selected
         actionCheck = null
         leading = false
         isEnabled = true
-        input.bind(NativeClickBinding(this, true, { performClick() }))
+        bindCurrentInput()
         text.setText(label)
         text.animateTextColor(if (selected) palette.ink else palette.muted)
         icons.bind(check, icons.check, palette.primary)
@@ -256,6 +259,7 @@ internal class NativeMenuRowView<I>(
     fun bindAction(value: ResolvedMenuAction<I>, palette: NativeMenuColors) {
         resetCustomContent()
         action = value.onClick
+        actionOwner = value.ownerKey
         val checkState = (icons as? NativeCheckableMenuIcons<I>)?.checkState(value.icon)
         val selectionChanged = actionCheck != checkState || selected != (checkState?.checked == true)
         actionCheck = checkState
@@ -267,7 +271,7 @@ internal class NativeMenuRowView<I>(
         icons.bind(check, if (selected) icons.check else value.icon, value.iconColor)
         check.visibility = if (actionCheck != null && !selected) INVISIBLE else VISIBLE
         indication.updateColor(palette.ink)
-        input.bind(NativeClickBinding(this, value.enabled, { performClick() }))
+        bindCurrentInput()
         requestLayout()
         if (selectionChanged) publishSelectionChange()
     }
@@ -281,6 +285,7 @@ internal class NativeMenuRowView<I>(
                     palette: NativeMenuColors, twoLineTitle: Boolean, action: (() -> Unit)?) {
         customContent = true
         this.action = action
+        actionOwner = Any()
         val selectionChanged = selected || actionCheck != null
         selected = false
         actionCheck = null
@@ -294,8 +299,9 @@ internal class NativeMenuRowView<I>(
         if (twoLineTitle) text.setTextLayout(maxLines = 2, overflow = TextOverflow.Ellipsis)
         else text.setTextLayout()
         text.setText(label)
-        text.animateTextColor(palette.ink)
-        if (icon != null) icons.bind(check, icon, palette.ink)
+        val ink = if (enabled) palette.ink else disabledMenuInk(palette.ink)
+        text.animateTextColor(ink)
+        if (icon != null) icons.bind(check, icon, ink)
         check.visibility = if (leading) VISIBLE else GONE
         val supporting = detail?.takeIf { it.isNotEmpty() }
         if (supporting != null) {
@@ -308,15 +314,22 @@ internal class NativeMenuRowView<I>(
             }
             paragraph.setTypography(detailStyle, density, resolver)
             paragraph.setText(supporting)
-            paragraph.animateTextColor(palette.muted)
+            paragraph.animateTextColor(if (enabled) palette.muted else disabledMenuInk(palette.ink))
             paragraph.importantForAccessibility = text.importantForAccessibility
             paragraph.visibility = VISIBLE
         } else supportingText?.visibility = GONE
         contentDescription = if (action != null) listOfNotNull(label, supporting).joinToString(", ") else null
         indication.updateColor(palette.ink)
-        input.bind(if (action == null) null else NativeClickBinding(this, enabled, { performClick() }))
+        bindCurrentInput()
         requestLayout()
         if (selectionChanged) publishSelectionChange()
+    }
+
+    private fun bindCurrentInput() {
+        val binding = action?.let { NativeClickBinding(actionOwner, isEnabled, { performClick() }) }
+        input.bind(binding)
+        // Replacement retires the previous semantic owner, not the physical keyboard focus.
+        if (isFocused) input.focusChanged(true)
     }
 
     /** Original bindings retain their original shape, labels and merged accessibility policy. */
@@ -416,7 +429,7 @@ internal class NativeMenuRowView<I>(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         input.attached()
-        if (!closed && (!customContent || action != null)) input.bind(NativeClickBinding(this, isEnabled, { performClick() }))
+        if (!closed) bindCurrentInput()
     }
     override fun onDetachedFromWindow() { input.detached(); super.onDetachedFromWindow() }
     override fun onCancelPendingInputEvents() { super.onCancelPendingInputEvents(); input.cancel() }

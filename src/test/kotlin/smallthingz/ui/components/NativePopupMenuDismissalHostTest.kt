@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
@@ -116,6 +117,30 @@ class NativePopupMenuDismissalHostTest {
                         assertTrue(dispatch(menu, row, fresh, MotionEvent.ACTION_DOWN))
                         assertTrue(dispatch(menu, row, fresh, MotionEvent.ACTION_UP))
                         assertEquals(2, actions)
+                        var replacements = 0
+                        menu.bindActions(listOf(NativeMenuAction("Old", 0, ownerKey = "old") { actions++ }))
+                        val oldPress = SystemClock.uptimeMillis()
+                        assertTrue(dispatch(menu, row, oldPress, MotionEvent.ACTION_DOWN))
+                        menu.bindActions(listOf(NativeMenuAction("New", 0, ownerKey = "new") { replacements++ }))
+                        assertSame(row, rows[0])
+                        dispatch(menu, row, oldPress, MotionEvent.ACTION_UP)
+                        assertEquals("Replacement must retire the pressed owner", 0, replacements)
+                        assertEquals(2, actions)
+
+                        val freshPress = SystemClock.uptimeMillis()
+                        assertTrue(dispatch(menu, row, freshPress, MotionEvent.ACTION_DOWN))
+                        menu.bindTheme(NativeColorScheme.fallback(false))
+                        menu.bindActions(listOf(NativeMenuAction("New label", 0, ownerKey = "new") { replacements++ }))
+                        dispatch(menu, row, freshPress, MotionEvent.ACTION_UP)
+                        assertEquals("Theme and stable action updates retain the press", 1, replacements)
+
+                        assertTrue(row.onKeyDown(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
+                        menu.bindActions(listOf(NativeMenuAction("Other", 0, ownerKey = "other") { actions++ }))
+                        row.onKeyUp(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                        assertEquals("Replacement must retire the pressed key owner", 2, actions)
+                        assertTrue(row.onKeyDown(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
+                        row.onKeyUp(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                        assertEquals(3, actions)
                     } finally {
                         host.removeView(menu)
                     }
@@ -123,6 +148,20 @@ class NativePopupMenuDismissalHostTest {
             }
         } finally {
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun disabledActionUsesCurrentPaletteInkAcrossSemanticRoles() {
+        for (dark in listOf(false, true)) {
+            val palette = NativeColorScheme.fallback(dark)
+            for (role in NativeMenuActionRole.entries) {
+                val disabled = NativeMenuAction("Unavailable", 0, role, enabled = false) {}.resolve(palette)
+                val enabled = NativeMenuAction("Available", 0, role) {}.resolve(palette)
+                assertEquals(srgbColorWithAlpha(palette.onSurface, .38f), disabled.textColor)
+                assertEquals(disabled.textColor, disabled.iconColor)
+                assertFalse(disabled.textColor == enabled.textColor)
+                assertFalse(disabled.iconColor == enabled.iconColor)
+            }
         }
     }
 
