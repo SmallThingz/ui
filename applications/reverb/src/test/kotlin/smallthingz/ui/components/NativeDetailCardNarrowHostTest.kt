@@ -104,7 +104,10 @@ class NativeDetailCardNarrowHostTest {
                 if(width==320){if(wide==null)wide=geometry else assertEquals(wide,geometry)}
                 if(width>=40){
                     val old=changed
-                    val bounds=relative(root,marker)
+                    // The decorative marker is a group surface that owns
+                    // its background touch dispatch; the actual row action
+                    // is exercised through the ordinary label region.
+                    val bounds=relative(root,row.getChildAt(1))
                     tap(root,bounds.exactCenterX(),bounds.exactCenterY())
                     assertEquals(old+1,changed)
                 }
