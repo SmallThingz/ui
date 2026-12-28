@@ -109,8 +109,8 @@ static QIcon menuIcon(const QString&name,QStyle::StandardPixmap fallback=QStyle:
  return compactIcon(name,QApplication::style()->standardIcon(fallback));
 }
 static QString trashIconName(bool full){return full?QStringLiteral("user-trash-full"):QStringLiteral("user-trash");}
-// The 64px Breeze MIME family is the filled white-document artwork; the
-// same theme's 16/22px symbolic text glyph is not a document silhouette.
+// Use the registered MIME icon family and let Qt choose the themed artwork
+// for each actual requested size.
 static QIcon mimeIcon(const QMimeType&type){
  static QHash<QString,QIcon> cache;static quint64 epoch=~quint64{};if(epoch!=themeRevision){epoch=themeRevision;cache.clear();}const auto key=type.name();if(auto it=cache.constFind(key);it!=cache.cend())return *it;
  const auto icon=MyfmFileIcon::resolve(type,QApplication::style()->standardIcon(QStyle::SP_FileIcon));if(cache.size()<1024)cache.insert(key,icon);return icon;
@@ -122,14 +122,20 @@ static void liveActionIcon(QAction*action,const QString&name,int fallback=-1){
  action->setProperty("myfmIconName",name);action->setProperty("myfmIconFallback",fallback);
  action->setIcon(compactIcon(name,fallback<0?QIcon():qApp->style()->standardIcon(QStyle::StandardPixmap(fallback))));
 }
+static QIcon linkedFileIcon(const QIcon&base){
+ static QHash<qint64,QIcon> cache;static quint64 epoch=~quint64{};
+ if(epoch!=themeRevision){epoch=themeRevision;cache.clear();}
+ const auto key=base.cacheKey();if(auto it=cache.constFind(key);it!=cache.cend())return *it;
+ const auto icon=MyfmFileIcon::linked(base);if(cache.size()<128)cache.insert(key,icon);return icon;
+}
 class Model:public QAbstractTableModel {
  friend int modelMimeFixture(QApplication&);
  struct Snapshot { std::shared_ptr<MyfmSnapshot> handle{myfm_snapshot_empty(),myfm_snapshot_drop};QHash<QByteArray,QImage> customImages; };
  struct MimeKey{QString filename;quint64 size;qint64 time;friend bool operator==(const MimeKey&,const MimeKey&)=default;friend size_t qHash(const MimeKey&k,size_t seed=0){return qHashMulti(seed,k.filename,k.size,k.time);}};
- mutable QCache<MimeKey,QString> detectedMime{4096};mutable QSet<MimeKey> mimePending;mutable int mimeInFlight=0;mutable QThreadPool mimePool;mutable QTimer mimeRefill;mutable bool mimeSaturated=false;quint64 mimeEpoch=0;bool retired_=false;std::shared_ptr<VisualAdmission> visual=std::make_shared<VisualAdmission>();
+ mutable QCache<MimeKey,QString> detectedMime{4096};mutable QHash<MimeKey,quint64> mimePending;mutable quint64 mimeSerial=0;mutable int mimeInFlight=0;mutable QThreadPool mimePool;mutable QTimer mimeRefill;mutable bool mimeSaturated=false;quint64 mimeEpoch=0;bool retired_=false;std::shared_ptr<VisualAdmission> visual=std::make_shared<VisualAdmission>();
  void refillMime()const{if(mimeSaturated&&mimeInFlight<64&&!mimeRefill.isActive()&&!retired_&&visual->open())mimeRefill.start();}
 
- void requestMime(int oldRow,QString filename,MimeKey key,QString extensionMime)const{if(retired_||!visual->open()||!mutationAllowed||!basePath.startsWith('/')||mimePending.contains(key))return;if(mimeInFlight>=64){mimeSaturated=true;return;}mimePending.insert(key);++mimeInFlight;auto*self=const_cast<Model*>(this);auto*w=new QFutureWatcher<QString>(self);auto epoch=mimeEpoch;const auto ticket=visual->ticket();auto full=QDir(basePath).filePath(filename);auto raw=QFile::encodeName(filename);connect(w,&QFutureWatcherBase::finished,self,[self,w,key,raw,epoch,oldRow,ticket,extensionMime=std::move(extensionMime)]{auto type=w->result();w->deleteLater();--self->mimeInFlight;if(epoch!=self->mimeEpoch||!self->visual->admits(ticket)){self->refillMime();return;}self->mimePending.remove(key);self->detectedMime.insert(key,new QString(type));
+ void requestMime(int oldRow,QString filename,MimeKey key,QString extensionMime)const{if(retired_||!visual->open()||!mutationAllowed||!basePath.startsWith('/')||mimePending.contains(key))return;if(mimeInFlight>=64){mimeSaturated=true;return;}const auto serial=++mimeSerial;mimePending.insert(key,serial);++mimeInFlight;auto*self=const_cast<Model*>(this);auto*w=new QFutureWatcher<QString>(self);auto epoch=mimeEpoch;const auto ticket=visual->ticket();auto full=QDir(basePath).filePath(filename);auto raw=QFile::encodeName(filename);connect(w,&QFutureWatcherBase::finished,self,[self,w,key,raw,epoch,oldRow,ticket,serial,extensionMime=std::move(extensionMime)]{auto type=w->result();w->deleteLater();--self->mimeInFlight;if(epoch!=self->mimeEpoch||!self->visual->admits(ticket)||self->mimePending.value(key)!=serial){self->refillMime();return;}self->mimePending.remove(key);self->detectedMime.insert(key,new QString(type));
  // The normal extension icon was already painted. Caching a confirming
  // sniff requires no model notification, layout or repaint. Only publish
  // an actual semantic MIME change to the still-current row identity.
@@ -177,7 +183,7 @@ class Model:public QAbstractTableModel {
   });
   w->setFuture(QtConcurrent::run([raw=std::move(raw),base=std::move(base),parse,spec]()mutable->std::optional<Snapshot>{
     MyfmSnapshot*handle=parse?myfm_snapshot_parse(reinterpret_cast<const uint8_t*>(raw.constData()),raw.size(),spec.hidden,spec.column,spec.descending):myfm_snapshot_resort(base.handle.get(),spec.hidden,spec.column,spec.descending);if(!handle)return {};base.handle=std::shared_ptr<MyfmSnapshot>(handle,myfm_snapshot_drop);
-    if(parse){base.customImages.clear();const auto count=myfm_snapshot_count(handle,true);for(uint32_t i=0;i<count;++i){MyfmRow e{};if(!myfm_snapshot_row(handle,i,true,&e)||!e.icon_len)continue;auto icon=iconName(e);if(!icon.contains('/'))continue;QFileInfo info(icon);if(!info.isFile()||info.isSymLink()||info.size()>32*1024*1024)continue;QImageReader reader(icon);auto sz=reader.size();if(!sz.isValid()||sz.width()>8192||sz.height()>8192)continue;sz.scale(64,64,Qt::KeepAspectRatio);reader.setScaledSize(sz);auto im=reader.read();if(!im.isNull())base.customImages.insert(QByteArray(reinterpret_cast<const char*>(e.name),e.name_len),im);if(base.customImages.size()>=256)break;}}
+    if(parse){base.customImages.clear();const auto count=myfm_snapshot_count(handle,true);for(uint32_t i=0;i<count;++i){MyfmRow e{};if(!myfm_snapshot_row(handle,i,true,&e)||!e.icon_len)continue;auto icon=iconName(e);if(!icon.startsWith('/'))continue;QFileInfo info(icon);if(!info.isFile()||info.isSymLink()||info.size()>32*1024*1024)continue;QImageReader reader(icon);auto sz=reader.size();if(!sz.isValid()||sz.width()>8192||sz.height()>8192)continue;sz.scale(64,64,Qt::KeepAspectRatio);reader.setScaledSize(sz);auto im=reader.read();if(!im.isNull())base.customImages.insert(QByteArray(reinterpret_cast<const char*>(e.name),e.name_len),im);if(base.customImages.size()>=256)break;}}
     return base;
   }));
  }
@@ -188,7 +194,7 @@ public:
  // Slot admission is not a change to every file's decoration. The sole
  // directory view can retry its currently visible placeholders directly.
  std::function<void()> mimeRefillRequested;
- void setExposed(bool exposed){if(!visual->setOpen(exposed))return;if(!exposed){++mimeEpoch;mimePending.clear();mimeRefill.stop();mimeSaturated=false;}}
+ void setExposed(bool exposed){if(!visual->setOpen(exposed))return;if(!exposed){invalidateMime();}}
  void retire(){visual->setOpen(false);retired_=true;sourceLoading=false;++revision;++mimeEpoch;mimeRefill.stop();mimePool.clear();for(auto*w:findChildren<QFutureWatcherBase*>())w->disconnect(this);}
  bool isPreviewing()const{return previewing;}
  void beginPreview(){++revision;++editEpoch_;sourceLoading=false;beginResetModel();previewChunks.clear();previewRows=0;previewing=true;dataSet={};endResetModel();setMutationAllowed(false);}
@@ -205,6 +211,23 @@ public:
  void reconcilePreferences(){if(!sourceLoading&&myfm_snapshot_count(dataSet.handle.get(),true)&&appliedSpec!=preferences())schedule({},false);}
  void setMutationAllowed(bool allowed){if(mutationAllowed==allowed){if(allowed)reconcilePreferences();return;}mutationAllowed=allowed;if(!allowed)++editEpoch_;if(allowed&&rowCount())emit dataChanged(index(0,0),index(rowCount()-1,0),{Qt::DecorationRole});if(allowed)reconcilePreferences();}
  void invalidateMime(){++mimeEpoch;mimeSaturated=false;mimeRefill.stop();mimePending.clear();detectedMime.clear();}
+ // Existing child-content events cover same-inode/same-second writes that
+ // do not change a directory listing. A replaced in-flight receipt cannot
+ // remove or overwrite a fresh request for that same metadata key.
+ void invalidateMimeNames(const QString&path,const QSet<QString>&names){
+  if(retired_||path!=basePath||names.isEmpty())return;
+  // A cached key may be hidden or describe an older snapshot of the same
+  // filename. Retire every matching key, not just the current visible row.
+  // Cost is bounded by the small MIME caches, not directory size times
+  // changed-name count; no per-file persistent reverse index is needed.
+  bool changed=false;
+  for(const auto&key:detectedMime.keys())if(names.contains(key.filename))changed|=detectedMime.remove(key);
+  for(const auto&key:mimePending.keys())if(names.contains(key.filename))changed|=mimePending.remove(key)>0;
+  // One viewport-only retry after the batch; no stale QModelIndex or
+  // whole-model dataChanged even when files were hidden or replaced.
+  if(changed&&visual->open()&&mimeRefillRequested)mimeRefillRequested();
+ }
+
  void load(QByteArray data,std::function<void(bool)> done){schedule(std::move(data),true,std::move(done));}
  std::function<void(QString,QString)> renameRequested; bool setData(const QModelIndex&i,const QVariant&v,int role)override{if(!mutationAllowed||role!=Qt::EditRole||!safe(i.row())||!basePath.startsWith('/'))return false;auto n=v.toString();if(n.isEmpty()||n=="."||n==".."||n.contains('/')||n==file(i.row()))return false;if(renameRequested)renameRequested(QDir(basePath).filePath(file(i.row())),QDir(basePath).filePath(n));return true;}
  QString basePath;void setBase(QString p){if(basePath!=p){++editEpoch_;invalidateMime();}basePath=p;}
@@ -232,13 +255,17 @@ public:
  bool deletionRestricted(int r)const{return accessFlags(r)&4;}
  bool symlink(int r)const{MyfmRow e{};return row(r,e)&&(e.flags&2);}
  QString deletionHint(int r)const{const auto f=accessFlags(r);if(!(f&4))return {};if(f&128)return QStringLiteral("Deletion restricted: read-only filesystem");if(f&64)return QStringLiteral("Deletion restricted: immutable or append-only item/parent");if(f&32)return QStringLiteral("Deletion restricted: sticky directory ownership");return QStringLiteral("Deletion restricted: effective parent write/search permissions");}
- QVariant data(const QModelIndex&i,int r)const override{MyfmRow e{};if(!i.isValid()||!row(i.row(),e))return {};if(r==Qt::DecorationRole&&i.column()==0){static QIcon folder,file;static quint64 rev=0;if(rev!=themeRevision){rev=themeRevision;folder=themed("folder",QApplication::style()->standardIcon(QStyle::SP_DirIcon));file=themed("text-plain",QApplication::style()->standardIcon(QStyle::SP_FileIcon));}const auto&images=e.source&&pending?pending->customImages:dataSet.customImages;auto im=images.constFind(rawName(e));if(im!=images.cend())return QIcon(QPixmap::fromImage(*im));if(e.flags&1){auto n=e.flags>>8;if(n){auto icon=iconName(e);static QHash<QString,QIcon> custom;static quint64 customRev=0;if(customRev!=themeRevision){custom.clear();customRev=themeRevision;}auto key=icon;auto it=custom.constFind(key);if(it!=custom.cend())return *it;auto result=icon.contains('/')?folder:themed(icon,folder);if(custom.size()<256)custom.insert(key,result);return result;}return folder;}static QHash<QString,QIcon> icons;static quint64 iconRev=0;if(iconRev!=themeRevision){icons.clear();iconRev=themeRevision;}auto filename=name(e);
- if((e.flags>>8)&&filename.endsWith(".desktop",Qt::CaseInsensitive)){
+ QVariant data(const QModelIndex&i,int r)const override{MyfmRow e{};if(!i.isValid()||!row(i.row(),e))return {};if(r==Qt::DecorationRole&&i.column()==0){static QIcon folder,file;static quint64 rev=0;if(rev!=themeRevision){rev=themeRevision;folder=themed("folder",QApplication::style()->standardIcon(QStyle::SP_DirIcon));file=themed("text-plain",QApplication::style()->standardIcon(QStyle::SP_FileIcon));}auto decorated=[&](const QIcon&icon){return (e.flags&2)?linkedFileIcon(icon):icon;};const auto&images=e.source&&pending?pending->customImages:dataSet.customImages;auto im=images.constFind(rawName(e));if(im!=images.cend())return decorated(QIcon(QPixmap::fromImage(*im)));if(e.flags&1){auto n=e.flags>>8;if(n){auto icon=iconName(e);static QHash<QString,QIcon> custom;static quint64 customRev=0;if(customRev!=themeRevision){custom.clear();customRev=themeRevision;}auto key=icon;auto it=custom.constFind(key);if(it!=custom.cend())return decorated(*it);auto result=icon.contains('/')?folder:themed(icon,folder);if(custom.size()<256)custom.insert(key,result);return decorated(result);}return decorated(folder);}static QHash<QString,QIcon> icons;static quint64 iconRev=0;if(iconRev!=themeRevision){icons.clear();iconRev=themeRevision;}auto filename=name(e);
+ if(!basePath.startsWith("devices:/")&&(e.flags>>8)&&filename.endsWith(".desktop",Qt::CaseInsensitive)){
   auto iconName=Model::iconName(e);
   auto desktopIcon=iconName.contains('/')?file:themed(iconName,file);
-  if(!desktopIcon.isNull())return desktopIcon;
+  if(!desktopIcon.isNull())return decorated(desktopIcon);
  }
- const MimeKey contentKey{filename,e.size,e.time};static QMimeDatabase mime;auto type=mime.mimeTypeForFile(filename,QMimeDatabase::MatchExtension);if(auto*detected=detectedMime.object(contentKey))type=mime.mimeTypeForName(*detected);else if(safe(i.row()))requestMime(i.row(),filename,contentKey,type.name());auto key=type.name();auto found=icons.constFind(key);if(found!=icons.cend())return *found;auto icon=mimeIcon(type);if(icons.size()<1024)icons.insert(key,icon);return icon;}if(r==Qt::ToolTipRole){auto hint=deletionHint(i.row());return hint.isEmpty()?name(e):name(e)+QStringLiteral("\n")+hint;}if(r==Qt::TextAlignmentRole&&i.column()==1)return int(Qt::AlignRight|Qt::AlignVCenter);if(r!=Qt::DisplayRole&&r!=Qt::EditRole)return {};switch(i.column()){case 0:return name(e);case 1:return e.flags&1?QString():QLocale().formattedDataSize(e.size);case 2:return QDateTime::fromSecsSinceEpoch(e.time).toString("yyyy-MM-dd HH:mm");}return {};}
+ const MimeKey contentKey{filename,e.size,e.time};static QMimeDatabase mime;auto type=mime.mimeTypeForFile(filename,QMimeDatabase::MatchExtension);
+ // Linked peers supply a MIME hint in the existing variable arena. It is
+ // consulted only for that route, never as a local icon filename or command.
+ if(basePath.startsWith("devices:/")&&e.icon_len){const auto advertised=mime.mimeTypeForName(iconName(e));if(advertised.isValid())type=mime.mimeTypeForName(MyfmFileIcon::refine(type,advertised,{}));}
+ else if(auto*detected=detectedMime.object(contentKey))type=mime.mimeTypeForName(*detected);else if(!(e.flags&2)&&safe(i.row()))requestMime(i.row(),filename,contentKey,type.name());auto key=type.name();auto found=icons.constFind(key);if(found!=icons.cend())return decorated(*found);auto icon=mimeIcon(type);if(icons.size()<1024)icons.insert(key,icon);return decorated(icon);}if(r==Qt::ToolTipRole){auto hint=deletionHint(i.row());return hint.isEmpty()?name(e):name(e)+QStringLiteral("\n")+hint;}if(r==Qt::TextAlignmentRole&&i.column()==1)return int(Qt::AlignRight|Qt::AlignVCenter);if(r!=Qt::DisplayRole&&r!=Qt::EditRole)return {};switch(i.column()){case 0:return name(e);case 1:return e.flags&1?QString():QLocale().formattedDataSize(e.size);case 2:return QDateTime::fromSecsSinceEpoch(e.time).toString("yyyy-MM-dd HH:mm");}return {};}
  // Applying model preferences (including startup) is not a user edit.
  void sort(int c,Qt::SortOrder o)override{if(col==c&&order==o)return;col=c;order=o;if(myfm_snapshot_count(dataSet.handle.get(),true))schedule({},false);}
  void changeSortPreference(int c,Qt::SortOrder o){
@@ -282,7 +309,46 @@ int modelMimeFixture(QApplication&app){
  // any callback can publish against its old model. No old result survives.
  model.invalidateMime();requestAll();model.setBase(QDir(scratch).filePath("missing"));
  if(!until([&]{return model.mimeInFlight==0;})||changed!=2||model.detectedMime.size()!=0)return 240;
- model.retire();fprintf(stderr,"MIME_CADENCE PASS unchanged=80 changed=1 saturation-refill=%d stale row/epoch rejected\n",refill);return 0;
+ // An in-place same-size write with the same recorded timestamp and
+ // filename must revoke the old worker receipt, then reclassify the row.
+ model.setBase(scratch);changedRow=model.findVisibleName("changed.txt");if(changedRow<0)return 246;
+ MyfmRow old{};if(!model.row(changedRow,old))return 247;
+ const Model::MimeKey key{"changed.txt",old.size,old.time};
+ model.data(model.index(changedRow,0),Qt::DecorationRole);
+ QFile overwrite(disguised);if(!overwrite.open(QIODevice::WriteOnly|QIODevice::Truncate)||overwrite.write(QByteArray(qsizetype(old.size),'a'))!=qsizetype(old.size))return 248;overwrite.close();
+ model.invalidateMimeNames(scratch,{"changed.txt"});model.data(model.index(changedRow,0),Qt::DecorationRole);
+ // The descending replacement makes this row last in a saturated queue.
+ // A transient zero in-flight count can precede the 16ms retry timer;
+ // wait for the exact fresh receipt and quiescence, never an old/missing key.
+ if(!until([&]{return model.mimeInFlight==0&&!model.mimeSaturated&&!model.mimeRefill.isActive()&&model.detectedMime.object(key);})||*model.detectedMime.object(key)!="text/plain")return 249;
+ // Previous visible keys must be invalidated even if the row became
+ // hidden before the native content event. This is a real sorted model,
+ // not an assumed filename-to-row mapping.
+ const auto hiddenName=QStringLiteral(".hidden.txt"),hiddenPath=QDir(scratch).filePath(hiddenName);
+ QFile hiddenFile(hiddenPath);if(!hiddenFile.open(QIODevice::WriteOnly)||hiddenFile.write("text")!=4)return 254;hiddenFile.close();
+ model.showHidden(true);bool hiddenLoaded=false;model.load(packet({{".hidden.txt",4}}),[&](bool ok){hiddenLoaded=ok;});
+ if(!until([&]{return hiddenLoaded&&model.rowCount()==1;}))return 255;
+ model.data(model.index(0,0),Qt::DecorationRole);const Model::MimeKey hiddenKey{hiddenName,4,0};
+ if(!until([&]{return model.mimeInFlight==0;})||!model.detectedMime.object(hiddenKey))return 256;
+ model.showHidden(false);if(!until([&]{return model.rowCount()==0;}))return 257;
+ model.invalidateMimeNames(scratch,{hiddenName});
+ if(model.detectedMime.object(hiddenKey)||model.mimePending.contains(hiddenKey))return 258;
+ QMimeDatabase db;
+ if(MyfmFileIcon::refine(db.mimeTypeForFile("plain.txt",QMimeDatabase::MatchExtension),db.mimeTypeForName("text/html"),{})!="text/html")return 250;
+ // Synthetic remote listing uses existing icon byte arena as MIME hints.
+ // Exact known content family must win, whereas a generic ZIP hint must
+ // not erase the extension's declared Office subtype.
+ QByteArray remote,names;auto put=[&](auto value){auto little=qToLittleEndian(value);remote.append(reinterpret_cast<const char*>(&little),sizeof(little));};put(quint32(2));
+ for(const auto&pair:QList<QPair<QByteArray,QByteArray>>{{"extensionless","image/png"},{"slides.pptx","application/zip"}}){
+  put(quint64(0));put(qint64(0));put(quint32(names.size()));put(quint32(pair.first.size()));put(quint32(pair.second.size())<<8);put(quint32(0));names+=pair.first+pair.second;
+ }
+ Model linked;linked.setBase("devices:/fixture");bool remoteLoaded=false;linked.load(remote+names,[&](bool ok){remoteLoaded=ok;});
+ if(!until([&]{return remoteLoaded;}))return 251;
+ for(const auto&pair:QList<QPair<QString,QString>>{{"extensionless","image/png"},{"slides.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation"}}){
+  const auto r=linked.findVisibleName(pair.first);if(r<0)return 252;
+  if(qvariant_cast<QIcon>(linked.data(linked.index(r,0),Qt::DecorationRole)).cacheKey()!=mimeIcon(db.mimeTypeForName(pair.second)).cacheKey())return 253;
+ }
+ linked.retire();model.retire();fprintf(stderr,"MIME_CADENCE PASS unchanged=80 changed=1 saturation-refill=%d stale row/epoch rejected, same-key write, specific text and remote container hint\n",refill);return 0;
 }
 static int modelPreferenceRaceFixture(QApplication&app){
  struct Input{QByteArray name;quint64 size;};auto packet=[](std::initializer_list<Input> entries){QByteArray raw,names;auto put=[&](auto value){auto little=qToLittleEndian(value);raw.append(reinterpret_cast<const char*>(&little),sizeof(little));};put(quint32(entries.size()));for(const auto&e:entries){put(e.size);put(qint64(0));put(quint32(names.size()));put(quint32(e.name.size()));put(quint32(0));put(quint32(0));names+=e.name;}return raw+names;};
@@ -317,8 +383,8 @@ private:
  mutable QCache<QString,QPixmap> thumbnails{16384};
  mutable ThumbnailPending pending;mutable int inFlight=0;
  ThumbnailContentWatch thumbnailContent{
-  [this](const QString&path,const QSet<QString>&names){invalidateThumbnailFiles(path,names);},
-  [this](const QString&path){if(retired_||directory!=path)return;invalidate();repaintThumbnailViewport();}
+  [this](const QString&path,const QSet<QString>&names){invalidateThumbnailFiles(path,names);if(mimeContentChanged)mimeContentChanged(path,names);},
+  [this](const QString&path){if(retired_||directory!=path)return;invalidate();if(mimeObservationReset)mimeObservationReset(path);repaintThumbnailViewport();}
  };
  mutable bool refillNeeded=false;QTimer refillTimer;std::shared_ptr<VisualAdmission> visual=std::make_shared<VisualAdmission>();
  mutable QThreadPool pool;
@@ -438,6 +504,8 @@ public:
   const auto*pix=thumbnails.object(directory+"/"+name);
   return pix&&!pix->isNull()?*pix:QPixmap(); // share existing cache pixels only
  }
+ std::function<void(const QString&,const QSet<QString>&)> mimeContentChanged;
+ std::function<void(const QString&)> mimeObservationReset;
  void setDirectory(QString p){
   if(directory!=p){thumbnailContent.stop();directory=std::move(p);invalidate();}
   syncThumbnailObservation();
@@ -475,7 +543,7 @@ private:
   // There is no trustworthy cross-directory/hidden thumbnail cache
   // without an active content watch. Invalidate only on this observation
   // boundary and decode visible cells normally; no background polling.
-  thumbnailContent.stop();invalidate();thumbnailContent.start(directory);repaintThumbnailViewport();
+  thumbnailContent.stop();invalidate();if(mimeObservationReset)mimeObservationReset(directory);thumbnailContent.start(directory);repaintThumbnailViewport();
  }
  void scheduleRefill(){
   if(retired_||!visual->open()||!refillNeeded||refillTimer.isActive()||inFlight>=32)return;
@@ -576,7 +644,7 @@ public:
  p->save();auto r=o.rect.adjusted(2,2,-2,-2);bool selected=o.state&QStyle::State_Selected;
  if(i==dropTarget){p->fillRect(o.rect,o.palette.highlight());selected=true;}else if(selected||o.state&QStyle::State_MouseOver){auto shade=o.palette.color(QPalette::Highlight);shade.setAlpha(selected?92:33);p->fillRect(o.rect,shade);}
  if(i.data().toString().startsWith('.'))p->setOpacity(0.55);auto icon=qvariant_cast<QIcon>(i.data(Qt::DecorationRole));auto*v=qobject_cast<QListView*>(parent());int size=v?v->iconSize().width():64;auto name=i.data().toString();bool specialIcon=v&&(static_cast<Model*>(v->model())->dir(i.row())||name.endsWith(".desktop",Qt::CaseInsensitive));const int drawSize=qMin(size+(specialIcon?8:0),qMax(1,r.width()));
- QRect ir(r.left()+(r.width()-drawSize)/2,r.top()+2,drawSize,drawSize);auto ext=name.section('.',-1).toLower();bool eligible=directory.startsWith('/')&&QStringList{"png","jpg","jpeg","webp","gif","bmp","avif","tiff","svg","pdf","mp4","mkv","webm","mov","avi"}.contains(ext);QString key=directory+"/"+name;auto*thumb=eligible?thumbnails.object(key):nullptr;if(thumb&&!thumb->isNull()){auto scaled=thumb->size();scaled.scale(ir.size(),Qt::KeepAspectRatio);QRect dest(QPoint(),scaled);dest.moveCenter(ir.center());p->drawPixmap(dest,*thumb);}else{icon.paint(p,ir,Qt::AlignCenter,QIcon::Normal);if(eligible&&!thumb&&o.widget)request(key,key,i);}
+ QRect ir(r.left()+(r.width()-drawSize)/2,r.top()+2,drawSize,drawSize);auto ext=name.section('.',-1).toLower();const auto*fileModel=dynamic_cast<const Model*>(i.model());bool eligible=directory.startsWith('/')&&(!fileModel||!fileModel->symlink(i.row()))&&QStringList{"png","jpg","jpeg","webp","gif","bmp","avif","tiff","svg","pdf","mp4","mkv","webm","mov","avi"}.contains(ext);QString key=directory+"/"+name;auto*thumb=eligible?thumbnails.object(key):nullptr;if(thumb&&!thumb->isNull()){auto scaled=thumb->size();scaled.scale(ir.size(),Qt::KeepAspectRatio);QRect dest(QPoint(),scaled);dest.moveCenter(ir.center());p->drawPixmap(dest,*thumb);}else{icon.paint(p,ir,Qt::AlignCenter,QIcon::Normal);if(eligible&&!thumb&&o.widget)request(key,key,i);}
  if(v&&static_cast<Model*>(v->model())->deletionRestricted(i.row())){
   p->setOpacity(1);const int badge=qBound(13,size/4,23);
   themed("emblem-readonly",themed("object-locked",themed("dialog-error",QApplication::style()->standardIcon(QStyle::SP_MessageBoxWarning)))).paint(p,QRect(ir.right()-badge+1,ir.bottom()-badge+1,badge,badge));
@@ -837,6 +905,13 @@ public:
 class TrashModel final:public QStandardItemModel{
 public:
  explicit TrashModel(QObject*p=nullptr):QStandardItemModel(p){setSortRole(TrashSortRole);}
+ QVariant data(const QModelIndex&i,int role=Qt::DisplayRole)const override{
+  if(role!=Qt::DecorationRole||!i.isValid()||i.column()!=0)return QStandardItemModel::data(i,role);
+  const auto folder=QStandardItemModel::data(i,TrashFolderRole).toBool();
+  const auto name=QStandardItemModel::data(i,Qt::DisplayRole).toString();
+  static QMimeDatabase mime;const auto icon=folder?themed("folder"):mimeIcon(mime.mimeTypeForFile(name,QMimeDatabase::MatchExtension));
+  return QStandardItemModel::data(i,TrashSymlinkRole).toBool()?linkedFileIcon(icon):icon;
+ }
  void sort(int column,Qt::SortOrder order)override{setProperty("trashDescending",order==Qt::DescendingOrder);QStandardItemModel::sort(column,order);}
 };
 static QString trashDateLabel(const QDateTime&dt){
@@ -995,6 +1070,15 @@ public:
 #include "secondary_dialogs.hpp"
 #include "usage_panel.hpp"
 #include "usage_ipc.hpp"
+class SearchResultItem final:public QListWidgetItem{
+public:
+ using QListWidgetItem::QListWidgetItem;
+ QVariant data(int role)const override{
+  if(role!=Qt::DecorationRole)return QListWidgetItem::data(role);
+  if(QListWidgetItem::data(Qt::UserRole).toBool())return themed("folder");
+  static QMimeDatabase mime;return mimeIcon(mime.mimeTypeForFile(QListWidgetItem::data(Qt::UserRole+2).toString(),QMimeDatabase::MatchExtension));
+ }
+};
 class SearchResultDelegate final:public QStyledItemDelegate{
 public:using QStyledItemDelegate::QStyledItemDelegate;
  QSize sizeHint(const QStyleOptionViewItem&o,const QModelIndex&)const override{return QSize(100,o.fontMetrics.height()*2+8);}
@@ -1240,6 +1324,8 @@ class Window:public QMainWindow{
    if(auto*button=qobject_cast<QToolButton*>(tabs->tabButton(i,QTabBar::RightSide)))button->setIcon(compactIcon("window-close",style()->standardIcon(QStyle::SP_TitleBarCloseButton)));
   }
   if(grid)grid->viewport()->update();if(list)list->viewport()->update();
+  for(auto*results:findChildren<QListWidget*>("searchResultList"))results->viewport()->update();
+  for(auto*dialog:findChildren<QDialog*>())if(auto*properties=dynamic_cast<FilePropertiesDialog*>(dialog))properties->refreshFileIcon();
  }
  void syncExposure(){
   if(shuttingDown)return;auto*handle=windowHandle();
@@ -2163,6 +2249,10 @@ class Window:public QMainWindow{
  }
  void directoryChanged(const QString&p){
   invalidate(p);
+  // Structural events include atomic same-name replacement. Retire the
+  // old content epoch at notification, before the normal debounced scan;
+  // it cannot publish while replacement navigation/loading is pending.
+  if(!activeUsage()&&model.basePath==p)model.invalidateMime();
   // A snapshot may already have been read by the worker, but not yet
   // delivered or parsed. Do not retire the pending route's watch or start
   // a competing scan: commit it once, then debounce a fresh snapshot.
@@ -2359,9 +2449,9 @@ class Window:public QMainWindow{
   auto o=v.toObject();const bool folder=o["dir"].toBool();const auto name=o["name"].toString(),stored=o["file"].toString(),original=o["original"].toString();
   const auto type=mime.mimeTypeForFile(name,QMimeDatabase::MatchExtension);
   const auto date=QDateTime::fromString(o["date"].toString(),Qt::ISODate);const auto bytes=quint64(o["size"].toInteger());
-  auto*n=new TrashItem(folder?themed("folder"):mimeIcon(type),name);
+  auto*n=new TrashItem(name);
   n->setData(stored,TrashPathRole);n->setData(o["identity"].toString(),TrashIdentityRole);n->setData(o["info_identity"].toString(),TrashInfoIdentityRole);n->setData(o["symlink"].toBool(),TrashSymlinkRole);n->setData(original,TrashOriginalRole);n->setData(name,TrashSortRole);n->setToolTip(original);
-  if(!folder&&type.name().startsWith("image/"))n->setData(stored+":"+o["date"].toString()+":"+QString::number(bytes),TrashThumbKeyRole);
+  if(!folder&&!o["symlink"].toBool()&&type.name().startsWith("image/"))n->setData(stored+":"+o["date"].toString()+":"+QString::number(bytes),TrashThumbKeyRole);
   auto*location=new TrashItem(QFileInfo(original).absolutePath());location->setData(location->text(),TrashSortRole);location->setToolTip(original);
   auto*deleted=new TrashItem(trashDateLabel(date));deleted->setData(date,TrashSortRole);deleted->setToolTip(o["date"].toString());
   auto*size=new TrashItem(folder?QString():QLocale().formattedDataSize(bytes));size->setData(QVariant::fromValue(bytes),TrashSortRole);size->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
@@ -2798,7 +2888,7 @@ class Window:public QMainWindow{
   auto*q=new QLineEdit;
   q->setPlaceholderText("Search filenames or paths…");q->setMaxLength(128);q->setClearButtonEnabled(true);q->addAction(themed("edit-find"),QLineEdit::LeadingPosition);
   auto*scope=new ElidedScope(QStringLiteral("Search in ")+path,d);scope->setObjectName("searchScope");scope->setStyleSheet("color:palette(placeholder-text)");l->setSpacing(6);l->addWidget(scope);l->addWidget(q);
-  auto*results=new QListWidget;MyfmPrimaryPointer::install(results);ThinScrollStyle::install(results);
+  auto*results=new QListWidget;MyfmPrimaryPointer::install(results);results->setObjectName("searchResultList");ThinScrollStyle::install(results);
   results->setUniformItemSizes(true);results->setItemDelegate(new SearchResultDelegate(results));results->setMouseTracking(true);
   results->setLayoutMode(QListView::Batched);
   l->addWidget(results);
@@ -2844,7 +2934,7 @@ class Window:public QMainWindow{
     results->clear();
     for(auto row:o["results"].toArray()){
      auto entry=row.toObject();
-     const auto full=entry["path"].toString();const QFileInfo file(full);const bool dir=entry["dir"].toBool();static QMimeDatabase mime;auto type=mime.mimeTypeForFile(file.fileName(),QMimeDatabase::MatchExtension);auto icon=dir?themed("folder"):mimeIcon(type);auto*i=new QListWidgetItem(icon,full,results);i->setData(Qt::UserRole,dir);auto parent=QDir(base).relativeFilePath(file.absolutePath());i->setData(Qt::UserRole+1,parent=="."?QStringLiteral("Current folder"):parent);i->setData(Qt::UserRole+2,file.fileName());i->setToolTip(full);
+     const auto full=entry["path"].toString();const QFileInfo file(full);const bool dir=entry["dir"].toBool();auto*i=new SearchResultItem(full,results);i->setData(Qt::UserRole,dir);auto parent=QDir(base).relativeFilePath(file.absolutePath());i->setData(Qt::UserRole+1,parent=="."?QStringLiteral("Current folder"):parent);i->setData(Qt::UserRole+2,file.fileName());i->setToolTip(full);
     }
     results->setUpdatesEnabled(true);if(results->count())results->setCurrentRow(0);
     label->setText(QString("%1 results · %2 entries searched%3%4").arg(results->count()).arg(o["scanned"].toInteger()).arg(o["truncated"].toBool()?" (limit reached)":"").arg(o["errors"].toInt()?QString(" · %1 skipped").arg(o["errors"].toInt()):QString()));
@@ -5425,7 +5515,7 @@ public:
  auto*find=action("Search",QKeySequence("Ctrl+F"),[this]{searchFiles();});find->setObjectName("searchAction");liveActionIcon(find,"edit-find");addAction(find);
  diskUsageAction=action("Live Disk Usage",QKeySequence("Ctrl+Shift+U"),[this]{if(activeUsage())addTab(path);else openUsage(path.startsWith('/')?path:QString());});diskUsageAction->setObjectName("diskUsageAction");refreshUsageTool();addAction(diskUsageAction);auto*h=new QAction("Show Hidden Files",this);liveActionIcon(h,"view-hidden-files");hiddenAction=h;h->setObjectName("hiddenAction");h->setShortcut(QKeySequence("Ctrl+H"));addAction(h);connect(h,&QAction::toggled,this,[this,h](bool checked){if(activeUsage()){QSignalBlocker block(h);h->setChecked(!checked);return;}model.showHidden(checked);QSettings settings("ItsMeSamey","myfm");if(settings.value("showHidden",false).toBool()!=checked)settings.setValue("showHidden",checked);});h->setCheckable(true);{QSettings settings("ItsMeSamey","myfm");bool hidden=settings.value("showHidden",false).toBool();QSignalBlocker initializing(h);h->setChecked(hidden);model.showHidden(hidden);model.sort(qBound(0,settings.value("sortColumn",0).toInt(),2),settings.value("sortOrder",0).toInt()==1?Qt::DescendingOrder:Qt::AscendingOrder);}
  auto*central=new QWidget;auto*layout=new QVBoxLayout(central);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto*tabRow=new QWidget;tabStrip=tabRow;tabRow->setObjectName("tabStrip");auto*tabLayout=new QHBoxLayout(tabRow);tabLayout->setContentsMargins(0,0,0,0);tabLayout->setSpacing(2);tabs=new CompactTabs;tabs->setObjectName("documentTabs");tabs->setTabsClosable(false);tabs->setAcceptDrops(true);tabs->installEventFilter(this);static_cast<CompactTabs*>(tabs)->setMetrics(chromeNormal);tabs->setExpanding(false);tabs->setMovable(true);connect(tabs,&QTabBar::tabMoved,this,[this](int from,int to){tabStates.move(from,to);if(activeTab==from)activeTab=to;else if(from<activeTab&&to>=activeTab)--activeTab;else if(from>activeTab&&to<=activeTab)++activeTab;sessionTimer.start();});tabs->setDocumentMode(true);tabs->setUsesScrollButtons(true);tabs->setElideMode(Qt::ElideRight);tabs->addTab(themed("folder"),"Home");tabStates.append(TabState{});tabLayout->addWidget(tabs,1);auto*plus=new QToolButton;newTabButton=plus;plus->setObjectName("newTabButton");plus->setIcon(themed("list-add"));plus->setToolTip("New tab (Ctrl+T)");plus->setAccessibleName("New tab");plus->setStyleSheet("QToolButton{padding:0;}");plus->setFixedSize(chromeNormal.tabHeight-2,chromeNormal.tabHeight-2);plus->setIconSize(QSize(chromeNormal.tabIcon,chromeNormal.tabIcon));tabLayout->addWidget(plus);tabRow->setFixedHeight(chromeNormal.tabHeight+1);connect(plus,&QToolButton::clicked,this,[this]{addTab(path);});connect(tabs,&QTabBar::currentChanged,this,[this](int i){switchTab(i);});connect(tabs,&QTabBar::tabCloseRequested,this,[this](int i){closeTab(i);});auto*newTab=new QAction(this);newTab->setShortcut(QKeySequence("Ctrl+T"));addAction(newTab);connect(newTab,&QAction::triggered,this,[this]{addTab(path);});for(int direction:{-1,1}){auto*a=new QAction(this);a->setShortcut(QKeySequence(direction==1?"Ctrl+Tab":"Ctrl+Shift+Tab"));addAction(a);connect(a,&QAction::triggered,this,[this,direction]{tabs->setCurrentIndex((tabs->currentIndex()+direction+tabs->count())%tabs->count());});}auto*close=new QAction(this);close->setShortcut(QKeySequence("Ctrl+W"));addAction(close);connect(close,&QAction::triggered,this,[this]{closeTab(activeTab);});auto*split=new PlacesSplitter;layout->addWidget(split,1);setCentralWidget(central);side=new QTreeWidget;ThinScrollStyle::install(side,QPalette::Window);side->setHeaderHidden(true);side->setObjectName("placesSidebar");refreshNavigationChrome();side->setRootIsDecorated(false);side->setUniformRowHeights(false);side->setIndentation(0);side->setItemsExpandable(false);side->setExpandsOnDoubleClick(false);side->setMouseTracking(true);side->setAcceptDrops(true);side->viewport()->setAcceptDrops(true);side->viewport()->installEventFilter(this);side->installEventFilter(this);side->setMinimumWidth(PlacesSplitter::sideMinimum);sidebarDelegate=new DeviceDelegate(side);side->setItemDelegate(sidebarDelegate);side->setIconSize(QSize(chromeNormal.sideIcon,chromeNormal.sideIcon));split->addWidget(side);auto*places=new QTreeWidgetItem(side,{"Places"});places->setFlags(Qt::ItemIsEnabled);auto font=places->font(0);font.setBold(true);places->setFont(0,font);struct Place{QString label,path,icon;};QList<Place> standard{{"Home",QDir::homePath(),"go-home"},{"Desktop",QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),"user-desktop"},{"Documents",QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),"folder-documents"},{"Downloads",QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),"folder-download"},{"Music",QStandardPaths::writableLocation(QStandardPaths::MusicLocation),"folder-music"},{"Pictures",QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),"folder-pictures"},{"Videos",QStandardPaths::writableLocation(QStandardPaths::MoviesLocation),"folder-videos"}};auto*other=new QTreeWidgetItem(side,{"Bookmarks"});other->setFlags(Qt::ItemIsEnabled);other->setFont(0,font);QSet<QString> added;for(auto place:standard){if(place.path.isEmpty()||added.contains(place.path)||(place.path!=trashPath&&!QFileInfo(place.path).isDir()))continue;added.insert(place.path);auto*i=new QTreeWidgetItem(places,{place.label});i->setData(0,Qt::UserRole,place.path);setSidebarIcon(i,place.icon,style()->standardIcon(place.path==trashPath?QStyle::SP_TrashIcon:QStyle::SP_DirIcon));}{QSettings settings("ItsMeSamey","myfm");for(auto p:settings.value("bookmarks").toStringList()){auto*i=new QTreeWidgetItem(other,{QFileInfo(p).fileName()});i->setData(0,Qt::UserRole,p);setSidebarIcon(i,"folder-bookmark");i->setData(0,Qt::UserRole+10,true);}}places->setExpanded(true);other->setExpanded(true);other->setHidden(other->childCount()==0);auto*trashPlace=new QTreeWidgetItem(side,{"Trash"});trashPlace->setData(0,Qt::UserRole,trashPath);setSidebarIcon(trashPlace,"user-trash",style()->standardIcon(QStyle::SP_TrashIcon));auto*deviceRoot=new QTreeWidgetItem(side,{"Devices"});devicesGroup=deviceRoot;deviceRoot->setFlags(Qt::ItemIsEnabled);deviceRoot->setFont(0,font);auto*rootPlace=new QTreeWidgetItem(deviceRoot,{"Root"});rootPlace->setData(0,Qt::UserRole,QStringLiteral("/"));rootPlace->setData(0,Qt::UserRole+2,true);rootPlace->setData(0,Qt::UserRole+13,true);setSidebarIcon(rootPlace,"drive-harddisk-root",style()->standardIcon(QStyle::SP_DriveHDIcon));deviceRoot->setExpanded(true);
- views=new QStackedWidget;grid=new FileGrid;grid->beginFileDrag=[this]{startFileDrag();};grid->cancelPreparation=[this]{cancelArchiveDrag();};grid->setObjectName("fileGrid");grid->setModel(&model);model.mimeRefillRequested=[this]{if(!shuttingDown&&visualExposed&&grid&&grid->isVisible())grid->viewport()->update();};grid->addAction(enter);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);model.renameRequested=[this](QString from,QString to){if(mtpBusy||!stableRows())return;job({"rename-record",from,to},[this,from,to](QByteArray b){recordUndoIdentity(to,from,b);refresh();});};grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setDragEnabled(false);grid->setDropIndicatorShown(false);grid->viewport()->installEventFilter(this);gridDelegate=new GridDelegate(grid);grid->setItemDelegate(gridDelegate);grid->dragThumbnail=[this](const QModelIndex&i){return gridDelegate->cachedDragThumbnail(i);};grid->renameLabelHit=[this](const QModelIndex&i,QPoint pt){return stableRows()&&path.startsWith('/')&&model.safe(i.row())&&gridDelegate->filenameHit(grid,i,pt);};grid->beginInlineRename=[this]{operation("rename");};grid->installEventFilter(this);grid->setMouseTracking(true);grid->setViewMode(QListView::IconMode);grid->setFlow(QListView::LeftToRight);grid->setWrapping(true);grid->setResizeMode(QListView::Fixed);grid->setMovement(QListView::Static);grid->setLayoutMode(QListView::Batched);grid->setBatchSize(256);grid->setUniformItemSizes(false);{QSettings settings("ItsMeSamey","myfm");int size=qBound(24,settings.value("iconSize",64).toInt(),160);gestureCurrent.icon=gestureStored.icon=size;grid->setIconSize(QSize(size,size));}grid->setGridSize(QSize());connect(&model,&QAbstractItemModel::modelAboutToBeReset,grid,[this]{grid->cancelRouteGesture();});connect(&model,&QAbstractItemModel::modelReset,grid,[this]{hideHover();gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::rowsInserted,grid,[this]{gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::rowsRemoved,grid,[this]{hideHover();gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::dataChanged,grid,[this](const QModelIndex&first,const QModelIndex&last,const QList<int>&roles){if(first.column()==0&&(roles.isEmpty()||roles.contains(Qt::DisplayRole)||roles.contains(Qt::EditRole))){gridDelegate->invalidateLabels(first.row(),last.row());queueGridLayout();}});grid->setWordWrap(true);grid->setSpacing(0);grid->setTextElideMode(Qt::ElideRight);grid->setSelectionRectVisible(false);{auto*style=new GridStyle;style->setParent(grid);grid->setStyle(style);ThinScrollStyle::install(grid);}grid->setStyleSheet("QListView#fileGrid::item{border:0;border-radius:0;outline:0;}");
+ views=new QStackedWidget;grid=new FileGrid;grid->beginFileDrag=[this]{startFileDrag();};grid->cancelPreparation=[this]{cancelArchiveDrag();};grid->setObjectName("fileGrid");grid->setModel(&model);model.mimeRefillRequested=[this]{if(!shuttingDown&&visualExposed&&grid&&grid->isVisible())grid->viewport()->update();};grid->addAction(enter);grid->setEditTriggers(QAbstractItemView::NoEditTriggers);model.renameRequested=[this](QString from,QString to){if(mtpBusy||!stableRows())return;job({"rename-record",from,to},[this,from,to](QByteArray b){recordUndoIdentity(to,from,b);refresh();});};grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setDragEnabled(false);grid->setDropIndicatorShown(false);grid->viewport()->installEventFilter(this);gridDelegate=new GridDelegate(grid);gridDelegate->mimeContentChanged=[this](const QString&path,const QSet<QString>&names){model.invalidateMimeNames(path,names);};gridDelegate->mimeObservationReset=[this](const QString&route){if(model.basePath==route)model.invalidateMime();};grid->setItemDelegate(gridDelegate);grid->dragThumbnail=[this](const QModelIndex&i){return gridDelegate->cachedDragThumbnail(i);};grid->renameLabelHit=[this](const QModelIndex&i,QPoint pt){return stableRows()&&path.startsWith('/')&&model.safe(i.row())&&gridDelegate->filenameHit(grid,i,pt);};grid->beginInlineRename=[this]{operation("rename");};grid->installEventFilter(this);grid->setMouseTracking(true);grid->setViewMode(QListView::IconMode);grid->setFlow(QListView::LeftToRight);grid->setWrapping(true);grid->setResizeMode(QListView::Fixed);grid->setMovement(QListView::Static);grid->setLayoutMode(QListView::Batched);grid->setBatchSize(256);grid->setUniformItemSizes(false);{QSettings settings("ItsMeSamey","myfm");int size=qBound(24,settings.value("iconSize",64).toInt(),160);gestureCurrent.icon=gestureStored.icon=size;grid->setIconSize(QSize(size,size));}grid->setGridSize(QSize());connect(&model,&QAbstractItemModel::modelAboutToBeReset,grid,[this]{grid->cancelRouteGesture();});connect(&model,&QAbstractItemModel::modelReset,grid,[this]{hideHover();gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::rowsInserted,grid,[this]{gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::rowsRemoved,grid,[this]{hideHover();gridDelegate->invalidateLayout();queueGridLayout();});connect(&model,&QAbstractItemModel::dataChanged,grid,[this](const QModelIndex&first,const QModelIndex&last,const QList<int>&roles){if(first.column()==0&&(roles.isEmpty()||roles.contains(Qt::DisplayRole)||roles.contains(Qt::EditRole))){gridDelegate->invalidateLabels(first.row(),last.row());queueGridLayout();}});grid->setWordWrap(true);grid->setSpacing(0);grid->setTextElideMode(Qt::ElideRight);grid->setSelectionRectVisible(false);{auto*style=new GridStyle;style->setParent(grid);grid->setStyle(style);ThinScrollStyle::install(grid);}grid->setStyleSheet("QListView#fileGrid::item{border:0;border-radius:0;outline:0;}");
  // QListView::setMovement(Static) clears its viewport's WA_AcceptDrops.
  // The native source is custom, but the viewport must still receive the
  // real target events handled by Window::eventFilter.

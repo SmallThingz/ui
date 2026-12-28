@@ -8,6 +8,7 @@
 #include <utility>
 #include <functional>
 #include "usage_session.hpp"
+#include "file_icon_mime.hpp"
 
 // The view has no filesystem access: snapshot and mutations run on the
 // backend process, and every mutation carries the original inode identity.
@@ -338,6 +339,15 @@ public:
     }
     void setBusy(bool state){busy=state;syncEnabled();}
     void fail(const QString&error){pendingField.clear();pendingValue.clear();problem->setText(error.isEmpty()?QStringLiteral("Operation failed"):error);setBusy(false);}
+    void refreshFileIcon(){
+        if(!headerIcon)return;
+        QFileInfo fi(target);const auto name=virtualItem()?data.value("name").toString():fi.fileName().isEmpty()?target:fi.fileName();
+        const auto mime=QMimeDatabase().mimeTypeForFile(name,QMimeDatabase::MatchExtension);
+        const auto fallback=style()->standardIcon(folderItem()?QStyle::SP_DirIcon:QStyle::SP_FileIcon);
+        auto icon=folderItem()?QIcon::fromTheme("folder",fallback):MyfmFileIcon::resolve(mime,fallback);
+        if(data.value("kind").toString()=="Symbolic link")icon=MyfmFileIcon::linked(icon);
+        headerIcon->setPixmap(icon.pixmap(QSize(40,40),devicePixelRatioF()));
+    }
     void setSnapshot(const QJsonObject&snapshot){
         const auto completedField=std::exchange(pendingField,QString()),requestedValue=std::exchange(pendingValue,QString());
         const auto oldMode=data.value("mode").toString();const auto draftMode=octal->text(),draftGroup=group->currentData().toString(),draftOwner=ownerId->text();
@@ -350,8 +360,7 @@ public:
         data=snapshot;editable=!virtualItem()&&data.value("editable").toBool();busy=false;rebuildAccess();setProperty("currentMode",data.value("mode").toString());
         QFileInfo fi(target);const auto shownName=virtualItem()?data.value("name").toString():fi.fileName().isEmpty()?target:fi.fileName();
         setField("name",shownName);setField("location",virtualItem()?data.value("location").toString():fi.absolutePath());
-        auto mime=QMimeDatabase().mimeTypeForFile(shownName,QMimeDatabase::MatchExtension);auto icon=QIcon::fromTheme(folderItem()?QStringLiteral("folder"):mime.iconName());
-        if(icon.isNull())icon=style()->standardIcon(folderItem()?QStyle::SP_DirIcon:QStyle::SP_FileIcon);headerIcon->setPixmap(icon.pixmap(QSize(40,40),devicePixelRatioF()));
+        refreshFileIcon();
         auto kind=data.value("kind").toString();if(kind=="File"){const auto type=QMimeDatabase().mimeTypeForFile(shownName,QMimeDatabase::MatchExtension);if(!type.comment().isEmpty())kind+=QStringLiteral(" — ")+type.comment();}setField("kind",kind);
         const bool folder=data.value("kind").toString()=="Folder";
         generalForm->setRowVisible(fields.value("contentsStatus"),folder);
