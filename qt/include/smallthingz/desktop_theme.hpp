@@ -3,6 +3,7 @@
 // Source provenance: MyVid (MIT); see qt/licenses/MyVid-MIT.txt.
 #pragma once
 #include <QtWidgets>
+#include <QStyleHints>
 #include "system_palette.hpp"
 #include "icon_theme.hpp"
 #include "tooltip.hpp"
@@ -32,6 +33,9 @@ enum class ThemeMode { System, Light, Dark };
 // DesktopUi defaults to the existing shared sharp style. Native keeps the
 // application's configured Qt platform style; theme and tooltip policy remain.
 enum class DesktopStylePolicy { Sharp, Native };
+// Preserve native platform chrome unless a valid MyWM KDE fallback is
+// admitted. Scope this deliberately; existing consumers keep Shared.
+enum class DesktopSystemChromePolicy { Shared, KdeFallbackOnly };
 struct EffectiveThemeRevision {
  quint64 revision=0;
  bool paletteChanged=false,iconsChanged=false,fontChanged=false;
@@ -45,6 +49,7 @@ struct DesktopThemeOptions {
  // No initial callback: consumers construct caches from the current theme.
  std::function<void(EffectiveThemeRevision)> onRevision;
  TooltipPaletteProvider tooltipPalette;
+ DesktopSystemChromePolicy systemChromePolicy=DesktopSystemChromePolicy::Shared;
 };
 
 // Qt's configured platform theme owns the live application palette.
@@ -57,6 +62,10 @@ class DesktopTheme final : public QObject {
  QStringList configDirs;
  DesktopThemeOptions options;
  QString path,lastConfiguredIcon;
+ std::optional<QPalette> fallbackNativeTooltip;
+ std::optional<QString> fallbackNativeIcons;
+ bool effectiveKdeFallback=false;
+ bool kdeFallbackOnly()const{return options.systemChromePolicy==DesktopSystemChromePolicy::KdeFallbackOnly;}
  QPalette native,stylePalette;
  QFont styleFont;
  ThemeMode mode=ThemeMode::System;
@@ -108,7 +117,7 @@ class DesktopTheme final : public QObject {
    // Reapply the explicit app surface after stylesheet repolish, which can
    // replace the effective tooltip palette. No duplicate app watcher or
    // refresh for default consumers; identical roles perform no write.
-   if(options.tooltipPalette)refreshTooltips();
+   if(options.tooltipPalette||kdeFallbackOnly())refreshTooltips();
    stylePalette=qApp->palette();styleFont=qApp->font();styleRefreshing=false;
   });
  }
@@ -117,7 +126,10 @@ class DesktopTheme final : public QObject {
  // Atomic replacement removes a Qt file watch, so rearm after each refresh.
  void paths(){
   QStringList files,dirs;
-  for(const auto& dir:configDirs){
+  const auto directories=kdeFallbackOnly()
+   ?(SystemPalette::needsKdeFallback()&&!path.isEmpty()?QStringList{QFileInfo(path).absolutePath()}:QStringList{})
+   :configDirs;
+  for(const auto& dir:directories){
    const auto file=QDir(dir).filePath("kdeglobals");
    if(QFileInfo(file).isFile())files.append(file);
    else{
@@ -145,6 +157,24 @@ class DesktopTheme final : public QObject {
  void applyIcons(bool systemFallback){
   QScopedValueRollback<bool> guard(applyingIcons,true);
   const auto before=QIcon::themeName();auto roots=QIcon::themeSearchPaths();
+  if(kdeFallbackOnly()){
+   QString configured;
+   if(systemFallback&&!path.isEmpty()){
+    QSettings settings(path,QSettings::IniFormat);settings.sync();
+    configured=installedIconTheme(settings.value("Icons/Theme").toString().trimmed(),roots);
+   }
+   // Only own the literal configured icon name during an admitted fallback.
+   // Preserve the exact native theme name when it is relinquished.
+   if(!configured.isEmpty()){
+    if(!fallbackNativeIcons)fallbackNativeIcons=before;
+    if(configured!=before)QIcon::setThemeName(configured);
+   }else if(fallbackNativeIcons){
+    if(*fallbackNativeIcons!=before)QIcon::setThemeName(*fallbackNativeIcons);
+    fallbackNativeIcons.reset();
+   }
+   if(before!=QIcon::themeName())detail::refreshIconThemeButtons();
+   return;
+  }
   for(const auto& root:QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,"icons",QStandardPaths::LocateDirectory))
    if(!roots.contains(root))roots.append(root);
   if(!roots.contains("/usr/share/icons"))roots.append("/usr/share/icons");
@@ -169,7 +199,9 @@ class DesktopTheme final : public QObject {
  }
  bool applyPalette(){
   auto system=native;
-  const auto fallback=paletteFallback?SystemPalette::read(path,native):std::optional<QPalette>{};
+  const bool admitted=kdeFallbackOnly()?SystemPalette::needsKdeFallback():paletteFallback;
+  const auto fallback=admitted?SystemPalette::read(path,native):std::optional<QPalette>{};
+  effectiveKdeFallback=fallback.has_value();
   if(fallback)system=*fallback;
   const bool dark=system.color(QPalette::Window).lightness()<128;
   const bool transform=mode!=ThemeMode::System&&(mode==ThemeMode::Dark)!=dark;
@@ -201,6 +233,7 @@ class DesktopTheme final : public QObject {
  void apply(){
   const bool fallback=applyPalette();
   applyIcons(fallback);paths(); // settings may be atomically replaced
+  if(kdeFallbackOnly())refreshTooltips(); // admission can change without a palette signal
   scheduleRevision();
  }
 protected:
@@ -229,7 +262,17 @@ public:
  }
  ThemeMode themeMode()const{return mode;}
  quint64 themeRevision()const{return revision;}
- void refreshTooltips(){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);}
+ void refreshTooltips(){
+  if(!kdeFallbackOnly()){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);return;}
+  if(effectiveKdeFallback){
+   if(!fallbackNativeTooltip)fallbackNativeTooltip=QToolTip::palette();
+   const auto palette=qApp->palette();
+   if(QToolTip::palette()!=palette)QToolTip::setPalette(palette);
+  }else if(fallbackNativeTooltip){
+   if(QToolTip::palette()!=*fallbackNativeTooltip)QToolTip::setPalette(*fallbackNativeTooltip);
+   fallbackNativeTooltip.reset();
+  }
+ }
  // Static QIcon setters do not promise a platform ThemeChange event. After
  // an app-owned explicit setter, request the same coalesced observation.
  void observeIconThemeChange(){scheduleRevision();}
@@ -253,6 +296,10 @@ public:
   auto changed=[this]{debounce->start(100);};
   QObject::connect(watcher.get(),&QFileSystemWatcher::fileChanged,this,changed);
   QObject::connect(watcher.get(),&QFileSystemWatcher::directoryChanged,this,changed);
+#if QT_VERSION >= QT_VERSION_CHECK(6,5,0)
+  if(kdeFallbackOnly())QObject::connect(qApp->styleHints(),&QStyleHints::colorSchemeChanged,this,
+   [changed]{changed();});
+#endif
   qApp->installEventFilter(this);
   apply();
   if(options.onRevision){
