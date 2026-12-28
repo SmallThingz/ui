@@ -82,7 +82,42 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
         }
         background=InsetDrawable(states,context.dp(2),context.dp(2),context.dp(2),if(bottomRow) 0 else context.dp(2))
     }
+    private var waveform:FloatArray?=null
+    private var processing=false
+    fun voiceLevel(level:Float?) {
+        processing=level!=null && level<0
+        if(level==null)waveform=null
+        else if(!processing){
+            val bars=waveform ?: FloatArray(23).also {waveform=it}
+            bars.copyInto(bars,0,1)
+            bars[bars.lastIndex]=level.coerceIn(0f,1f)
+        }
+        invalidate()
+    }
     override fun onDraw(canvas:Canvas) {
+        if(processing || waveform!=null){
+            val y=height*.5f
+            val span=min(width*.88f,context.dp(112).toFloat())
+            val start=(width-span)*.5f
+            pen.strokeWidth=context.dp(2).toFloat()
+            pen.color=ui.ink
+            if(processing){
+                pen.color=ui.line
+                canvas.drawLine(start,y,start+span,y,pen)
+                val phase=(android.os.SystemClock.uptimeMillis()%1200)*PI/600
+                val x=start+span*.36f*(1-cos(phase).toFloat())
+                pen.color=ui.ink
+                canvas.drawLine(x,y,x+span*.28f,y,pen)
+                postInvalidateOnAnimation()
+            }else waveform?.let { bars->
+                bars.forEachIndexed {i,level->
+                    val x=start+span*i/bars.lastIndex
+                    val h=y*(.07f+.58f*level)
+                    canvas.drawLine(x,y-h,x,y+h,pen)
+                }
+            }
+            return
+        }
         icon?.let {
             val r=min(context.dp(11),width/3)
             it.setTint(currentTextColor)
