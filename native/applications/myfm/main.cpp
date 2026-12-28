@@ -5,6 +5,8 @@
 #include <QtConcurrent>
 #include <QtEndian>
 #include "grid_interaction.hpp"
+#include "file_icon_mime.hpp"
+#include "context_clipboard.hpp"
 #include "grid_zoom_release.hpp"
 #include "directory_model_abi.hpp"
 #include "directory_self_watch.hpp"
@@ -111,9 +113,7 @@ static QString trashIconName(bool full){return full?QStringLiteral("user-trash-f
 // same theme's 16/22px symbolic text glyph is not a document silhouette.
 static QIcon mimeIcon(const QMimeType&type){
  static QHash<QString,QIcon> cache;static quint64 epoch=~quint64{};if(epoch!=themeRevision){epoch=themeRevision;cache.clear();}const auto key=type.name();if(auto it=cache.constFind(key);it!=cache.cend())return *it;
- auto name=type.iconName();if(key=="text/plain"||key=="application/octet-stream"||name=="text-x-generic"||name.isEmpty())name="text-plain";
- QIcon icon;for(auto root:QIcon::themeSearchPaths()){auto candidate=root+"/"+QIcon::themeName()+"/mimetypes/64/"+name+".svg";if(QFileInfo::exists(candidate)){icon=QIcon(candidate);break;}}
- if(icon.isNull())icon=themed(name,themed(type.genericIconName(),themed("text-plain",QApplication::style()->standardIcon(QStyle::SP_FileIcon))));if(cache.size()<1024)cache.insert(key,icon);return icon;
+ const auto icon=MyfmFileIcon::resolve(type,QApplication::style()->standardIcon(QStyle::SP_FileIcon));if(cache.size()<1024)cache.insert(key,icon);return icon;
 }
 static QString kdeIconConfigPath(){
  return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)).filePath("kdeglobals");
@@ -135,7 +135,7 @@ class Model:public QAbstractTableModel {
  // an actual semantic MIME change to the still-current row identity.
  if(type!=extensionMime){MyfmRow row{};int r=oldRow;if(!self->row(r,row)||rawName(row)!=raw){auto ptr=reinterpret_cast<const uint8_t*>(raw.constData());r=self->transition?myfm_transition_find_name(self->transition,ptr,raw.size()):myfm_snapshot_find_name(self->dataSet.handle.get(),ptr,raw.size());}
   if(self->row(r,row)&&rawName(row)==raw&&row.size==key.size&&row.time==key.time)emit self->dataChanged(self->index(r,0),self->index(r,0),{Qt::DecorationRole});}
- self->refillMime();});w->setFuture(QtConcurrent::run(&mimePool,[full,filename,gate=visual,ticket]{if(!gate->admits(ticket))return QString();QMimeDatabase db;auto ext=db.mimeTypeForFile(filename,QMimeDatabase::MatchExtension);QByteArray bytes(16384,Qt::Uninitialized);const auto path=QFile::encodeName(full);bytes.resize(myfm_read_prefix(reinterpret_cast<const uint8_t*>(path.constData()),path.size(),reinterpret_cast<uint8_t*>(bytes.data()),bytes.size()));if(bytes.isEmpty())return ext.name();auto content=db.mimeTypeForData(bytes);bool text=content.inherits("text/plain")||content.name()=="application/x-zerosize";if(text&&(ext.inherits("text/plain")||ext.name().startsWith("text/")||QStringList{"application/json","application/xml","application/javascript","application/x-shellscript","application/toml"}.contains(ext.name())))return ext.name();if(content.name()=="application/octet-stream"){if(bytes.contains('\0')&&ext.inherits("text/plain"))return content.name();return ext.name();}return content.name();}));}
+ self->refillMime();});w->setFuture(QtConcurrent::run(&mimePool,[full,filename,gate=visual,ticket]{if(!gate->admits(ticket))return QString();QMimeDatabase db;auto ext=db.mimeTypeForFile(filename,QMimeDatabase::MatchExtension);QByteArray bytes(16384,Qt::Uninitialized);const auto path=QFile::encodeName(full);bytes.resize(myfm_read_prefix(reinterpret_cast<const uint8_t*>(path.constData()),path.size(),reinterpret_cast<uint8_t*>(bytes.data()),bytes.size()));if(bytes.isEmpty())return ext.name();return MyfmFileIcon::refine(ext,db.mimeTypeForData(bytes),bytes);}));}
  Snapshot dataSet;bool hidden=false;int col=0;Qt::SortOrder order=Qt::AscendingOrder;quint64 revision=0,editEpoch_=0;
  MyfmTransition*transition=nullptr;const Snapshot*pending=nullptr;bool applying=false,sourceLoading=false,mutationAllowed=true;
  struct SortSpec{bool hidden;int column;bool descending;friend bool operator==(const SortSpec&,const SortSpec&)=default;};
@@ -3034,7 +3034,7 @@ public:
    auto*cutAction=add(&menu,"Cut","edit-cut","Ctrl+X",[this]{operation("cut");});cutAction->setEnabled(mtpMoveRows(movable));cutAction->setToolTip("Moving requires regular files with known sizes and delete access. Copy folders, then separately confirm deletion.");
    auto*copyAction=add(&menu,"Copy","edit-copy","Ctrl+C",[this]{operation("copy");});copyAction->setEnabled(!files.isEmpty());copyAction->setToolTip("Copy device files or complete folder trees");
   }
-  if(compatiblePaste(path,QApplication::clipboard()->mimeData()))add(&menu,"Paste","edit-paste","Ctrl+V",[this]{operation("paste");});
+  if(contextPasteAvailable(path,QApplication::clipboard()->mimeData()))add(&menu,"Paste","edit-paste","Ctrl+V",[this]{operation("paste");});
   if(writable&&safeItem&&mtpSelectionRows(true,false).size()==1)add(&menu,"Rename","edit-rename","F2",[this]{operation("rename");});
   // Upload via ordinary file-manager Paste or drag/drop from a local tab.
   // Do not route the MTP context menu through external file selectors.
@@ -3091,7 +3091,7 @@ public:
    });probe->setFuture(inspection);
   }if(!clicked.isEmpty()&&archiveFile(clicked)){add(&menu,"Browse Archive","package-x-generic","",[this,clicked]{browseArchive(clicked);});add(&menu,"Extract Archive","package-x-generic","",[this,clicked]{extractArchive(archiveRoot(clicked));});const auto expected=trashActionIdentity(clicked);add(&menu,"Extract and Trash","user-trash","",[this,clicked,expected]{extractArchive(archiveRoot(clicked),true,false,expected);})->setEnabled(!expected.isEmpty());}}if(folder){add(&menu,"Open in New Tab","tab-new","",[this,target]{addTab(target);});if(local)add(&menu,"Open in New Window","window-new","",[this,target]{openWindow(target);});}menu.addSeparator();}
  if(local&&!item){auto*create=menu.addMenu(menuIcon("list-add",QStyle::SP_FileDialogNewFolder),"Create New");add(create,"Folder","folder-new","Ctrl+Shift+N",[this]{operation("mkdir");});add(create,"Text File","document-new","",[this]{const auto parent=path;const auto requestGeneration=generation,tab=activeTabIdentity();bool ok=false;auto n=askFileName(this,"New file","File name",QStringLiteral("New File.txt"),QStringLiteral("Create"),&ok);if(!ok)return;if(n.isEmpty()||n.contains('/')||n=="."||n==".."||n.contains(QChar(0))){showOperationError("Invalid filename");return;}if(!stableRows()||path!=parent||generation!=requestGeneration||activeTabIdentity()!=tab)return;job({"new-file",QDir(parent).filePath(n)},[this](auto){refresh();});});}
- if(item){if(local)add(&menu,"Cut","edit-cut","Ctrl+X",[this]{operation("cut");});add(&menu,"Copy","edit-copy","Ctrl+C",[this]{operation("copy");});}if(compatiblePaste(path,QApplication::clipboard()->mimeData()))add(&menu,"Paste","edit-paste","Ctrl+V",[this]{operation("paste");});if(local&&item)add(&menu,"Rename","edit-rename","F2",[this]{operation("rename");});
+ if(item){if(local)add(&menu,"Cut","edit-cut","Ctrl+X",[this]{operation("cut");});add(&menu,"Copy","edit-copy","Ctrl+C",[this]{operation("copy");});}if(contextPasteAvailable(path,QApplication::clipboard()->mimeData()))add(&menu,"Paste","edit-paste","Ctrl+V",[this]{operation("paste");});if(local&&item)add(&menu,"Rename","edit-rename","F2",[this]{operation("rename");});
  if(!item){menu.addSeparator();auto*sort=menu.addMenu(menuIcon("view-sort-ascending"),"Sort By");const QStringList sortIcons{"sort-name","view-statistics","view-calendar-day"};for(auto pair:QList<QPair<QString,int>>{{"Name",0},{"Size",1},{"Modified",2}})add(sort,pair.first,sortIcons.at(pair.second),"",[this,pair]{model.changeSortPreference(pair.second,Qt::AscendingOrder);});}
  if(local&&(!item||folder)){
   menu.addSeparator();add(&menu,"Open Terminal Here","utilities-terminal","",[this,target]{job({"terminal",target});});
@@ -6956,6 +6956,41 @@ if(app.arguments().contains("--context-launch-test"))QTimer::singleShot(400,&w,[
  auto until=[&](auto pred){QElapsedTimer elapsed;elapsed.start();while(!pred()&&elapsed.elapsed()<6000){QEventLoop loop;QTimer::singleShot(15,&loop,&QEventLoop::quit);loop.exec();}return pred();};
  if(!until([&]{return find(folderName).isValid()&&find(first).isValid()&&find(second).isValid();})){app.exit(223);return;}
  auto folder=find(folderName),current=find(first),other=find(second);const auto target=QDir(directory).filePath(folderName);
+ // Deliver normal right-button and context events to the viewport, not
+ // customContextMenuRequested itself. A clipboard owner may offer a URI
+ // format while delaying or refusing the bytes until an actual Paste.
+ struct LazyContextClipboard final:QMimeData{
+  mutable int reads=0;
+  QVariant retrieveData(const QString&format,QMetaType type)const override{
+   ++reads;return QMimeData::retrieveData(format,type);
+  }
+ };
+ auto*lazy=new LazyContextClipboard;lazy->setData("text/uri-list","not a valid URI");
+ QApplication::clipboard()->setMimeData(lazy);
+ auto contextInput=[&](QPoint point,bool onItem){
+  bool seen=false;QTimer inspect;inspect.setSingleShot(true);
+  QObject::connect(&inspect,&QTimer::timeout,&w,[&]{
+   auto*m=w.findChild<QMenu*>("fileContextMenu");if(!m||!m->isVisible())return;
+   bool paste=false,expected=false;for(auto*a:m->actions()){
+    paste|=a->text()=="Paste"&&a->isVisible();
+    expected|=a->text()==(onItem?"Open":"Sort By")&&a->isVisible();
+   }
+   seen=paste&&expected;m->close();
+  });
+  const auto global=g->viewport()->mapToGlobal(point);
+  QMouseEvent press(QEvent::MouseButtonPress,point,global,Qt::RightButton,Qt::RightButton,Qt::NoModifier);
+  QApplication::sendEvent(g->viewport(),&press);
+  QMouseEvent release(QEvent::MouseButtonRelease,point,global,Qt::RightButton,Qt::NoButton,Qt::NoModifier);
+  QApplication::sendEvent(g->viewport(),&release);
+  inspect.start(0);QContextMenuEvent context(QContextMenuEvent::Mouse,point,global);
+  QApplication::sendEvent(g->viewport(),&context);inspect.stop();
+  return seen;
+ };
+ g->scrollTo(current);auto empty=g->viewport()->rect().bottomRight()-QPoint(4,4);
+ if(g->indexAt(empty).isValid()||!contextInput(g->visualRect(current).center(),true)||
+    !contextInput(empty,false)||lazy->reads){fprintf(stderr,"CONTEXT_INPUT FAIL clipboard reads=%d\n",lazy->reads);app.exit(230);return;}
+ QApplication::clipboard()->clear();
+ fprintf(stderr,"CONTEXT_INPUT PASS item and empty viewport right-button/context events with lazy clipboard, no payload read\n");
  g->selectionModel()->setCurrentIndex(current,QItemSelectionModel::ClearAndSelect);
  g->selectionModel()->select(folder,QItemSelectionModel::Select);g->selectionModel()->select(other,QItemSelectionModel::Select);
  auto trigger=[&](const QModelIndex&i,const QString&name){

@@ -210,6 +210,12 @@
   for(const auto*type:{archiveClipboardMime,trashClipboardMime})if(m->hasFormat(type)){auto rows=QJsonDocument::fromJson(m->data(type)).array();if(rows.isEmpty())return false;for(const auto&v:rows)if(!v.isObject()||v.toObject().isEmpty())return false;return true;}
   return !localClipboardFiles(m).isEmpty();
  }
+ bool contextPasteAvailable(const QString&dest,const QMimeData*m)const{
+  if(mtpBusy||activeUsage())return false;
+  const bool local=dest.startsWith('/'),device=dest.startsWith("mtp:/")&&mtpValidDestination(dest);
+  return MyfmContextClipboard::mayOffer(m,local,device,ownsMtpClipboardObject(m),
+    mtpClipboardMime,MtpClipboardCapability::mime,archiveClipboardMime,trashClipboardMime);
+ }
  void reconcileMtpCutClipboard(const std::shared_ptr<MtpGetWork>&work){
   if(!work->moving||!work->ownedCut||!mtp||mtp->token()!=work->token||clipboardGeneration!=work->clipboardReceipt||
      ownedMtpClipboard!=work->payload)return;
