@@ -527,10 +527,19 @@ class MainActivity : AppCompatActivity() {
         render()
     }
 
-    internal fun resetAppearance() {
-        list.adapter = rows
-        web?.let { content.removeView(it); it.destroy() }
-        web = null
+    internal fun applyPresentationSettings(previous: MailPresentation, current: MailPresentation) {
+        if (previous.rows != current.rows) {
+            // All native row views are still recycled by their exact recipe;
+            // preserve the list owner, selection and visible anchor instead
+            // of replacing the adapter for a changed preview or swipe policy.
+            val first = list.firstVisiblePosition
+            val top = list.getChildAt(0)?.top
+            rows.notifyDataSetChanged()
+            if (top != null && first in 0 until rows.count)
+                list.setSelectionFromTop(first, top - list.paddingTop)
+        }
+        if (previous.fontPercent != current.fontPercent)
+            web?.applyMessageTextSize(current.fontPercent)
     }
 
     private fun admitReaderAction(page: JSONObject, row: JSONObject): Boolean {
@@ -889,17 +898,18 @@ class MainActivity : AppCompatActivity() {
                 }
                 else -> null
             }
-            val gestures = mailSettings.left to mailSettings.right
-            val row = (convert as? NativeMessageItemView)?.takeIf { it.unified == unified && it.tag == gestures } ?: NativeMessageItemView(
+            val prefs = mailSettings
+            val recipe = prefs.rowPresentation()
+            val row = (convert as? NativeMessageItemView)?.takeIf { it.unified == unified && it.tag == recipe } ?: NativeMessageItemView(
                 this@MainActivity, palette, backgrounds,
                 onOpen = { if (selection.isEmpty()) model.send("read", it) else toggle(it) },
                 onSelect = ::toggle,
                 onStar = { model.send("star", it) },
                 onSeen = { model.send("seen", it) },
-                showAvatar = true, senderFirst = mailSettings.senderAboveSubject,
-                previewLines = mailSettings.previewLines, swipe = mailSettings.swipe, unified = unified,
-                swipeLeft = swipe(gestures.first), swipeRight = swipe(gestures.second),
-            ).also { it.tag = gestures }
+                showAvatar = true, senderFirst = prefs.senderAboveSubject,
+                previewLines = recipe.previewLines, swipe = recipe.swipe, unified = unified,
+                swipeLeft = swipe(recipe.left), swipeRight = swipe(recipe.right),
+            ).also { it.tag = recipe }
             val item = items[position]
             val binding = projection.actionBinding(item)
             val message = NativeMessageItemView.Message(

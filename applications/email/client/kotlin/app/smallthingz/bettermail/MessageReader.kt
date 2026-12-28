@@ -203,8 +203,13 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     // Main-thread receipt of the exact visually committed WebView document.
     private var committedDocument: Document? = null
 
-    private val textScale = ui.mailSettings.fontPercent / 100f
-    private val text = NativeText(ui, colors.pageControls, NativeTextStyle(16f * textScale, 24f * textScale)).apply {
+    private var messageFontPercent = ui.mailSettings.fontPercent
+    private fun messageTextStyle(): NativeTextStyle {
+        val scale = messageFontPercent / 100f
+        return NativeTextStyle(16f * scale, 24f * scale)
+    }
+    private fun messageTextZoom() = (resources.configuration.fontScale * messageFontPercent).toInt()
+    private val text = NativeText(ui, colors.pageControls, messageTextStyle()).apply {
         setTextColor(colors.onSurface)
         setTextIsSelectable(true)
         breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
@@ -218,6 +223,14 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     private val browserLease = RendererLease<WebView>()
     private val browser get() = browserLease.current
+    internal fun applyMessageTextSize(percent: Int) {
+        if (messageFontPercent == percent) return
+        messageFontPercent = percent
+        text.applyStyle(messageTextStyle())
+        // Chromium can reflow its retained document. Do not replace the
+        // renderer, body receipt, image consent, or committed link owner.
+        browser?.settings?.textZoom = messageTextZoom()
+    }
     private fun createBrowser() = WebView(ui).apply {
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -230,7 +243,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             domStorageEnabled = false
             builtInZoomControls = true
             displayZoomControls = false
-            textZoom = (resources.configuration.fontScale * ui.mailSettings.fontPercent).toInt()
+            textZoom = messageTextZoom()
         }
         setOnScrollChangeListener { _, _, y, _, _ ->
             if (browser === this && isVisible && alpha > 0f) header.translationY = -y.toFloat()

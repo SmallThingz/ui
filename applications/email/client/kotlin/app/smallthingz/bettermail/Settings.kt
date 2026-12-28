@@ -17,6 +17,13 @@ import smallthingz.ui.common.ToggleRow
 import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.*
 
+// One effective rendering recipe, independent of the storage defaults or
+// number of preference changes while a settings page is open.
+internal data class MailRowPresentation(val previewLines: Int, val left: Int, val right: Int) {
+    val swipe get() = left != 0 || right != 0
+}
+internal data class MailPresentation(val rows: MailRowPresentation, val fontPercent: Int)
+
 internal class MailSettings(context: Context) {
     private val store = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
     val previewLines get() = if (store.getBoolean("preview", store.getInt("lines", 1) > 0)) 1 else 0
@@ -27,8 +34,24 @@ internal class MailSettings(context: Context) {
     val swipe get() = left != 0 || right != 0
     val fontPercent get() = store.getInt("font", 100).coerceIn(80, 160)
     val nightMode get() = store.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-    fun set(key: String, value: Int) = store.edit().putInt(key, value).apply()
-    fun set(key: String, value: Boolean) = store.edit().putBoolean(key, value).apply()
+    fun rowPresentation() = MailRowPresentation(previewLines, left, right)
+    fun presentation() = MailPresentation(rowPresentation(), fontPercent)
+    fun set(key: String, value: Int) {
+        val current = when (key) {
+            "font" -> fontPercent
+            "left" -> left
+            "right" -> right
+            "theme" -> nightMode
+            "pageOrder" -> pageOrder.ordinal
+            else -> if (store.contains(key)) store.getInt(key, value) else null
+        }
+        if (current != value) store.edit().putInt(key, value).apply()
+    }
+    fun set(key: String, value: Boolean) {
+        val current = if (key == "preview") previewLines > 0
+            else if (store.contains(key)) store.getBoolean(key, value) else null
+        if (current != value) store.edit().putBoolean(key, value).apply()
+    }
 }
 
 internal val Context.mailSettings get() = MailSettings(this)
@@ -45,7 +68,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     val body = column()
     val search = if (connectionRows == null) SettingsSearch(this, body) else null
     val cleanup = mutableListOf<AutoCloseable>()
-    var changed = false
+    val originalPresentation = prefs.presentation()
     val recipe = appearance.groupSurfaces.settingsGroup
     fun group() = SettingsSection(body.context, colors, recipe).also {
         body.addView(it.view, -1, -2)
@@ -63,7 +86,6 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         control = ToggleRow(body.context, state, controls) { value ->
             if (body.isAttachedToWindow) {
                 prefs.set(key, value)
-                changed = true
                 control.bind(state.copy(checked = value), controls)
             }
         }
@@ -80,7 +102,6 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         lateinit var field: DropdownField<Int>
         field = dropdowns.field(body.context, content) { selected ->
             prefs.set(key, selected)
-            changed = true
             field.bind(content.copy(selected = selected))
         }
         cleanup += field
@@ -157,7 +178,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     }) {
         search?.close()
         cleanup.asReversed().forEach { it.close() }
-        if (changed && !isDestroyed && !isFinishing) resetAppearance()
+        if (!isDestroyed && !isFinishing) applyPresentationSettings(originalPresentation, prefs.presentation())
     }
     search?.attach()
 }
