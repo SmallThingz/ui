@@ -204,7 +204,7 @@ class MainActivity : AppCompatActivity() {
     internal fun pickFile() = attach.launch(arrayOf("*/*"))
 
     private val centeralPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) lifecycleScope.launch { runCatching { model.synchronizeCredentials() } }
+        if (granted) model.synchronizeCredentialsEventually()
     }
 
     private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
