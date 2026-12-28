@@ -128,7 +128,7 @@ def main():
     args = parser.parse_args()
     changed = []
     for name, data in outputs().items():
-        path = APP_ROOT / name
+        path = ROOT / name
         if path.is_file() and path.read_bytes() == data:
             continue
         changed.append(name)

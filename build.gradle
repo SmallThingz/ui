@@ -21,7 +21,23 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; freeCompilerArgs.add('-jvm-default=no-compatibility') } }
+// Consumers may opt into their own application source roots; the standalone/default
+// library still exports every application. Validate names rather than silently dropping
+// a misspelled dependency. Keep the original canonical directory ordering.
+// The shared library's full cross-application test suite uses uiApplications=all.
 def applicationRoots = file('applications').listFiles().findAll { it.isDirectory() }.sort { it.name }
+def requestedApplicationRoots = providers.gradleProperty('uiApplications').orNull
+def selectedApplicationRoots = requestedApplicationRoots != null && requestedApplicationRoots.trim() != 'all'
+def applicationRootError = null
+if (selectedApplicationRoots) {
+    def names = requestedApplicationRoots.split(',', -1).collect { it.trim() }
+    def known = applicationRoots.collect { it.name }.toSet()
+    if (names.any { it.isEmpty() } || names.toSet().size() != names.size() || names.any { !known.contains(it) }) {
+        applicationRootError = "Invalid uiApplications '${requestedApplicationRoots}'; choose 'all' or distinct application roots from ${known.sort().join(', ')}"
+    } else {
+        applicationRoots = applicationRoots.findAll { names.contains(it.name) }
+    }
+}
 android {
     namespace = 'smallthingz.ui'
     compileSdk = 37
@@ -55,6 +71,30 @@ android {
         }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+}
+// Fail in configuration, but after completing the Android DSL so AGP does not
+// add a misleading missing-compileSdk diagnostic to a valid selection error.
+if (applicationRootError != null) throw new GradleException(applicationRootError)
+if (selectedApplicationRoots) {
+    // Core tests intentionally exercise several application reference surfaces. Do not
+    // silently drop those tests, or let an opt-in consumer pay for a doomed test compile.
+    def selectedTestMessage = 'Shared UI tests require -PuiApplications=all; run the consumer app test task explicitly for a selected build.'
+    def isSharedTestTask = { name ->
+        name == 'check' || name.startsWith('test') || name.contains('UnitTest') || name.contains('AndroidTest')
+    }
+    def requestedSharedTests = gradle.startParameter.taskNames.any { requested ->
+        def split = requested.lastIndexOf(':')
+        if (split < 0) return isSharedTestTask(requested)
+        def taskName = requested.substring(split + 1)
+        def taskProject = requested.substring(0, split)
+        if (!taskProject.startsWith(':')) taskProject = ':' + taskProject
+        taskProject == project.path && isSharedTestTask(taskName)
+    }
+    if (requestedSharedTests) throw new GradleException(selectedTestMessage)
+    // Also refuse indirect or abbreviated task admission at the first shared test task.
+    tasks.configureEach {
+        if (isSharedTestTask(name)) doFirst { throw new GradleException(selectedTestMessage) }
+    }
 }
 dependencies {
     implementation 'androidx.annotation:annotation:1.9.1'
@@ -161,7 +201,7 @@ tasks.register('verifyReverbBrandPlate', Exec) {
             'components/NativeDefaultColorScheme.kt',
             'graphics/ProceduralNoise.kt'
     })
-    inputs.files(fileTree('applications/reverb/src/main/res') {
+    inputs.files(fileTree('src/main/res') {
         include 'values*/reverb_brand_surface.xml', 'drawable*/reverb_brand_*'
     })
 }
