@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +50,8 @@ class NativeDetailCardNarrowHostTest {
             independentAccessory=true,inputRoot={root},style=style,reservedBodyText=status)
         root.addView(row,FrameLayout.LayoutParams(-1,-2))
         val leaf = manage.visual
+        val semantics = row.mergedRowAccessibility
+        val role = semantics.roleView
         for (direction in listOf(View.LAYOUT_DIRECTION_LTR,View.LAYOUT_DIRECTION_RTL)) {
             row.layoutDirection = direction
             var wide: List<Rect>? = null
@@ -56,6 +59,10 @@ class NativeDetailCardNarrowHostTest {
                 row.bindPermission("Permission",status,false,status,theme.palette)
                 layout(root,width)
                 assertEquals(direction,row.layoutDirection)
+                assertSame(semantics,row.mergedRowAccessibility)
+                assertSame(role,semantics.roleView)
+                assertEquals(listOf(row.getChildAt(1),row.getChildAt(2),manage),semantics.sourceOrderedChildren())
+                assertEquals(status,ViewCompat.getStateDescription(row))
                 val current = verify(row,marker.view,manage,width,48)
                 assertSame(leaf,manage.visual)
                 assertInside(row,glyph)
@@ -69,7 +76,15 @@ class NativeDetailCardNarrowHostTest {
                 assertEquals("Reserved pending body geometry survives status changes",before,row.height)
                 assertEquals(current,verify(row,marker.view,manage,width,48))
                 assertFalse(row.canRequestNow)
+                assertEquals(listOf(row.getChildAt(1),manage),semantics.sourceOrderedChildren())
+                assertEquals("Allowed",ViewCompat.getStateDescription(row))
                 if(width>=40) {
+                    val node=checkNotNull(row.createAccessibilityNodeInfo())
+                    try {
+                        assertEquals("Permission",node.contentDescription.toString())
+                        assertEquals("Allowed",node.stateDescription.toString())
+                        assertFalse(node.isClickable)
+                    } finally { node.recycle() }
                     val old=requested
                     val bounds=relative(root,leaf)
                     tap(root,bounds.exactCenterX(),bounds.exactCenterY())
@@ -93,6 +108,8 @@ class NativeDetailCardNarrowHostTest {
         root.addView(row,FrameLayout.LayoutParams(-1,-2))
         val marker=row.getChildAt(0)
         val toggle=row.getChildAt(3) as NativeMaterialSwitchView
+        val semantics=row.mergedRowAccessibility
+        val role=semantics.roleView
         for(direction in listOf(View.LAYOUT_DIRECTION_LTR,View.LAYOUT_DIRECTION_RTL)){
             row.layoutDirection=direction
             var wide: List<Rect>?=null
@@ -100,6 +117,12 @@ class NativeDetailCardNarrowHostTest {
                 layout(root,width)
                 val geometry=verify(row,marker,toggle,width,52)
                 assertSame(toggle,row.getChildAt(3))
+                assertSame(semantics,row.mergedRowAccessibility)
+                assertSame(role,semantics.roleView)
+                assertEquals(listOf(row.getChildAt(1),row.getChildAt(2)),semantics.sourceOrderedChildren())
+                assertEquals(activity.getString(smallthingz.ui.R.string.state_on),ViewCompat.getStateDescription(row))
+                assertEquals(row.width,role.width)
+                assertEquals(row.height,role.height)
                 assertEquals(minOf(32,width),toggle.height)
                 if(width==320){if(wide==null)wide=geometry else assertEquals(wide,geometry)}
                 if(width>=40){
