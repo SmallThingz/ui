@@ -212,5 +212,6 @@ class NativeCompactStatusSlot(
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyGeometry()
+        bar?.refreshDisplayDensity(resources.displayMetrics.density)
     }
 }

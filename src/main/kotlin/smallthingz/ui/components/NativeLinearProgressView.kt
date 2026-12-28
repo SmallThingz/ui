@@ -53,9 +53,23 @@ abstract class NativeLinearProgressView internal constructor(
         if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
     }
 
+    private fun updateDensity(value: Float): Boolean {
+        if (density == value) return false
+        density = value
+        return true
+    }
+
+    // A retained host can receive a configuration change without another
+    // progress sample. Update the physical geometry without retargeting
+    // either colour or operation motion.
+    internal fun refreshDisplayDensity(value: Float) {
+        if (!updateDensity(value)) return
+        requestLayout()
+        invalidate()
+    }
+
     protected fun bindAppearance(indicatorColor: Int, trackColor: Int, density: Float): Boolean {
-        val densityChanged = this.density != density
-        this.density = density
+        val densityChanged = updateDensity(density)
         colors.retarget(indicatorColor, trackColor)
         return densityChanged
     }
