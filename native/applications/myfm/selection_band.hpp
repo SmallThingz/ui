@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include "drag_appearance.hpp"
+#include "primary_pointer_activation.hpp"
 #include <functional>
 #include <utility>
 
@@ -50,6 +51,10 @@ protected:
             }
         }
         QTreeView::mousePressEvent(event);
+    }
+    void mouseDoubleClickEvent(QMouseEvent*event)override{
+        if(MyfmPrimaryPointer::suppress(event))return;
+        QTreeView::mouseDoubleClickEvent(event);
     }
     void mouseMoveEvent(QMouseEvent*event)override{
         if(bandCancelled){

@@ -211,7 +211,7 @@
   return !localClipboardFiles(m).isEmpty();
  }
  bool contextPasteAvailable(const QString&dest,const QMimeData*m)const{
-  if(mtpBusy||activeUsage())return false;
+  if(activeUsage())return false;
   const bool local=dest.startsWith('/'),device=dest.startsWith("mtp:/")&&mtpValidDestination(dest);
   return MyfmContextClipboard::mayOffer(m,local,device,ownsMtpClipboardObject(m),
     mtpClipboardMime,MtpClipboardCapability::mime,archiveClipboardMime,trashClipboardMime);

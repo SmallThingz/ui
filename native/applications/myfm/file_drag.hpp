@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include "drag_appearance.hpp"
+#include "primary_pointer_activation.hpp"
 #include "portal_drag_transfer.hpp"
 #include <QtConcurrent>
 #include <QLocalServer>
@@ -138,6 +139,7 @@ protected:
         QListView::mousePressEvent(event);
     }
     void mouseDoubleClickEvent(QMouseEvent*event)override{
+        if(MyfmPrimaryPointer::suppress(event)){forgetClick();return;}
         clearBand();forgetClick();QListView::mouseDoubleClickEvent(event);
     }
     void mouseMoveEvent(QMouseEvent *event) override {
