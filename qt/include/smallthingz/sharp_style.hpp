@@ -30,16 +30,17 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
   return ChromePalette::color(p, group, ChromePalette::Region::Chrome);
  }
  static constexpr int pad=7,iconSize=16,iconGap=4,arrowWidth=12,checkWidth=15;
- static QPalette::ColorGroup menuGroup(const QStyleOption &o){
-  return o.state&State_Enabled?o.palette.currentColorGroup():QPalette::Disabled;
+ static QPalette::ColorGroup menuGroup(const QStyleOption &o,const QWidget*w){
+  // An individual disabled QAction changes its option palette, not the menu surface.
+  return w?w->palette().currentColorGroup():o.palette.currentColorGroup();
  }
- static QColor menuSurface(const QStyleOption &o){
+ static QColor menuSurface(const QStyleOption &o,const QWidget*w){
   // Popup menus can inherit a local chrome Window role; always start from
   // native application colors to avoid accumulating tints through submenus.
-  return smallthingz::ChromePalette::color(qApp->palette(),menuGroup(o),smallthingz::ChromePalette::Region::Chrome);
+  return smallthingz::ChromePalette::color(qApp->palette(),menuGroup(o,w),smallthingz::ChromePalette::Region::Chrome);
  }
- static void menuFrame(const QStyleOption &o,QPainter *p){
-  const auto edge=smallthingz::ChromePalette::mix(menuSurface(o),o.palette.color(menuGroup(o),QPalette::WindowText),.13);
+ static void menuFrame(const QStyleOption &o,QPainter *p,const QWidget*w){
+  const auto edge=smallthingz::ChromePalette::mix(menuSurface(o,w),o.palette.color(menuGroup(o,w),QPalette::WindowText),.13);
   p->save();p->setPen(edge);p->setBrush(Qt::NoBrush);p->drawRect(o.rect.adjusted(0,0,-1,-1));p->restore();
  }
  static bool menu(const QStyleOption*o,const QWidget*w){return qobject_cast<const QMenu*>(w)||qstyleoption_cast<const QStyleOptionMenuItem*>(o);}
@@ -126,7 +127,7 @@ public:
  }
  void drawPrimitive(PrimitiveElement element,const QStyleOption*o,QPainter*p,const QWidget*w=nullptr)const override{
   if(o&&element==PE_PanelMenuBar){p->fillRect(o->rect,o->palette.window());return;}
-  if(o&&menu(o,w)){if(element==PE_PanelMenu){p->fillRect(o->rect,menuSurface(*o));menuFrame(*o,p);return;}if(element==PE_FrameMenu){menuFrame(*o,p);return;}}
+  if(o&&menu(o,w)){if(element==PE_PanelMenu){p->fillRect(o->rect,menuSurface(*o,w));menuFrame(*o,p,w);return;}if(element==PE_FrameMenu){menuFrame(*o,p,w);return;}}
   QProxyStyle::drawPrimitive(element,o,p,w);
  }
  void drawComplexControl(ComplexControl control,const QStyleOptionComplex*o,QPainter*p,const QWidget*w=nullptr)const override{
@@ -155,13 +156,15 @@ public:
    tabShape(*t,p);if(element==CE_TabBarTab)QProxyStyle::drawControl(CE_TabBarTabLabel,o,p,w);return;
   }
   if(o&&element==CE_MenuBarEmptyArea){p->fillRect(o->rect,o->palette.window());return;}
-  if(o&&element==CE_MenuEmptyArea&&menu(o,w)){p->fillRect(o->rect,menuSurface(*o));return;}
+  if(o&&element==CE_MenuEmptyArea&&menu(o,w)){p->fillRect(o->rect,menuSurface(*o,w));return;}
   if(element!=CE_MenuItem){QProxyStyle::drawControl(element,o,p,w);return;}
   auto*m=qstyleoption_cast<const QStyleOptionMenuItem*>(o);if(!m){QProxyStyle::drawControl(element,o,p,w);return;}
   const auto r=m->rect;const bool enabled=m->state&State_Enabled,selected=enabled&&(m->state&State_Selected);
-  const auto group=menuGroup(*m);
-  p->save();p->setClipRect(r,Qt::IntersectClip);p->fillRect(r,selected?smallthingz::ChromePalette::mix(menuSurface(*m),m->palette.color(group,QPalette::Highlight),.32):menuSurface(*m));
-  if(m->menuItemType==QStyleOptionMenuItem::Separator){auto line=m->palette.color(group,QPalette::Mid);line.setAlpha(120);p->setPen(line);p->drawLine(r.left()+pad,r.center().y(),r.right()-pad,r.center().y());p->restore();return;}
+  const auto popupGroup=menuGroup(*m,w);
+  const auto group=enabled?popupGroup:QPalette::Disabled;
+  const auto surface=menuSurface(*m,w);
+  p->save();p->setClipRect(r,Qt::IntersectClip);p->fillRect(r,selected?smallthingz::ChromePalette::mix(surface,m->palette.color(group,QPalette::Highlight),.32):surface);
+  if(m->menuItemType==QStyleOptionMenuItem::Separator){auto line=m->palette.color(popupGroup,QPalette::Mid);line.setAlpha(120);p->setPen(line);p->drawLine(r.left()+pad,r.center().y(),r.right()-pad,r.center().y());p->restore();return;}
   if(m->menuItemType!=QStyleOptionMenuItem::Normal&&m->menuItemType!=QStyleOptionMenuItem::DefaultItem&&m->menuItemType!=QStyleOptionMenuItem::SubMenu){p->restore();QProxyStyle::drawControl(element,o,p,w);return;}
   const auto fg=m->palette.color(group,QPalette::WindowText);
   const auto vr=[&](QRect a){return visualRect(m->direction,r,a);};

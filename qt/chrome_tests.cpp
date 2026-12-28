@@ -77,6 +77,48 @@ static void verifySharpScrollPaint(QApplication &app, smallthingz::SharpMenuStyl
     qInfo("SMALLTHINGZ_QT_SHARP_SCROLL_PAINT_PASS");
 }
 
+static void verifyUniformMenuSurface(QApplication &app)
+{
+    const auto original=app.palette();
+    // Actual menu paint: use deliberately distinct Disabled surfaces to expose
+    // accidental per-action background ownership in either light or dark mode.
+    for (const bool dark : {false,true}) {
+        auto palette=original;
+        const QColor background=dark?QColor(36,40,44):QColor(228,232,236);
+        const QColor disabledBackground=dark?QColor(78,82,86):QColor(190,194,198);
+        const QColor base=dark?QColor(12,16,20):QColor(250,252,254);
+        for(const auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) {
+            palette.setColor(group,QPalette::Base,base);
+            palette.setColor(group,QPalette::Window,group==QPalette::Disabled?disabledBackground:background);
+            palette.setColor(group,QPalette::WindowText,dark?Qt::white:Qt::black);
+        }
+        app.setPalette(palette);
+        QMenu menu;
+        auto* enabled=menu.addAction("Enabled");
+        auto* disabled=menu.addAction("Disabled");
+        disabled->setEnabled(false);
+        auto* separator=menu.addSeparator();
+        menu.addAction("Another");
+        menu.resize(menu.sizeHint());
+        menu.setActiveAction(nullptr);
+        const auto pixmap=menu.grab();
+        const auto image=pixmap.toImage();
+        const auto dpr=pixmap.devicePixelRatio();
+        const auto expected=smallthingz::ChromePalette::color(palette,menu.palette().currentColorGroup(),
+            smallthingz::ChromePalette::Region::Chrome);
+        CHECK(expected!=disabledBackground);
+        for(auto* action:{enabled,disabled,separator}) {
+            const auto row=menu.actionGeometry(action);
+            CHECK(!row.isEmpty());
+            const QPoint sample(qFloor((row.left()+3.5)*dpr),qFloor((row.center().y()+.5)*dpr)); // before glyph, text and separator line
+            CHECK(image.rect().contains(sample));
+            CHECK(image.pixelColor(sample).rgba()==expected.rgba());
+        }
+    }
+    app.setPalette(original);
+    qInfo("SMALLTHINGZ_QT_MENU_SURFACE_PASS");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -137,4 +179,5 @@ int main(int argc, char **argv)
     CHECK(style->hitTestComplexControl(QStyle::CC_ScrollBar, &opt, rect.center(), &scroll)
           == QStyle::SC_ScrollBarSlider);
     verifySharpScrollPaint(app, style);
+    verifyUniformMenuSurface(app);
 }
