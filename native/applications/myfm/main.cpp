@@ -4959,7 +4959,7 @@ public:
  int mtpPreviewFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_PREVIEW_MODE"),receipt=qEnvironmentVariable("MYFM_MTP_PREVIEW_OPENED");
-  if(qApp->platformName()!="offscreen"||root.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1"||!receipt.startsWith(scratch+"/")||(mode!="good"&&mode!="bad"&&mode!="stale"))return 850;
+  if(qApp->platformName()!="offscreen"||root.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1"||!receipt.startsWith(scratch+"/")||(mode!="good"&&mode!="unknown"&&mode!="zero"&&mode!="bad"&&mode!="stale"))return 850;
   auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<8000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return pred();};
   const QString mount="mtp:/99/1",storage=mount+"/3",folder=storage+"/4";auto at=[&](const QString&route){return path==route&&stableRows()&&mtpListed();};
   if(!until([&]{return at(mount)&&model.findVisibleName("Storage")>=0;}))return 851;activate(model.index(model.findVisibleName("Storage"),0));
@@ -4978,7 +4978,7 @@ public:
   }
   if(!until([&]{return !mtpBusy&&!operationTasks.active();})||QApplication::clipboard()->text()!=sentinel)return 858;
   const auto*terminal=operationTasks.row(task);if(!terminal)return 859;
-  if(mode=="good"){
+  if(mode=="good"||mode=="unknown"||mode=="zero"){
    if(terminal->state!=OperationTasks::State::Completed||!until([&]{return QFileInfo::exists(receipt);}))return 860;
   }else{
    if(mode=="bad"&&terminal->state!=OperationTasks::State::Failed)return 861;

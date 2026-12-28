@@ -184,9 +184,9 @@
   const auto uri=mtpObjectUri(row),name=model.file(row);const auto size=model.fileSize(row);
   if(uri.isEmpty()||!mtpName(name))return;
   QStorageInfo storage(archiveFiles?archiveFiles->path():QDir::tempPath());
-  // An unknown-size get cannot prove the final byte receipt or enforce the
-  // private preview cap. Ordinary Copy retains its unknown-size support.
-  if(!mtpKnownSize(size)||size>8ull*1024*1024*1024||(storage.isValid()&&storage.bytesAvailable()>=0&&size>quint64(storage.bytesAvailable()))){showOperationError("Device file size is unavailable or too large for a verified private preview; use Copy to download it");return;}
+  // Native preview-get enforces the byte ceiling before every write, even
+  // for absent/zero or placeholder size metadata.
+  if(mtpKnownSize(size)&&(size>8ull*1024*1024*1024||(storage.isValid()&&storage.bytesAvailable()>=0&&size>quint64(storage.bytesAvailable())))){showOperationError("Device file is too large for a private preview; use Copy to download it");return;}
   const auto origin=path;const auto scopeGeneration=generation,scopeTab=activeTabIdentity();
   auto current=[this,origin,scopeGeneration,scopeTab]{return !shuttingDown&&stableRows()&&path==origin&&generation==scopeGeneration&&activeTabIdentity()==scopeTab;};
   auto admitted=[this,current]{if(mtpCancelPending){mtpCancelledClean=true;return false;}return current();};
@@ -198,9 +198,9 @@
    const auto directory=QFileInfo(dest).absolutePath();auto parent=std::make_shared<MtpSession::DirectoryPin>(directory);
    if(!parent->matches(directory)){releaseMtpRows(token,rows);endMtpWork(false,"Private device preview directory changed");return;}
    const auto finish=[this,token,rows,parent,directory](QString error={}){releaseMtpRows(token,rows);parent->removeEmptyPrivate(directory);endMtpWork(false,std::move(error));};
-   mtp->request("get",uri,dest,[this,token,origin,current,parent,directory,dest,name,size,finish](QByteArray reply){
-    const auto receipt=QString::fromUtf8(reply).trimmed();
-    if(!mtp||mtp->token()!=token||!parent->matches(directory)||receipt.isEmpty()||mtpLocalIdentity(dest)!=receipt||receipt.split(':').value(4)!=QString::number(size)){finish("Device preview download could not be verified; no application was opened");return;}
+   mtp->request("preview-get",uri,dest,[this,token,origin,current,parent,directory,dest,name,size,finish](QByteArray reply){
+    const auto receipt=QString::fromUtf8(reply).trimmed();bool sizeOk=false;const auto actual=receipt.split(':').value(4).toULongLong(&sizeOk);
+    if(!mtp||mtp->token()!=token||!parent->matches(directory)||receipt.isEmpty()||mtpLocalIdentity(dest)!=receipt||!sizeOk||actual>8ull*1024*1024*1024||(mtpKnownSize(size)&&actual!=size)){finish("Device preview download could not be verified; no application was opened");return;}
     if(mtpCancelPending||!current()){
      if(mtpCancelPending)mtpCancelledClean=true;
      parent->removePrivatePreview(name,receipt);finish();return;
