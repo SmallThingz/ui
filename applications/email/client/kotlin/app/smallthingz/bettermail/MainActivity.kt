@@ -156,22 +156,32 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) editor?.attach(uri)
     }
     private var credentialFilePassword: String? = null
-    private val exportCredentialsFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val password = credentialFilePassword.also { credentialFilePassword = null }
-        if (uri != null) lifecycleScope.launch {
-            runCatching { model.exportCredentials(uri, password) }
-                .onSuccess { notice("Credentials exported") }
-                .onFailure { notice("Could not export credentials") }
+    private fun credentialPickerResult(uri: android.net.Uri?, export: Boolean, encrypted: Boolean) {
+        val passphrase = credentialFilePassword.also { credentialFilePassword = null }
+        if (uri == null) return
+        // The picker can outlive the Activity. Never fall back to plaintext on recreation.
+        if (encrypted && passphrase.isNullOrEmpty()) {
+            notice("File passphrase expired. Choose the file again.")
+            return
+        }
+        lifecycleScope.launch {
+            val password = passphrase.takeIf { encrypted }
+            runCatching {
+                if (export) model.exportCredentials(uri, password) else model.importCredentials(uri, password)
+            }.onSuccess { notice(if (export) "Credentials exported" else "Credentials imported") }
+                .onFailure { notice(if (export) "Could not export credentials" else "Could not import credentials") }
         }
     }
-    private val importCredentialsFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val password = credentialFilePassword.also { credentialFilePassword = null }
-        if (uri != null) lifecycleScope.launch {
-            runCatching { model.importCredentials(uri, password) }
-                .onSuccess { notice("Credentials imported") }
-                .onFailure { notice("Could not import credentials") }
-        }
-    }
+    private fun exportPicker(encrypted: Boolean) = registerForActivityResult(
+        ActivityResultContracts.CreateDocument(if (encrypted) "application/octet-stream" else "application/json")
+    ) { credentialPickerResult(it, true, encrypted) }
+    private fun importPicker(encrypted: Boolean) = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { credentialPickerResult(it, false, encrypted) }
+    private val exportCredentialsFile = exportPicker(false)
+    private val importCredentialsFile = importPicker(false)
+    private val exportEncryptedFile = exportPicker(true)
+    private val importEncryptedFile = importPicker(true)
     internal fun exportCredentials() = exportCredentialsFile.launch("bettermail-credentials.json")
     internal fun importCredentials() = importCredentialsFile.launch(arrayOf("application/json", "application/octet-stream"))
     private enum class CredentialFileField { PASSPHRASE, SIGNER }
@@ -184,8 +194,8 @@ class MainActivity : AppCompatActivity() {
             action = "Continue", submit = {
                 if (password.isNotEmpty()) {
                     credentialFilePassword = password
-                    if (export) exportCredentialsFile.launch("bettermail-credentials.bmcr")
-                    else importCredentialsFile.launch(arrayOf("application/octet-stream", "*/*"))
+                    if (export) exportEncryptedFile.launch("bettermail-credentials.bmcr")
+                    else importEncryptedFile.launch(arrayOf("application/octet-stream", "*/*"))
                     mailbox()
                 }
             }, cleanup = { form.close(); password = "" })
@@ -213,7 +223,7 @@ class MainActivity : AppCompatActivity() {
             CredentialFieldSpec(CredentialFileField.SIGNER,"Centeral signer SHA-256",CredentialKeyboard.TEXT,editable=false),
             CredentialFieldSpec(CredentialFileField.PASSPHRASE,"Sync passphrase",CredentialKeyboard.PASSWORD))
         var password=""
-        val form=CredentialFieldGroup(this,controls,specs){_,text->password=text}
+        val form=CredentialFieldGroup(this,controls,specs){field,text->if(field==CredentialFileField.PASSPHRASE)password=text}
         form.bind(listOf(CredentialFieldState(CredentialFileField.SIGNER,signer),
             CredentialFieldState(CredentialFileField.PASSPHRASE,"")))
         showPage(if(import) "Import credentials from Centeral" else "Sync credentials with Centeral",
@@ -225,7 +235,14 @@ class MainActivity : AppCompatActivity() {
                         if(import) model.importCredentialsFromCenteral(chosen,signer)
                         else model.publishCredentialsToCenteral(chosen,signer)
                     }.onSuccess { notice(if(import) "Credentials imported" else "Encrypted credentials sent to Centeral") }
-                        .onFailure { notice("Could not sync credentials with Centeral") }
+                        .onFailure {
+                            notice(when (it) {
+                                is CenteralFailure -> if (it.kind == CenteralFailureKind.Permission)
+                                    "Review BetterMail access in Centeral, then retry." else it.kind.explanation
+                                is javax.crypto.AEADBadTagException -> "Wrong passphrase or damaged Centeral file"
+                                else -> "Could not sync credentials with Centeral"
+                            })
+                        }
                 }
                 mailbox()
             }
@@ -260,7 +277,13 @@ class MainActivity : AppCompatActivity() {
         } else model.send("mailto", path = link.toString())
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("centeralImportPending", centeralImportPending)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(state: Bundle?) {
+        centeralImportPending = state?.getBoolean("centeralImportPending") == true
         delegate.localNightMode = mailSettings.nightMode
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(state)
