@@ -193,7 +193,12 @@ open class ReverbBrowserPanelSettings(context: Context, private var theme: Rever
     private val apply = browserPanelToolbarAction(context, theme, applyLabel, ReverbIcon.Check) {
         if (!panelClosed && dirty) onPanelAction?.invoke(ReverbBrowserPanelSettingsAction.APPLY)
     }
-    private val draftActions = LinearLayout(context).apply { addView(undo); addView(apply) }
+    // Natural widths remain two 48dp targets; on an impossible narrow
+    // allocation, both retain an equal share instead of starving the last.
+    private val draftActions = LinearLayout(context).apply {
+        addView(undo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(apply, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
     private val groups = LinearLayout(context).apply {
         orientation = VERTICAL
         setPaddingRelative(dp(16), dp(12), dp(16), dp(16))

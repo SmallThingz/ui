@@ -63,9 +63,24 @@ open class NativeCenteredTopBarLayout(
         if (useCompactActions && measureCompactActionsNaturally) {
             val targetHeight = MeasureSpec.makeMeasureSpec(
                 dp(max(toolbarStyle.action.sizeDp, toolbarStyle.action.minimumTargetDp)), MeasureSpec.EXACTLY)
-            navigation.measure(atMost((w - navigationPadding - actionPadding).coerceAtLeast(0)), targetHeight)
-            done.measure(atMost((w - navigationPadding - navigation.measuredWidth - actionPadding).coerceAtLeast(0)),
-                targetHeight)
+            // Ask both sides for their desired width before allocating
+            // space. Sequential AT_MOST measurement with permanent insets
+            // can starve the trailing actions even when all targets fit.
+            navigation.measure(unspecified(), targetHeight)
+            done.measure(unspecified(), targetHeight)
+            val desiredNavigation = navigation.measuredWidth
+            val desiredAction = done.measuredWidth
+            val desired = desiredNavigation.toLong() + desiredAction
+            val inset = min(navigationPadding, ((w.toLong() - desired) / 2).coerceAtLeast(0).toInt())
+            navigationPadding = inset
+            actionPadding = inset
+            if (desired > w) {
+                // No decorative space remains. Allocate the impossible
+                // width proportionately to each side's natural content.
+                val navigationWidth = ((w.toLong() * desiredNavigation + desired / 2) / desired).toInt()
+                navigation.measure(MeasureSpec.makeMeasureSpec(navigationWidth, MeasureSpec.EXACTLY), targetHeight)
+                done.measure(MeasureSpec.makeMeasureSpec(w - navigationWidth, MeasureSpec.EXACTLY), targetHeight)
+            }
         } else if (useCompactActions) {
             val target = dp(toolbarStyle.action.sizeDp)
             // Keep both actual action rectangles disjoint before measuring
@@ -87,8 +102,7 @@ open class NativeCenteredTopBarLayout(
         actionWrapperWidth = min(w, done.measuredWidth + actionPadding)
         val titleMax = (w - navigationWrapperWidth - actionWrapperWidth).coerceAtLeast(0)
         titlePadding = dp(toolbarStyle.centeredPaddingDp)
-        if (useCompactActions && !measureCompactActionsNaturally)
-            titlePadding = min(titlePadding, titleMax / 2)
+        if (useCompactActions) titlePadding = min(titlePadding, titleMax / 2)
         title.measure(atMost((titleMax - titlePadding * 2).coerceAtLeast(0)), childH)
         titleWrapperWidth = min(titleMax, title.measuredWidth + titlePadding * 2)
         val minimumHeight = if (useCompactActions) toolbarStyle.compactHeightPx(density)
@@ -115,11 +129,14 @@ open class NativeCenteredTopBarLayout(
         val navigationY = if (useCompactActions) compactToolbarActionTop(actionRowHeight, navigation.measuredHeight)
             else p.navigationY + yOffset
         navigation.layout(nx, navigationY, nx + navigation.measuredWidth, navigationY + navigation.measuredHeight)
-        val tx = if (useCompactActions && !measureCompactActionsNaturally && titleWrapperWidth == 0) {
-            // An empty middle slot belongs at the shared action boundary,
-            // not outside the viewport due to the ordinary minimum title start.
-            if (rtl) width - navigationWrapperWidth else navigationWrapperWidth
-        } else p.titleX + if (rtl) titleWrapperWidth - title.measuredWidth - titlePadding else titlePadding
+        // At extreme widths the ordinary minimum title start may exceed
+        // the whole remaining middle slot (including an empty one).
+        val titleOuterX = if (useCompactActions) {
+            val leftBoundary = if (rtl) actionWrapperWidth else navigationWrapperWidth
+            val rightBoundary = width - if (rtl) navigationWrapperWidth else actionWrapperWidth
+            p.titleX.coerceIn(leftBoundary, (rightBoundary - titleWrapperWidth).coerceAtLeast(leftBoundary))
+        } else p.titleX
+        val tx = titleOuterX + if (rtl) titleWrapperWidth - title.measuredWidth - titlePadding else titlePadding
         title.layout(tx, p.titleY + yOffset, tx + title.measuredWidth,
             p.titleY + yOffset + title.measuredHeight)
         val ax = p.actionX + if (rtl) actionWrapperWidth - done.measuredWidth else 0
