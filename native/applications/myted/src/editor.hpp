@@ -2,6 +2,7 @@
 #include "highlight.hpp"
 #include "history_graph.hpp"
 #include <smallthingz/surface_palette.hpp>
+#include <smallthingz/sharp_style.hpp>
 #include "file_drop.hpp"
 #include <QVarLengthArray>
 #include <optional>
@@ -1467,6 +1468,7 @@ protected:
         if(retired_)return;
         const QPointer<Editor> self(this);
         const QPointer<QMenu> menu(new QMenu(this));menu->setObjectName("editorContextMenu");contextMenu=menu;
+        smallthingz::useContextMenuColumns(*menu);
         auto item=[&](const char *icon,const QString &text,QKeySequence shortcut,bool enabled,auto fn){
             auto *action=menu->addAction(QIcon::fromTheme(icon),text);
             action->setShortcut(shortcut);action->setShortcutVisibleInContextMenu(true);action->setEnabled(enabled);

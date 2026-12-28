@@ -139,6 +139,7 @@ class Window : public QMainWindow {
         auto *e = d.editor;
         auto c = e->textCursor();
         auto *menu = new QMenu(this);
+        smallthingz::useContextMenuColumns(*menu);
         menu->setObjectName("documentInfo");
         connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
         auto *panel = new QWidget;
@@ -1167,6 +1168,7 @@ public:
                 return;
             const QPointer<Editor> owner(docs[i].editor);
             QMenu menu(this);
+            smallthingz::useContextMenuColumns(menu);
             auto *rename = menu.addAction("Rename scratch buffer");
             owner->setRenameMenu(&menu);
             const auto *selected=menu.exec(tabs->mapToGlobal(point));

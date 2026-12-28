@@ -662,6 +662,7 @@ public:
         if(!menuBar()->isVisible())return fail("Alt reveal");
         QStringList groups,all;QSet<QString> hiddenFromMain{"Go to byte offset...","Edit current page","Next page","Previous page","Next buffer","Previous buffer"};
         auto walk=[&](auto &&self,QMenu *m)->bool{
+            if(smallthingz::detail::menuShortcutAdmission(m)!=smallthingz::detail::MenuShortcutAdmission::All)return false;
             for(auto *a:m->actions()){
                 if(a->isSeparator())continue;
                 if(a->menu()){if(!self(self,a->menu()))return false;continue;}
@@ -788,7 +789,8 @@ public:
         auto *info=findChild<QMenu*>("documentInfo");
         if(!info)return fail("mapped Document info popup");
         const auto actions=info->actions();
-        const bool context=actions.contains(pageEditAction)&&actions.contains(pageNextAction)&&actions.contains(pagePreviousAction)&&actions.contains(pageOffsetAction);
+        const bool context=smallthingz::detail::menuShortcutAdmission(info)==smallthingz::detail::MenuShortcutAdmission::Context&&
+            actions.contains(pageEditAction)&&actions.contains(pageNextAction)&&actions.contains(pagePreviousAction)&&actions.contains(pageOffsetAction);
         info->close();QApplication::processEvents();
         if(!context)return fail("mapped page actions absent from context");
         pageNextAction->trigger();
@@ -1083,7 +1085,8 @@ public:
             for(auto *widget:QApplication::topLevelWidgets())
                 if(auto *m=qobject_cast<QMenu*>(widget);m&&m->isVisible())menu=m;
             if(!menu)return;
-            menuSeen=true;closeDoc();replacement("Context replacement");
+            menuSeen=smallthingz::detail::menuShortcutAdmission(menu.data())==smallthingz::detail::MenuShortcutAdmission::Context;
+            closeDoc();replacement("Context replacement");
             menuSurvives=menu&&menu->isVisible();
             if(menu&&menu->isVisible())menu->close();
         });
@@ -1306,7 +1309,8 @@ public:
             const auto row=menu->actionGeometry(selected);const auto pix=menu->grab();const auto image=pix.toImage();const qreal dpr=pix.devicePixelRatio();
             const auto color=smallthingz::ChromePalette::mix(smallthingz::ChromePalette::color(qApp->palette(),menu->palette().currentColorGroup(),smallthingz::ChromePalette::Region::Chrome),menu->palette().color(QPalette::Highlight),.32);
             auto edge=[&](QPoint p){return image.pixelColor(qBound(0,qFloor((p.x()+.5)*dpr),image.width()-1),qBound(0,qFloor((p.y()+.5)*dpr),image.height()-1));};
-            menuOk=!image.isNull()&&row.left()==1&&row.width()==menu->width()-2&&row.height()>=24&&
+            menuOk=smallthingz::detail::menuShortcutAdmission(menu)==smallthingz::detail::MenuShortcutAdmission::Context&&
+              !image.isNull()&&row.left()==1&&row.width()==menu->width()-2&&row.height()>=24&&
               menu->style()->pixelMetric(QStyle::PM_MenuPanelWidth,nullptr,menu)==1&&
               menu->style()->pixelMetric(QStyle::PM_SmallIconSize,nullptr,menu)==16&&
               edge(row.topLeft()+QPoint(1,1)).rgba()==color.rgba()&&edge(row.topRight()+QPoint(-1,1)).rgba()==color.rgba()&&
