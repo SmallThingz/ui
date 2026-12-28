@@ -24,7 +24,6 @@ import smallthingz.ui.components.NativeColorScheme
 @Config(sdk = [35])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MessageRowActionOwnershipTest {
-    // Header wrapping uses the measured widths of the styled subject and timestamp.
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun timestampStaysAtEndAsOneRowMovesBetweenWidths() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
@@ -33,11 +32,17 @@ class MessageRowActionOwnershipTest {
             val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
                 onOpen = {}, onSelect = {}, onStar = {}, onSeen = {})
             activity.setContentView(row)
-            row.bind(NativeMessageItemView.Message(0, "A longer synthetic subject for the reading list",
-                "Library", "", "", false, false, attachments = true, threadCount = 12),
-                false, "Wednesday 11:59 PM")
             val date = row.findViewById<View>(R.id.message_list_date)
             val title = row.findViewById<View>(R.id.message_list_first_line)
+            val second = row.findViewById<android.widget.TextView>(R.id.message_list_second_line)
+            val message = NativeMessageItemView.Message(0, "Subject", "Library", "", "First\nsecond", false, false,
+                attachments = true, threadCount = 12)
+            row.bind(message, false, "Wednesday 11:59 PM")
+            assertEquals("Library", (title as android.widget.TextView).text.toString())
+            assertEquals("Subject – First second", second.text.toString())
+            assertEquals(1, second.maxLines)
+            assertEquals(android.text.TextUtils.TruncateAt.END, second.ellipsize)
+            row.bind(message.copy(preview = "long ".repeat(100)), false, "Wednesday 11:59 PM")
             val header = date.parent as View
             for (dp in listOf(320, 720, 320)) {
                 val width = (dp * activity.resources.displayMetrics.density).toInt()
@@ -46,8 +51,60 @@ class MessageRowActionOwnershipTest {
                 row.layout(0, 0, width, row.measuredHeight)
                 assertTrue(title.width > 0 && date.width > 0)
                 assertEquals(header.width - header.paddingRight, date.right)
-                assertEquals(dp == 320, date.top >= title.bottom)
+                assertTrue(date.top < title.bottom)
+                assertEquals(1, second.lineCount)
+                assertTrue(second.layout.getEllipsisCount(0) > 0)
             }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun unifiedAvatarAndBothSwipeDirectionsHaveDistinctActions() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val actions = mutableListOf<String>()
+            val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
+                onOpen = { actions.add("open") }, onSelect = { actions.add("select") },
+                onStar = { actions.add("star") }, onSeen = {}, unified = true,
+                swipeLeft = { actions.add("trash") }, swipeRight = { actions.add("right") })
+            activity.setContentView(row)
+            row.bind(NativeMessageItemView.Message(0, "Subject", "Sender", "", "", false, false), true, "")
+            val density = activity.resources.displayMetrics.density
+            row.measure(View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec((100 * density).toInt(), View.MeasureSpec.EXACTLY))
+            row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+            val title = row.findViewById<android.widget.TextView>(R.id.message_list_first_line)
+            val second = row.findViewById<android.widget.TextView>(R.id.message_list_second_line)
+            assertEquals("Sender", title.text.toString())
+            assertEquals("Subject", second.text.toString())
+            assertTrue(title.height > 0 && second.height > 0)
+            val avatar = row.findViewById<View>(R.id.message_list_avatar)
+            assertTrue(avatar.isSelected && avatar.visibility == View.VISIBLE)
+            fun gesture(start: Int, end: Int) {
+                val time = SystemClock.uptimeMillis()
+                for ((action, x) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_MOVE to end,
+                        MotionEvent.ACTION_UP to end)) {
+                    val e = MotionEvent.obtain(time, time + (if (action == MotionEvent.ACTION_DOWN) 0L else 30L),
+                        action, x * density, 24 * density, 0)
+                    try { row.dispatchTouchEvent(e) } finally { e.recycle() }
+                }
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 150 * density, 24 * density, 0)
+            row.dispatchTouchEvent(down)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1000))
+            down.action = MotionEvent.ACTION_UP
+            row.dispatchTouchEvent(down)
+            down.recycle()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("select"), actions)
+            actions.clear()
+            gesture(32, 32)
+            gesture(32, 130)
+            gesture(330, 210)
+            assertEquals(listOf("select", "right", "trash"), actions)
         } finally {
             controller.pause().stop().destroy()
         }

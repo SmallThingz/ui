@@ -256,4 +256,24 @@ class MessageListProjectionTest {
             assertTrue("case $broken",selection.isEmpty())
         }
     }
+    @Test fun unifiedRefreshTracksTheAccountWhenBothInboxesHaveTheSameUid() {
+        fun inbox(vararg users: String): JSONObject {
+            val sources = JSONArray()
+            val messages = JSONArray()
+            users.forEachIndexed { i, user ->
+                sources.put(page().put("index", i).put("owner",
+                    JSONObject().put("host", "fixture.invalid").put("user", user)))
+                messages.put(row(i, "imap:1:1", user).put("folder", 0).put("accountIndex", i))
+            }
+            return JSONObject().put("unified", true).put("accountCounts", sources).put("rows", messages)
+        }
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        projection.update(inbox("a", "b"), "", labels, selection)
+        selection.add(0)
+        projection.update(inbox("b", "a"), "", labels, selection)
+        assertEquals(setOf(1), selection)
+        projection.update(inbox("b", "c"), "", labels, selection)
+        assertTrue(selection.isEmpty())
+    }
 }

@@ -14,7 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.Layout
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -48,12 +47,12 @@ class NativeMessageItemView(
     private val onStar: (Int) -> Unit,
     private val onSeen: (Int) -> Unit,
     private val showAvatar: Boolean = true,
-    private val senderFirst: Boolean = false,
-    previewLines: Int = 2,
-    swipe: Boolean = true,
+    private val senderFirst: Boolean = true,
+    previewLines: Int = 1,
+    private val swipe: Boolean = true,
     val unified: Boolean = false,
     private val swipeLeft: ((Int) -> Unit)? = onSeen,
-    private val swipeRight: ((Int) -> Unit)? = if (unified) null else onSelect,
+    private val swipeRight: ((Int) -> Unit)? = onSelect,
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
@@ -78,7 +77,6 @@ class NativeMessageItemView(
     private val showCount get() = threadCount > 1
     private val showStar = true
     private val previewLinesEnabled = previewLines > 0
-    private val shownLines = previewLines.coerceIn(1, 5)
     private val firstLineContentDescription get() = if (unread) "unread, ${if (senderFirst) sender else subject}" else null
     private fun statusIcon(): Int {
         val index = (if (answered) 1 else 0) or (if (forwarded) 2 else 0)
@@ -122,6 +120,17 @@ class NativeMessageItemView(
     private var cancelledKeyCode: Int? = null
     private var cancelledKeyDownTime = 0L
 
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var sliding = false
+    private val hold = Runnable {
+        if (gestureInProgress && !sliding && !suppressGesture && isAttachedToWindow) {
+            cancelBindingInput()
+            performLongClick()
+        }
+    }
+
     init {
         layoutParams = android.widget.AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         isSelected = selectedRow
@@ -134,8 +143,11 @@ class NativeMessageItemView(
             GradientDrawable().apply { setColor(Color.WHITE) },
         )
         setOnClickListener { boundAction(onOpen) }
-        if (!unified) setOnLongClickListener { boundAction(onSelect); true }
-        if (swipe) bindSwipe(this)
+        setOnLongClickListener {
+            removeCallbacks(hold)
+            boundAction(onSelect)
+            true
+        }
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
         val row = LinearLayout(context).apply {
@@ -199,7 +211,6 @@ class NativeMessageItemView(
         content.addView(secondLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         secondLine.addView(label(previewText(), null).apply {
             id = R.id.message_list_second_line
-            maxLines = shownLines
         }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = if (showStar) dp(8) else 0
         })
@@ -214,7 +225,7 @@ class NativeMessageItemView(
         secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
 
         actionTarget(
-            R.id.message_list_avatar, showAvatar && !unified, selectedRow,
+            R.id.message_list_avatar, showAvatar, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select),
             { boundAction(onSelect) }, widthDp = 72, atStart = true,
         )
@@ -226,41 +237,41 @@ class NativeMessageItemView(
 
     }
 
-    private fun bindSwipe(row: View) {
-        var dx = 0f
-        val gestures = android.view.GestureDetector(row.context, object : android.view.GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: android.view.MotionEvent): Boolean {
-                dx = 0f
-                return true
-            }
-            override fun onScroll(start: android.view.MotionEvent?, e: android.view.MotionEvent, x: Float, y: Float): Boolean {
-                if (start == null) return false
-                val offset = e.rawX - start.rawX
-                if (dx == 0f && kotlin.math.abs(offset) < 1.5f * kotlin.math.abs(e.rawY - start.rawY)) return false
-                row.parent.requestDisallowInterceptTouchEvent(true)
-                row.cancelLongPress()
-                row.isPressed = false
-                dx = offset
-                val limit = dp(88).toFloat()
-                row.translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
-                return true
-            }
-        }).apply { setIsLongpressEnabled(false) }
-        row.setOnTouchListener { view, e ->
-            gestures.onTouchEvent(e)
-            if (dx == 0f) return@setOnTouchListener false
-            if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
-                view.animate().translationX(0f).setDuration(150).start()
-                if (e.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                    if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
-                    else if (dx >= dp(56)) swipeRight?.let(::boundAction)
-                }
-                dx = 0f
-            }
-            true
+    // Observe the entire row, including touches that start on a child action target.
+    private fun handleSwipe(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            animate().cancel()
+            translationX = 0f
+            sliding = false
+            downX = event.rawX
+            downY = event.rawY
+            return false
         }
+        if (event.pointerCount != 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            translationX = 0f
+            sliding = false
+            return false
+        }
+        val dx = event.rawX - downX
+        if (!sliding && event.actionMasked == MotionEvent.ACTION_MOVE &&
+            kotlin.math.abs(dx) > maxOf(slop.toFloat(), 1.5f * kotlin.math.abs(event.rawY - downY))) {
+            sliding = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+        }
+        if (!sliding) return false
+        val limit = dp(88).toFloat()
+        translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            sliding = false
+            animate().translationX(0f).setDuration(150).start()
+            if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
+            else if (dx >= dp(56)) swipeRight?.let(::boundAction)
+        }
+        return true
     }
-
 
     data class Message(
         val id: Int, val subject: String, val sender: String, val address: String, val preview: String,
@@ -283,7 +294,7 @@ class NativeMessageItemView(
         messageId = id
         actionOwner = owner
         actionAdmission = admission
-        selectedRow = selected && !unified
+        selectedRow = selected
         unread = !item.read
         activeRow = item.active
         filledStar = item.star
@@ -301,9 +312,9 @@ class NativeMessageItemView(
         }
         stamp = date
         address = item.address
-        sender = item.sender.ifBlank { address.ifBlank { "Unknown sender" } }
-        subject = item.subject.ifBlank { "(No subject)" }
-        excerpt = if (previewLinesEnabled) item.preview else ""
+        sender = item.sender.trim().replace(whitespace, " ").ifBlank { address.trim().ifBlank { "Unknown sender" } }
+        subject = item.subject.trim().replace(whitespace, " ").ifBlank { "(No subject)" }
+        excerpt = if (previewLinesEnabled) item.preview.trim().replace(whitespace, " ") else ""
         foregroundColor = ink(false)
         previewColor = ink(true)
         if (previousSurface != surface) {
@@ -332,7 +343,6 @@ class NativeMessageItemView(
             imageTintList = ColorStateList.valueOf(foregroundColor)
         }
         updateLabel(R.id.message_list_second_line, previewText(), null).apply {
-            maxLines = shownLines
             val params = layoutParams as LinearLayout.LayoutParams
             val margin = if (showStar) dp(8) else 0
             if (params.marginEnd != margin) { params.marginEnd = margin; layoutParams = params }
@@ -345,7 +355,7 @@ class NativeMessageItemView(
             isSelected = filledStar
             visibility = if (showStar) VISIBLE else GONE
         }
-        updateAction(R.id.message_list_avatar, showAvatar && !unified, selectedRow,
+        updateAction(R.id.message_list_avatar, showAvatar, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select))
         updateAction(R.id.message_list_star, showStar, filledStar,
             context.getString(if (filledStar) R.string.swipe_action_remove_star else R.string.swipe_action_add_star))
@@ -368,6 +378,7 @@ class NativeMessageItemView(
 
     /** Cancel input before changing message/binding identity, never for same-owner state updates. */
     fun cancelBindingInput() {
+        removeCallbacks(hold)
         if (gestureInProgress) {
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -395,15 +406,32 @@ class NativeMessageItemView(
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             suppressGesture = false
             gestureInProgress = true
+            downX = event.rawX
+            downY = event.rawY
+            postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
         }
         val terminal = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        if (terminal || kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop)
+            removeCallbacks(hold)
         if (suppressGesture) {
             if (terminal) gestureInProgress = false
             return true
         }
-        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            cancelBindingInput()
+            sliding = false
+            translationX = 0f
+            return true
+        }
+        val handled = (swipe && handleSwipe(event)) || super.dispatchTouchEvent(event)
         if (terminal) gestureInProgress = false
         return handled
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(hold)
+        gestureInProgress = false
+        super.onDetachedFromWindow()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -442,6 +470,10 @@ class NativeMessageItemView(
         return SpannableString(value).apply {
             setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+    }
+
+    private companion object {
+        val whitespace = Regex("""\s+""")
     }
 
     private fun previewText(): CharSequence {
@@ -575,12 +607,8 @@ private fun rowTextStyle(large: Boolean): NativeTextStyle = NativeTextStyle(
 
 /**
  * Keeps the thread count beside the measured title; attachment and date stay at the logical end.
- * Narrow rows with a truncated first line place the metadata below it. Both lines follow RTL.
  */
 private class MessageRowHeader(context: Context) : ViewGroup(context) {
-    private var stacked = false
-    private var metadataTop = 0
-    private var metadataBaseline = 0
     private var textBaseline = 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -591,38 +619,10 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
             measurePart(getChildAt(index), remaining, heightMeasureSpec)
             remaining = (remaining - outerWidth(getChildAt(index))).coerceAtLeast(0)
         }
-        measurePart(getChildAt(5), remaining, heightMeasureSpec)
-        remaining = (remaining - outerWidth(getChildAt(5))).coerceAtLeast(0)
-
-        val title = getChildAt(2) as MessageRowText
-        val date = getChildAt(5) as MessageRowText
-        val titleRoom = (remaining - (title.layoutParams as MarginLayoutParams).marginEnd).coerceAtLeast(0)
-        stacked = shouldStackMailHeader(titleRoom, title.textSize) {
-            Layout.getDesiredWidth(title.text, title.paint) + title.compoundPaddingLeft + title.compoundPaddingRight
-        }
-        val dateLines = if (stacked) Int.MAX_VALUE else 1
-        val dateLinesChanged = date.maxLines != dateLines
-        if (dateLinesChanged) date.maxLines = dateLines
-        if (stacked) {
-            measurePart(title, available - outerWidth(getChildAt(0)) - outerWidth(getChildAt(1)), heightMeasureSpec)
-            measurePart(date, available - outerWidth(getChildAt(3)) - outerWidth(getChildAt(4)), heightMeasureSpec)
-            val firstHeight = measureLine(0..2, paddingTop)
-            metadataTop = paddingTop + firstHeight
-            val metadataHeight = measureLine(3..5, metadataTop)
-            setMeasuredDimension(
-                resolveSize(available + paddingStart + paddingEnd, widthMeasureSpec),
-                resolveSize(metadataTop + metadataHeight + paddingBottom, heightMeasureSpec),
-            )
-            return
-        }
-        // A recycled header may move from a narrow window back to its original single line.
-        if (dateLinesChanged) {
-            measurePart(date, available - outerWidth(getChildAt(0)) - outerWidth(getChildAt(1)) -
-                outerWidth(getChildAt(3)) - outerWidth(getChildAt(4)), heightMeasureSpec)
-        }
-
-        measurePart(title, remaining, heightMeasureSpec)
-        val contentHeight = measureLine(0 until childCount, paddingTop)
+        // Leave room for the sender even with a long localized timestamp.
+        measurePart(getChildAt(5), remaining / 2, heightMeasureSpec)
+        measurePart(getChildAt(2), remaining - outerWidth(getChildAt(5)), heightMeasureSpec)
+        val contentHeight = measureLine()
         var desiredWidth = paddingStart + paddingEnd
         for (index in 0 until childCount) desiredWidth += outerWidth(getChildAt(index))
         setMeasuredDimension(
@@ -631,11 +631,11 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         )
     }
 
-    private fun measureLine(indices: IntRange, top: Int): Int {
+    private fun measureLine(): Int {
         var ascent = 0
         var descent = 0
         var tallest = 0
-        for (index in indices) {
+        for (index in 0 until childCount) {
             val child = getChildAt(index)
             if (child.visibility == GONE) continue
             tallest = maxOf(tallest, child.measuredHeight)
@@ -644,7 +644,7 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
                 descent = maxOf(descent, child.measuredHeight - child.baseline)
             }
         }
-        if (indices.first == 0) textBaseline = top + ascent else metadataBaseline = top + ascent
+        textBaseline = paddingTop + ascent
         return maxOf(tallest, ascent + descent)
     }
 
@@ -670,21 +670,20 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         var leading = paddingStart
-        for (index in 0..(if (stacked) 2 else 3)) {
+        for (index in 0..3) {
             val child = getChildAt(index)
             place(child, leading)
             leading += outerWidth(child)
         }
-        if (stacked) place(getChildAt(3), paddingStart, metadataBaseline, metadataTop)
         var trailing = width - paddingEnd
         for (index in intArrayOf(5, 4)) {
             val child = getChildAt(index)
             trailing -= outerWidth(child)
-            if (stacked) place(child, trailing, metadataBaseline, metadataTop) else place(child, trailing)
+            place(child, trailing)
         }
     }
 
-    private fun place(child: View, logicalStart: Int, baseline: Int = textBaseline, lineTop: Int = paddingTop) {
+    private fun place(child: View, logicalStart: Int) {
         if (child.visibility == GONE) return
         val params = child.layoutParams as MarginLayoutParams
         val start = logicalStart + params.marginStart
@@ -692,8 +691,8 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         val title = getChildAt(2)
         val titleTop = textBaseline - title.baseline
         val y = when {
-            child.baseline >= 0 -> baseline - child.baseline
-            child.id == R.id.message_list_attachment -> lineTop
+            child.baseline >= 0 -> textBaseline - child.baseline
+            child.id == R.id.message_list_attachment -> paddingTop
             else -> titleTop + (title.measuredHeight - child.measuredHeight) / 2
         }
         child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)

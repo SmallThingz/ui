@@ -1,22 +1,19 @@
 package app.smallthingz.bettermail
 
-import org.json.JSONArray
 import org.json.JSONObject
 
-/** Keep a confirmation tied to its original account, folder and message keys. */
+/** Keep actions tied to its original account, folder and message keys. */
 internal class MailActions(
     private val ui: MainActivity,
     private val page: JSONObject,
     private val folders: List<JSONObject>,
 ) {
     private val model = ui.model
-    private val user = model.activeUser
-    private val host = model.activeHost
-    private val folder = page.optInt("folder", -1)
+    private val folder = if (page.optBoolean("unified")) folders.indexOfFirst { it.label("name").equals("inbox",true) }
+        else page.optInt("folder", -1)
     private val targets = folders.filter { it.optInt("id") != folder }
     private val archive = setOf("archive", "archives", "all mail", "[gmail]/all mail", "[google mail]/all mail")
     private val junk = setOf("spam", "junk", "junk email", "junk e-mail", "[gmail]/spam", "[google mail]/spam")
-    private val trash = setOf("trash", "deleted items", "bin", "[gmail]/trash", "[gmail]/bin", "[google mail]/trash")
     private fun JSONObject.name() = label("name").trim().lowercase()
     private val current = folders.getOrNull(folder)?.name()
     private val spamTarget = targets.singleOrNull { it.name() in junk }
@@ -24,21 +21,10 @@ internal class MailActions(
     val canArchive get() = current !in archive && archiveTarget != null
     val canSpam get() = current !in junk && spamTarget != null
 
-    private fun valid(): Boolean {
-        val live = model.page.value
-        if (user == model.activeUser && host == model.activeHost &&
-            (live === page || (live.optBoolean("warmed") && live.opt("folder") == page.opt("folder") &&
-                live.getJSONArray("folders").objects().map { it.opt("key") } == folders.map { it.opt("key") } &&
-                live.getJSONArray("rows").objects().map { it.opt("key") } ==
-                    page.getJSONArray("rows").objects().map { it.opt("key") }))) return true
-        ui.notice("Mailbox changed. Choose the messages again.")
-        return false
-    }
-
-    fun batch(entries: List<JSONObject>, operation: String, destination: Int? = null, next: Int? = null) {
-        if (entries.isEmpty() || !valid()) return
-        val options = JSONObject().put("destination", destination).put("next", next)
-        model.send("batch", JSONArray(entries.map { it.getString("key") }), operation, options)
+    fun batch(entries: List<JSONObject>, operation: String, destination: Int? = null) {
+        val key = destination?.let { id -> folders.singleOrNull { it.optInt("id") == id }?.getString("key") }
+        if (destination != null && key == null || model.transfer(page, entries, operation, key) == null)
+            ui.notice("Message unavailable.")
     }
 
     fun markPageRead(entries: List<JSONObject>) {
@@ -60,28 +46,12 @@ internal class MailActions(
 
     fun spam(entries: List<JSONObject>) = spamTarget?.let { transfer(entries, it) }
 
-    fun trash(entries: List<JSONObject>, next: Int? = null) {
-        confirmMove(entries, "Trash") { batch(entries, "trash", next = next) }
-    }
+    fun trash(entries: List<JSONObject>) = transfer(entries, null)
 
-    private fun transfer(entries: List<JSONObject>, target: JSONObject) {
-        val move = { batch(entries, "move", target.getInt("id")) }
-        if (target.name() in junk || target.name() in trash || entries.any { it.optBoolean("star") }) {
-            confirmMove(entries, target.label("name"), move)
-        } else move()
-    }
-
-    private fun confirmMove(entries: List<JSONObject>, destination: String, move: () -> Unit) {
-        val stars = entries.count { it.optBoolean("star") }
-        val count = entries.size
-        val summary = when {
-            count == 1 && stars == 1 -> "this starred message"
-            count == 1 -> "this message"
-            stars == count -> "$count starred messages"
-            stars > 0 -> "$count messages ($stars starred)"
-            else -> "$count messages"
-        }
-        MailSheet(ui).setTitle("Move messages").setMessage("Move $summary to $destination?")
-            .setNegativeButton("Cancel", null).setPositiveButton("Move") { _, _ -> move() }.show()
+    private fun transfer(entries: List<JSONObject>, target: JSONObject?) {
+        val undo = model.transfer(page, entries, if (target == null) "trash" else "move", target?.getString("key"))
+            ?: return ui.notice("Message unavailable.")
+        ui.afterTransfer()
+        ui.notice("Moved to " + (target?.label("name") ?: "Trash"), undo)
     }
 }

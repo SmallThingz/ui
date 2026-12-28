@@ -369,6 +369,7 @@ public:
     // message JSON (for example, when cached images finish rendering).
     // Never print a different document/cursor than the dialog admitted.
     std::function<void()> onPrintReadinessChanged;
+    std::function<void(int)> navigate;
     bool printReady() const { return !preparing && !document()->isEmpty(); }
     std::optional<PrintDocument> capturePrint() const {
         if (!printReady()) return std::nullopt;
@@ -383,6 +384,7 @@ public:
     }
 
     MessageReader() {
+        viewport()->grabGesture(Qt::SwipeGesture);
         parser.setMaxThreadCount(1);
         setDocument(new PassiveDocument(this));
         setOpenLinks(false);
@@ -475,6 +477,18 @@ protected:
         QTextBrowser::mouseDoubleClickEvent(event);
     }
     bool viewportEvent(QEvent *event) override {
+        if (event->type() == QEvent::Gesture && navigate) {
+            auto *gestures = static_cast<QGestureEvent *>(event);
+            auto *swipe = static_cast<QSwipeGesture *>(gestures->gesture(Qt::SwipeGesture));
+            if (swipe && swipe->verticalDirection() == QSwipeGesture::NoDirection &&
+                swipe->horizontalDirection() != QSwipeGesture::NoDirection) {
+                if (actionPress) actionPress->canceled = true;
+                if (swipe->state() == Qt::GestureFinished)
+                    navigate(swipe->horizontalDirection() == QSwipeGesture::Left ? 1 : -1);
+                gestures->accept(swipe);
+                return true;
+            }
+        }
         if(actionPress&&(event->type()==QEvent::UngrabMouse||event->type()==QEvent::Leave||event->type()==QEvent::Hide))
             actionPress->canceled=true;
         return QTextBrowser::viewportEvent(event);

@@ -52,7 +52,9 @@ int main(int argc, char **argv) {
     const auto index = rows.model()->index(0, 0);
     const int regular = delegate.sizeHint(option, index).height();
     settings.lines = 0;
-    require(delegate.sizeHint(option, index).height() < regular);
+    require(delegate.sizeHint(option, index).height() == regular);
+    require(summary("Subject", "  first\nsecond ") == "Subject – first second");
+    require(summary("Subject", " ") == "Subject");
     settings.lines = 2;
     QPixmap canvas(option.rect.size());
     canvas.fill(Qt::transparent);
