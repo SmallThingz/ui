@@ -185,7 +185,7 @@ class MainActivity : AppCompatActivity() {
     private val importEncryptedFile = importPicker(true)
     internal fun exportCredentials() = exportCredentialsFile.launch("bettermail-credentials.json")
     internal fun importCredentials() = importCredentialsFile.launch(arrayOf("application/json", "application/octet-stream"))
-    private enum class CredentialFileField { PASSPHRASE, SIGNER }
+    private enum class CredentialFileField { PASSPHRASE }
     internal fun encryptedCredentials(export: Boolean) {
         val specs = listOf(CredentialFieldSpec(CredentialFileField.PASSPHRASE, "File passphrase", CredentialKeyboard.PASSWORD))
         var password = ""
@@ -207,49 +207,6 @@ class MainActivity : AppCompatActivity() {
         notice(if(granted) "Local network mail access allowed" else
             "Local network mail servers remain blocked. You can manage this permission in Android settings.")
     }
-    private var centeralImportPending=false
-    private val centeralPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) centeralSyncForm(centeralImportPending) else notice("Centeral permission is required for credential sync")
-    }
-    internal fun centeralSync(import:Boolean=false) {
-        centeralImportPending=import
-        val permission="com.smallthingz.centeral.permission.USE_PROVIDER"
-        if (checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED) centeralSyncForm(import)
-        else centeralPermission.launch(permission)
-    }
-    private fun centeralSyncForm(import:Boolean) {
-        val signer=runCatching { AndroidCenteralProvider.currentSigner(this) }
-            .getOrElse { notice("Centeral is unavailable"); return }
-        val specs=listOf(
-            CredentialFieldSpec(CredentialFileField.SIGNER,"Centeral signer SHA-256",CredentialKeyboard.TEXT,editable=false),
-            CredentialFieldSpec(CredentialFileField.PASSPHRASE,"Sync passphrase",CredentialKeyboard.PASSWORD))
-        var password=""
-        val form=CredentialFieldGroup(this,controls,specs){field,text->if(field==CredentialFileField.PASSPHRASE)password=text}
-        form.bind(listOf(CredentialFieldState(CredentialFileField.SIGNER,signer),
-            CredentialFieldState(CredentialFileField.PASSPHRASE,"")))
-        showPage(if(import) "Import credentials from Centeral" else "Sync credentials with Centeral",
-            form.view,action=if(import) "Import" else "Publish",submit={
-            if(password.isNotEmpty()) {
-                val chosen=password
-                lifecycleScope.launch {
-                    runCatching {
-                        if(import) model.importCredentialsFromCenteral(chosen,signer)
-                        else model.publishCredentialsToCenteral(chosen,signer)
-                    }.onSuccess { notice(if(import) "Credentials imported" else "Encrypted credentials sent to Centeral") }
-                        .onFailure {
-                            notice(when (it) {
-                                is CenteralFailure -> if (it.kind == CenteralFailureKind.Permission)
-                                    "Review BetterMail access in Centeral, then retry." else it.kind.explanation
-                                is javax.crypto.AEADBadTagException -> "Wrong passphrase or damaged Centeral file"
-                                else -> "Could not sync credentials with Centeral"
-                            })
-                        }
-                }
-                mailbox()
-            }
-        },cleanup={form.close();password=""})
-    }
-
     internal fun requestLocalMailPermission() {
         if(android.os.Build.VERSION.SDK_INT<37)return
         val permission=android.Manifest.permission.ACCESS_LOCAL_NETWORK
@@ -278,13 +235,7 @@ class MainActivity : AppCompatActivity() {
         } else model.send("mailto", path = link.toString())
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("centeralImportPending", centeralImportPending)
-        super.onSaveInstanceState(outState)
-    }
-
     override fun onCreate(state: Bundle?) {
-        centeralImportPending = state?.getBoolean("centeralImportPending") == true
         delegate.localNightMode = mailSettings.nightMode
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(state)

@@ -118,12 +118,6 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         if(android.os.Build.VERSION.SDK_INT>=37)
             destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
         destination("Storage used", Glyph.Folder) { storageSettings() }
-        destination("Centeral sync", Glyph.Devices) {
-            if (model.accounts.value.isEmpty()) centeralSync(true)
-            else choose("Centeral sync", listOf("Set up with this device", "Join an existing vault")) {
-                centeralSync(it == 1)
-            }
-        }
         destination("Account backups", Glyph.Folder) {
             choose("Account backups", listOf("Save encrypted file", "Restore encrypted file",
                 "Save plain JSON (includes passwords)", "Restore plain JSON")) {
