@@ -109,7 +109,7 @@
   mtpClipboardPublishing=false;syncMtpClipboard();
  }
  bool beginMtpWork(bool detachedClipboard=false){
-  if(mtpBusy||batchActive||!mtp||mtp->token().isEmpty()||mtp->busy()||(!detachedClipboard&&!stableRows())){showOperationError("Finish the current operation or reopen the MTP device");return false;}
+  if(mtpBusy||batchActive||pendingMtpUpload||!mtp||mtp->token().isEmpty()||mtp->busy()||(!detachedClipboard&&!stableRows())){showOperationError("Finish the current operation or reopen the MTP device");return false;}
   // A verified remote Paste uses already pinned source objects. It
   // does not depend on (or cancel an editor in) the source's current tab.
   if(!detachedClipboard)cancelInlineRename();mtpBusy=true;return true;
@@ -410,6 +410,142 @@
   QSet<QString> names;QList<bool> directories;
   for(const auto&file:files){QFileInfo info(file);const auto name=info.fileName(),key=name.toCaseFolded();if(!info.isAbsolute()||(!info.isFile()&&!info.isDir())||info.isSymLink()||!mtpName(name)||names.contains(key)){showOperationError("Upload selection contains a symlink, unsupported item or colliding name");return false;}names.insert(key);directories.append(info.isDir());}
   if(!beginMtpWork())return false;mtpListingToken.clear();auto work=std::make_shared<MtpPutWork>();work->token=mtp->token();work->dest=dest;work->paths=files;work->directories=directories;beginMtpTask(QStringLiteral("Copy to device"),dest,files.size());mtpPutNext(work);return true;
+ }
+
+ // Local→device native drop has its own exact deferred plan. Legacy
+ // explicit clipboard Paste still calls uploadMtpFiles directly.
+ struct MtpUploadSourcePin{
+  LocalDropEntry entry;int fd=-1;
+  ~MtpUploadSourcePin(){if(fd>=0)::close(fd);}
+  bool current()const{
+   struct stat st{};
+   if(fd<0||::fstat(fd,&st)!=0)return false;
+   const auto stamp=QStringLiteral("%1:%2:%3:%4:%5:%6").arg(qulonglong(st.st_dev)).arg(qulonglong(st.st_ino))
+      .arg(qlonglong(st.st_ctim.tv_sec)).arg(qlonglong(st.st_ctim.tv_nsec)).arg(qulonglong(st.st_size)).arg(qulonglong(st.st_mode));
+   return stamp==entry.identity&&entry.current();
+  }
+  static std::unique_ptr<MtpUploadSourcePin> capture(const QString&path){
+   const auto original=LocalDropEntry::read(path);if(!original||original->symlink)return {};
+   auto pin=std::make_unique<MtpUploadSourcePin>();pin->entry=*original;
+   pin->fd=::open(QFile::encodeName(path).constData(),O_PATH|O_NOFOLLOW|O_CLOEXEC);
+   return pin->current()?std::move(pin):std::unique_ptr<MtpUploadSourcePin>{};
+  }
+ };
+ struct MtpUploadDrop{
+  QString origin,dest,session,ticket;quint64 owner=0,tab=0,generation=0,listing=0;
+  QPointer<MtpSession> worker;QPointer<QMessageBox> dialog;
+  std::vector<std::unique_ptr<MtpUploadSourcePin>> pins;QJsonArray sources;
+  int next=0;quint64 files=0,folders=0;bool finished=false,attempted=false,preparing=false;
+ };
+ quint64 nextMtpUploadOwner=0;std::shared_ptr<MtpUploadDrop> pendingMtpUpload;
+ bool currentMtpUpload(const std::shared_ptr<MtpUploadDrop>&work)const{
+  if(shuttingDown||pendingMtpUpload!=work||!dropChoicePending||!isVisible()||generation!=work->generation||
+     path!=work->origin||activeTabIdentity()!=work->tab||!work->worker||mtp!=work->worker.data()||
+     mtp->token()!=work->session||mtp->listingReceipt(path)!=work->listing||!mtpValidDestination(work->dest)||
+     batchActive||undoBusy)return false;
+  for(const auto&pin:work->pins)if(!pin->current())return false;
+  return true;
+ }
+ void releaseMtpUploadPlan(const std::shared_ptr<MtpUploadDrop>&work){
+  if(work->worker)work->worker->releasePutPlan(work->session,work->owner,work->dest,std::exchange(work->ticket,QString{}));
+  // An in-flight read-only preparation still owns the original local
+  // path receipts until its actual terminal callback. Cancel releases
+  // the device lease, not the last source inode pin before that callback.
+  if(!work->preparing)work->pins.clear();
+ }
+ void revokePendingMtpUpload(QString why={}){
+  auto work=std::exchange(pendingMtpUpload,{});if(!work)return;
+  dropChoicePending=false;releaseMtpUploadPlan(work);
+  if(work->dialog)work->dialog->reject();
+  if(!shuttingDown&&path==work->origin&&stableRows())status->setText(QString("%1 items").arg(model.rowCount()));
+  if(!shuttingDown&&!why.isEmpty())showOperationError(why);
+ }
+ void finishMtpUploadDrop(const std::shared_ptr<MtpUploadDrop>&work,QString error={}){
+  if(shuttingDown||work->finished)return;work->finished=true;
+  releaseMtpUploadPlan(work);
+  if(!error.isEmpty())error=QString("%1 — %2 of %3 selected roots confirmed").arg(error).arg(work->next).arg(work->sources.size());
+  endMtpWork(work->attempted,error,error.isEmpty()?QString("Uploaded %1 files and %2 folders (%3 selected items)").arg(work->files).arg(work->folders).arg(work->next):QString());
+ }
+ void checkedMtpUploadNext(const std::shared_ptr<MtpUploadDrop>&work){
+  if(shuttingDown||work->finished)return;
+  if(!work->worker||mtp!=work->worker.data()||mtp->token()!=work->session){finishMtpUploadDrop(work,"Device session expired");return;}
+  if(work->next>=work->sources.size()){finishMtpUploadDrop(work);return;}
+  if(mtpCancelPending){mtpCancelledClean=true;finishMtpUploadDrop(work,"Stopped before the next selected upload");return;}
+  work->attempted=true; // if terminal transport is lost, a write may have started
+  mtp->request("put-drop-next",work->dest,{},[this,work](QByteArray raw){
+   const auto o=QJsonDocument::fromJson(raw).object();
+   const auto files=o["files"].toInteger(-1),folders=o["folders"].toInteger(-1),bytes=o["bytes"].toInteger(-1);
+   if(o["done"].toInteger(-1)!=work->next+1||o["total"].toInteger(-1)!=work->sources.size()||
+     files<0||folders<0||files>100000||folders>100000||files+folders<1||files+folders>100000||bytes<0||
+     o["unknownSizes"].toInteger(-1)!=0||(o.contains("warning")&&!o["warning"].isString())||
+     (o.contains("sessionLost")&&!o["sessionLost"].isBool())){
+    finishMtpUploadDrop(work,"Invalid device upload completion receipt; verify device before retrying");return;
+   }
+   work->files+=quint64(files);work->folders+=quint64(folders);++work->next;mtpTaskProgress(work->next,work->sources.size());
+   const auto warning=o["warning"].toString();
+   if(!warning.isEmpty()){finishMtpUploadDrop(work,warning);return;}
+   checkedMtpUploadNext(work);
+  },[this,work](QString error){finishMtpUploadDrop(work,error);},work->ticket,false,false,{},0,{},{},{},work->next,work->pins[size_t(work->next)]->entry.directory);
+ }
+ void commitMtpUploadDrop(const std::shared_ptr<MtpUploadDrop>&work){
+  if(!currentMtpUpload(work)||work->ticket.isEmpty()){revokePendingMtpUpload("Drop selection or destination changed; drag again");return;}
+  pendingMtpUpload.reset();dropChoicePending=false;
+  if(!beginMtpWork()){releaseMtpUploadPlan(work);return;}
+  beginMtpTask(QStringLiteral("Copy to device"),work->dest,work->sources.size());
+  mtp->request("commit-put-drop",work->dest,{},[this,work](QByteArray raw){
+   const auto o=QJsonDocument::fromJson(raw).object();
+   if(o.size()!=1||o["total"].toInteger(-1)!=work->sources.size()){
+    finishMtpUploadDrop(work,"Invalid committed upload plan receipt");return;
+   }
+   checkedMtpUploadNext(work);
+  },[this,work](QString error){finishMtpUploadDrop(work,error);},work->ticket);
+ }
+ void prepareMtpUploadDrop(const std::shared_ptr<MtpUploadDrop>&work){
+  if(!currentMtpUpload(work)){revokePendingMtpUpload("Drop selection or destination changed; drag again");return;}
+  status->setText(tr("Checking upload selection…"));work->preparing=true;
+  QPointer<Window> owner(this);
+  mtp->request("prepare-put-drop",work->dest,{},[owner,work](QByteArray raw){
+   work->preparing=false;if(!owner||owner->shuttingDown)return;
+   const auto o=QJsonDocument::fromJson(raw).object();work->ticket=mtpPlanToken(o);
+   if(owner->pendingMtpUpload!=work){owner->releaseMtpUploadPlan(work);return;}
+   if(o.size()!=2||work->ticket.isEmpty()||o["total"].toInteger(-1)!=work->sources.size()||!owner->currentMtpUpload(work)){
+    owner->revokePendingMtpUpload("Upload plan changed or could not be verified; drag again");return;
+   }
+   auto*dialog=new QMessageBox(QMessageBox::Question,owner->tr("Drop files"),
+       owner->tr("Copy %1 item(s) to device?").arg(work->sources.size()),QMessageBox::NoButton,owner);
+   work->dialog=dialog;dialog->setOption(QMessageBox::Option::DontUseNativeDialog,true);
+   dialog->setObjectName("virtualDropChoice");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setTextFormat(Qt::PlainText);
+   dialog->setInformativeText(owner->locationDisplay(work->dest));
+   auto*copy=dialog->addButton(owner->tr("Copy"),QMessageBox::AcceptRole);copy->setObjectName("virtualDropCopy");
+   auto*cancel=dialog->addButton(QMessageBox::Cancel);cancel->setObjectName("virtualDropCancel");
+   copy->setAutoDefault(false);cancel->setAutoDefault(false);dialog->setDefaultButton(cancel);dialog->setEscapeButton(cancel);
+   connect(dialog,&QMessageBox::finished,owner,[owner,dialog,copy,work](int){
+    if(!owner||owner->pendingMtpUpload!=work)return;work->dialog.clear();
+    if(dialog->clickedButton()==copy)owner->commitMtpUploadDrop(work);else owner->revokePendingMtpUpload();
+   });
+   dialog->open();QWidget::setTabOrder(cancel,copy);QWidget::setTabOrder(copy,cancel);cancel->setFocus(Qt::OtherFocusReason);
+  },[owner,work](QString error){
+   work->preparing=false;if(!owner||owner->shuttingDown)return;
+   if(owner->pendingMtpUpload==work)owner->revokePendingMtpUpload(std::move(error));else owner->releaseMtpUploadPlan(work);
+  },{},false,false,{},0,{},{},work->sources);
+ }
+ bool chooseMtpUploadDrop(const QString&dest,const QStringList&files){
+  if(dropChoicePending||pendingMtpUpload||!mtpValidDestination(dest)||files.isEmpty()||files.size()>maxMtpItems)return false;
+  auto work=std::make_shared<MtpUploadDrop>();work->dest=dest;work->origin=path;work->session=mtp->token();
+  work->tab=activeTabIdentity();work->generation=generation;work->listing=mtp->listingReceipt(path);work->worker=mtp;
+  if(!work->listing||nextMtpUploadOwner==std::numeric_limits<quint64>::max())return false;
+  work->owner=++nextMtpUploadOwner;QSet<QString> names;
+  for(const auto&file:files){
+   auto pin=MtpUploadSourcePin::capture(file);const auto name=QFileInfo(file).fileName(),key=name.toCaseFolded();
+   if(!pin||!mtpName(name)||names.contains(key))return false;
+   names.insert(key);work->sources.append(QJsonObject{{"path",file},{"identity",pin->entry.identity}});work->pins.push_back(std::move(pin));
+  }
+  if(QJsonDocument(work->sources).toJson(QJsonDocument::Compact).size()>120*1024||!mtp->holdPutPlan(work->session,work->owner))return false;
+  pendingMtpUpload=work;dropChoicePending=true;
+  // Native Drop acknowledges only Copy transport; the read-only
+  // original-source/destination plan and modal choice follow it.
+  QTimer::singleShot(0,this,[this,work]{if(pendingMtpUpload==work)prepareMtpUploadDrop(work);});
+  return true;
  }
  void finishMtpDelete(const std::shared_ptr<MtpDeleteWork>&work,QString error={}){
   releaseMtpRows(work->token,work->rows);
