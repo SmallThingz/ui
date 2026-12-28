@@ -3,6 +3,7 @@ package smallthingz.ui.components
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -25,6 +26,9 @@ class NativeCenteredTopBarWidthHostTest {
     @Test fun ordinaryAndRetainedNarrowSlotsKeepRealActionBoundsAndOwners() {
         val owner = Robolectric.buildActivity(Activity::class.java).setup().visible()
         val activity = owner.get()
+        // This synthetic base Activity has no application manifest setting
+        // supportsRtl; admit native View direction resolution explicitly.
+        activity.applicationInfo.flags = activity.applicationInfo.flags or ApplicationInfo.FLAG_SUPPORTS_RTL
         try {
             val root = FrameLayout(activity)
             activity.setContentView(root)
