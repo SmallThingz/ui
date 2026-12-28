@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include <cmath>
+#include "../../../qt/include/smallthingz/scroll_style.hpp"
 
 // App-owned scrollbars only. The native QScrollBar continues to own its
 // value, accessibility, mouse/keyboard, page repeat and wheel handling.
@@ -31,12 +32,7 @@ class ThinScrollStyle final:public QProxyStyle{
   }return QProxyStyle::eventFilter(object,event);
  }
  static QColor mix(QColor a,QColor b,int n,int d){return QColor((a.red()*(d-n)+b.red()*n)/d,(a.green()*(d-n)+b.green()*n)/d,(a.blue()*(d-n)+b.blue()*n)/d);}
- static QRect along(const QStyleOptionSlider&s,int start,int length){
-  if(length<=0)return {};
-  const auto r=s.rect;
-  const auto logical=s.orientation==Qt::Horizontal?QRect(r.x()+start,r.y(),length,r.height()):QRect(r.x(),r.y()+start,r.width(),length);
-  return visualRect(s.direction,r,logical);
- }
+
 public:
  static constexpr int extent=6;
  explicit ThinScrollStyle(QPalette::ColorRole trackRole=QPalette::Base):trackRole_(trackRole){}
@@ -62,15 +58,7 @@ public:
  }
  QRect subControlRect(ComplexControl c,const QStyleOptionComplex*o,SubControl sc,const QWidget*w=nullptr)const override{
   const auto*s=qstyleoption_cast<const QStyleOptionSlider*>(o);if(c!=CC_ScrollBar||!s)return QProxyStyle::subControlRect(c,o,sc,w);
-  const int length=qMax(0,s->orientation==Qt::Horizontal?s->rect.width():s->rect.height());if(!length)return {};
-  if(sc==SC_ScrollBarGroove)return s->rect;
-  const qint64 range=qMax(qint64(0),qint64(s->maximum)-s->minimum),page=qMax(0,s->pageStep);
-  const int thumb=range?qBound(qMin(20,length),int(page*length/(range+page)),length):length;
-  const int start=sliderPositionFromValue(s->minimum,s->maximum,s->sliderPosition,length-thumb,s->upsideDown);
-  if(sc==SC_ScrollBarSlider)return along(*s,start,thumb);
-  if(sc==SC_ScrollBarSubPage)return s->upsideDown?along(*s,start+thumb,length-start-thumb):along(*s,0,start);
-  if(sc==SC_ScrollBarAddPage)return s->upsideDown?along(*s,0,start):along(*s,start+thumb,length-start-thumb);
-  return {}; // no invisible arrow-button hit regions
+  return smallthingz::detail::scrollBarPart(*s,sc,20);
  }
  SubControl hitTestComplexControl(ComplexControl c,const QStyleOptionComplex*o,const QPoint&p,const QWidget*w=nullptr)const override{
   if(c!=CC_ScrollBar||!qstyleoption_cast<const QStyleOptionSlider*>(o))return QProxyStyle::hitTestComplexControl(c,o,p,w);

@@ -11,6 +11,34 @@
 
 namespace smallthingz {
 namespace detail {
+// QScrollBar's native style option retains layout direction separately from
+// invertedAppearance (upsideDown). Qt mirrors the horizontal pointer mapping
+// in RTL, so the painted/hit geometry must mirror logical parts as well.
+// Keep the native input owner, and use the same parts for paint and hit tests.
+inline QRect scrollBarPart(const QStyleOptionSlider &s,QStyle::SubControl control,int minimumThumb)
+{
+ const bool horizontal=s.orientation==Qt::Horizontal;
+ const int length=horizontal?s.rect.width():s.rect.height();
+ if(length<=0)return {};
+ if(control==QStyle::SC_ScrollBarGroove)return s.rect;
+ const qint64 range=qMax(qint64(0),qint64(s.maximum)-s.minimum);
+ const qint64 page=qMax(0,s.pageStep);
+ const int thumb=range?qBound(qBound(0,minimumThumb,length),int(page*length/(range+page)),length):length;
+ const int position=range?QStyle::sliderPositionFromValue(s.minimum,s.maximum,s.sliderPosition,length-thumb,s.upsideDown):0;
+ const auto part=[&](int start,int n){
+  if(n<=0)return QRect();
+  const auto logical=horizontal?QRect(s.rect.x()+start,s.rect.y(),n,s.rect.height()):
+                                QRect(s.rect.x(),s.rect.y()+start,s.rect.width(),n);
+  return QStyle::visualRect(s.direction,s.rect,logical);
+ };
+ if(control==QStyle::SC_ScrollBarSlider)return part(position,thumb);
+ if(control==QStyle::SC_ScrollBarSubPage||control==QStyle::SC_ScrollBarAddPage){
+  const bool before=(control==QStyle::SC_ScrollBarSubPage)!=s.upsideDown;
+  return before?part(0,position):part(position+thumb,length-position-thumb);
+ }
+ return {}; // No invisible arrow-button hit regions.
+}
+
 template<QPalette::ColorRole Background, bool OptIn, int Minimum = 24, bool Global = false>
 class ScrollStyle : public QProxyStyle {
  static bool slimBar(const QWidget *w){return Global || (qobject_cast<const QScrollBar*>(w) && (!OptIn || w->property("smallthingzSlim").toBool()));}
@@ -35,28 +63,7 @@ class ScrollStyle : public QProxyStyle {
   p->fillRect(r,g);
  }
  static QRect barRect(const QStyleOptionSlider &s,SubControl control){
-  const bool horizontal=s.orientation==Qt::Horizontal;
-  const int length=horizontal?s.rect.width():s.rect.height();
-  if(length<=0)return {};
-  const qint64 range=qint64(s.maximum)-s.minimum;
-  const qint64 page=qMax(0,s.pageStep);
-  int thumb=length;
-  if(range>0){
-   const int proportional=int(qint64(length)*page/(range+page));
-   thumb=qBound(qMin(thumbMinimum,length),proportional,length);
-  }
-  const int position=QStyle::sliderPositionFromValue(s.minimum,s.maximum,s.sliderPosition,length-thumb,s.upsideDown);
-  const auto part=[&](int start,int n){
-   return horizontal?QRect(s.rect.x()+start,s.rect.y(),n,s.rect.height()):
-                     QRect(s.rect.x(),s.rect.y()+start,s.rect.width(),n);
-  };
-  if(control==SC_ScrollBarGroove)return s.rect;
-  if(control==SC_ScrollBarSlider)return part(position,thumb);
-  if(control==SC_ScrollBarSubPage||control==SC_ScrollBarAddPage){
-   const bool before=(control==SC_ScrollBarSubPage)!=s.upsideDown;
-   return before?part(0,position):part(position+thumb,length-position-thumb);
-  }
-  return {};
+  return scrollBarPart(s,control,thumbMinimum);
  }
 public:
  using QProxyStyle::QProxyStyle;
