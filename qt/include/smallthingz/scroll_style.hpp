@@ -101,4 +101,9 @@ public:
 
 
 } // namespace detail
+
+// Apply directly to an owned QScrollBar. Track follows the live Window role;
+// this does not opt other widgets or application scrollbars into custom paint.
+using ScopedWindowScrollStyle = detail::ScrollStyle<QPalette::Window, false>;
+
 } // namespace smallthingz
