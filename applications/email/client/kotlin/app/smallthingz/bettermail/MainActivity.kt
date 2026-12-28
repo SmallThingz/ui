@@ -33,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import smallthingz.ui.common.ControlTheme
@@ -224,6 +225,13 @@ class MainActivity : AppCompatActivity() {
         model.start(intent.data?.takeIf { it.scheme.equals("mailto", true) }?.toString())
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    while (true) {
+                        delay(60_000)
+                        if (hasWindowFocus() && !model.localDraftBusy.value && !model.signInInProgress &&
+                            !list.isPressed && !mailboxGesture.touchActive && canRefreshMailbox()) refresh()
+                    }
+                }
                 launch { model.page.collect {
                     // Projection owns exact-page replay and refresh identity checks.
                     if (it === model.page.value) render()
@@ -467,7 +475,7 @@ class MainActivity : AppCompatActivity() {
         // Don't bind an entirely hidden mailbox during reader-only updates;
         // the current page is projected before selection/list rendering.
         if (!reading || rows.selection.isNotEmpty()) refreshListProjection()
-        val selecting = !unified && rows.selection.isNotEmpty()
+        val selecting = rows.selection.isNotEmpty()
         back.isEnabled = reading || selecting || model.searching
         if (reading || !mailbox) toolbar.setMailboxActions()
         toolbar.menu.clear()
@@ -504,9 +512,11 @@ class MainActivity : AppCompatActivity() {
                 actions.batch(entries, if (allRead) "unread" else "read")
             }
             destinations(entries)
-            if (page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash(entries) }
+            if (unified || page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash(entries) }
             action(if (allStarred) "Remove stars" else "Star") { actions.batch(entries, if (allStarred) "unstar" else "star") }
-            action("Select all") { rows.items.forEach { rows.selection.add(it.getInt("id")) }; render() }
+            action(if (unified) "Select account messages" else "Select all") { rows.items.filter {
+                !unified || it.optInt("accountIndex") == entries.firstOrNull()?.optInt("accountIndex")
+            }.forEach { rows.selection.add(it.getInt("id")) }; render() }
             toolbar.setSelectionActions()
         } else if (reading) {
             toolbar.setNavigationIcon(glyph(Glyph.ArrowBack))
@@ -736,6 +746,13 @@ class MainActivity : AppCompatActivity() {
             render()
         }
         private fun toggle(id: Int) {
+            val page = model.page.value
+            val source = page.optJSONArray("rows") ?: return
+            if (page.optBoolean("unified") && selection.isNotEmpty() &&
+                source.optJSONObject(selection.first())?.optInt("accountIndex") != source.optJSONObject(id)?.optInt("accountIndex")) {
+                notice("Select messages from one account at a time.")
+                return
+            }
             if (!selection.add(id)) selection.remove(id)
             render()
         }
@@ -759,11 +776,19 @@ class MainActivity : AppCompatActivity() {
             val unified = model.page.value.optBoolean("unified")
             fun swipe(action: Int): ((Int) -> Unit)? = when (action) {
                 1 -> { id -> model.send("seen", id) }
-                2 -> if (unified) null else ::toggle
+                2 -> ::toggle
                 3 -> { id -> model.send("star", id) }
+                4 -> { id ->
+                    val page = model.page.value
+                    val entry = page.optJSONArray("rows")?.optJSONObject(id)
+                    if (entry != null && (page.optBoolean("unified") || page.optBoolean("trash")))
+                        MailActions(this@MainActivity, page, page.optJSONArray("folders")?.objects().orEmpty()).trash(listOf(entry))
+                    else notice("No Trash folder available.")
+                }
                 else -> null
             }
-            val row = (convert as? NativeMessageItemView)?.takeIf { it.unified == unified } ?: NativeMessageItemView(
+            val gestures = mailSettings.left to mailSettings.right
+            val row = (convert as? NativeMessageItemView)?.takeIf { it.unified == unified && it.tag == gestures } ?: NativeMessageItemView(
                 this@MainActivity, palette, backgrounds,
                 onOpen = { if (selection.isEmpty()) model.send("read", it) else toggle(it) },
                 onSelect = ::toggle,
@@ -771,8 +796,8 @@ class MainActivity : AppCompatActivity() {
                 onSeen = { model.send("seen", it) },
                 showAvatar = true, senderFirst = mailSettings.senderAboveSubject,
                 previewLines = mailSettings.previewLines, swipe = mailSettings.swipe, unified = unified,
-                swipeLeft = swipe(mailSettings.left), swipeRight = swipe(mailSettings.right),
-            )
+                swipeLeft = swipe(gestures.first), swipeRight = swipe(gestures.second),
+            ).also { it.tag = gestures }
             val item = items[position]
             val binding = projection.actionBinding(item)
             val message = NativeMessageItemView.Message(

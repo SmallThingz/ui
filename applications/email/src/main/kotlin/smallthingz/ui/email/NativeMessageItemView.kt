@@ -50,10 +50,10 @@ class NativeMessageItemView(
     private val showAvatar: Boolean = true,
     private val senderFirst: Boolean = false,
     previewLines: Int = 2,
-    swipe: Boolean = true,
+    private val swipe: Boolean = true,
     val unified: Boolean = false,
     private val swipeLeft: ((Int) -> Unit)? = onSeen,
-    private val swipeRight: ((Int) -> Unit)? = if (unified) null else onSelect,
+    private val swipeRight: ((Int) -> Unit)? = onSelect,
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
@@ -134,8 +134,7 @@ class NativeMessageItemView(
             GradientDrawable().apply { setColor(Color.WHITE) },
         )
         setOnClickListener { boundAction(onOpen) }
-        if (!unified) setOnLongClickListener { boundAction(onSelect); true }
-        if (swipe) bindSwipe(this)
+        setOnLongClickListener { boundAction(onSelect); true }
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
         val row = LinearLayout(context).apply {
@@ -214,7 +213,7 @@ class NativeMessageItemView(
         secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
 
         actionTarget(
-            R.id.message_list_avatar, showAvatar && !unified, selectedRow,
+            R.id.message_list_avatar, showAvatar, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select),
             { boundAction(onSelect) }, widthDp = 72, atStart = true,
         )
@@ -226,41 +225,46 @@ class NativeMessageItemView(
 
     }
 
-    private fun bindSwipe(row: View) {
-        var dx = 0f
-        val gestures = android.view.GestureDetector(row.context, object : android.view.GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: android.view.MotionEvent): Boolean {
-                dx = 0f
-                return true
-            }
-            override fun onScroll(start: android.view.MotionEvent?, e: android.view.MotionEvent, x: Float, y: Float): Boolean {
-                if (start == null) return false
-                val offset = e.rawX - start.rawX
-                if (dx == 0f && kotlin.math.abs(offset) < 1.5f * kotlin.math.abs(e.rawY - start.rawY)) return false
-                row.parent.requestDisallowInterceptTouchEvent(true)
-                row.cancelLongPress()
-                row.isPressed = false
-                dx = offset
-                val limit = dp(88).toFloat()
-                row.translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
-                return true
-            }
-        }).apply { setIsLongpressEnabled(false) }
-        row.setOnTouchListener { view, e ->
-            gestures.onTouchEvent(e)
-            if (dx == 0f) return@setOnTouchListener false
-            if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
-                view.animate().translationX(0f).setDuration(150).start()
-                if (e.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                    if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
-                    else if (dx >= dp(56)) swipeRight?.let(::boundAction)
-                }
-                dx = 0f
-            }
-            true
-        }
-    }
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var sliding = false
 
+    // Observe the entire row, including touches that start on a child action target.
+    private fun handleSwipe(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            animate().cancel()
+            translationX = 0f
+            sliding = false
+            downX = event.rawX
+            downY = event.rawY
+            return false
+        }
+        if (event.pointerCount != 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            translationX = 0f
+            sliding = false
+            return false
+        }
+        val dx = event.rawX - downX
+        if (!sliding && event.actionMasked == MotionEvent.ACTION_MOVE &&
+            kotlin.math.abs(dx) > maxOf(slop.toFloat(), 1.5f * kotlin.math.abs(event.rawY - downY))) {
+            sliding = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+        }
+        if (!sliding) return false
+        val limit = dp(88).toFloat()
+        translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            sliding = false
+            animate().translationX(0f).setDuration(150).start()
+            if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
+            else if (dx >= dp(56)) swipeRight?.let(::boundAction)
+        }
+        return true
+    }
 
     data class Message(
         val id: Int, val subject: String, val sender: String, val address: String, val preview: String,
@@ -283,7 +287,7 @@ class NativeMessageItemView(
         messageId = id
         actionOwner = owner
         actionAdmission = admission
-        selectedRow = selected && !unified
+        selectedRow = selected
         unread = !item.read
         activeRow = item.active
         filledStar = item.star
@@ -345,7 +349,7 @@ class NativeMessageItemView(
             isSelected = filledStar
             visibility = if (showStar) VISIBLE else GONE
         }
-        updateAction(R.id.message_list_avatar, showAvatar && !unified, selectedRow,
+        updateAction(R.id.message_list_avatar, showAvatar, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select))
         updateAction(R.id.message_list_star, showStar, filledStar,
             context.getString(if (filledStar) R.string.swipe_action_remove_star else R.string.swipe_action_add_star))
@@ -401,7 +405,13 @@ class NativeMessageItemView(
             if (terminal) gestureInProgress = false
             return true
         }
-        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            cancelBindingInput()
+            sliding = false
+            translationX = 0f
+            return true
+        }
+        val handled = (swipe && handleSwipe(event)) || super.dispatchTouchEvent(event)
         if (terminal) gestureInProgress = false
         return handled
     }

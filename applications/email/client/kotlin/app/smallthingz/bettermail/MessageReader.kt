@@ -570,8 +570,30 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }
         pending = ui.lifecycleScope.launch {
             val source = withContext(Dispatchers.Default) { Payload.prepare(body, rich, hasHeaderPrefix) }
+            // Devices with a disabled or updating WebView can throw during construction.
+            val web = browser ?: try {
+                createBrowser()
+            } catch (_: RuntimeException) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
+            if (web == null) {
+                text.text = when {
+                    rich -> "WebView unavailable. Choose Show plain text to read this message."
+                    body.length > 8192 -> body.take(8192) + "\n\nWebView unavailable. Showing the first 8192 characters."
+                    else -> body
+                }
+                plain.isVisible = true
+                plain.scrollTo(0, 0)
+                requestLayout()
+                return@launch
+            }
+            if (browser == null) {
+                browserLease.admit(web)
+                addView(web, 0)
+            }
             payload = source
-            val web = browser ?: createBrowser().also { browserLease.admit(it); addView(it, 0) }
             web.alpha = 0f
             web.isVisible = true
             requestLayout()

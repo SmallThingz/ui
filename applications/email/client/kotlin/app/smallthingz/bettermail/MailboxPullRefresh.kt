@@ -25,7 +25,7 @@ internal class MailboxPullRefresh(
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val threshold = 88f * density
+    private val threshold = 64f * density
     private val style = NativeUiAppearance.Default.listDecorations.refresh
     private val arrow = NativePullRefreshArrowView(context, density, style, style.tint(context.palette), 0f,
         context.lifecycleScope)
@@ -34,6 +34,16 @@ internal class MailboxPullRefresh(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(arrow)
     }
+    var touchActive = false
+        private set
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        touchActive = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+        val handled = super.dispatchTouchEvent(event)
+        if (!handled) touchActive = false
+        return handled
+    }
+
     private var pointer = -1
     private var startX = 0f
     private var startY = 0f
@@ -93,6 +103,13 @@ internal class MailboxPullRefresh(
         return true
     }
 
+    // ListView can disallow interception before the first downward MOVE.
+    // Keep observing until direction is known, then yield ordinary scrolling.
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (!disallowIntercept || !eligible || dragging)
+            super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean = when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> { begin(event); false }
         MotionEvent.ACTION_MOVE -> update(event)
@@ -127,6 +144,7 @@ internal class MailboxPullRefresh(
 
     override fun onDetachedFromWindow() {
         cancelPull()
+        touchActive = false
         super.onDetachedFromWindow()
     }
 }

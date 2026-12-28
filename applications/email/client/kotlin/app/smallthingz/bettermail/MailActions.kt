@@ -38,6 +38,10 @@ internal class MailActions(
     fun batch(entries: List<JSONObject>, operation: String, destination: Int? = null, next: Int? = null) {
         if (entries.isEmpty() || !valid()) return
         val options = JSONObject().put("destination", destination).put("next", next)
+        if (page.optBoolean("unified")) {
+            if (model.page.value !== page) return ui.notice("Inbox changed. Select the messages again.")
+            options.put("unifiedIds", JSONArray(entries.map { it.getInt("id") }))
+        }
         model.send("batch", JSONArray(entries.map { it.getString("key") }), operation, options)
     }
 

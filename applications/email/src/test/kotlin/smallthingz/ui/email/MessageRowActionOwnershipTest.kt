@@ -53,6 +53,42 @@ class MessageRowActionOwnershipTest {
         }
     }
 
+    @Test fun unifiedAvatarAndBothSwipeDirectionsHaveDistinctActions() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val actions = mutableListOf<String>()
+            val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
+                onOpen = { actions.add("open") }, onSelect = { actions.add("select") },
+                onStar = { actions.add("star") }, onSeen = {}, unified = true,
+                swipeLeft = { actions.add("trash") }, swipeRight = { actions.add("right") })
+            activity.setContentView(row)
+            row.bind(NativeMessageItemView.Message(0, "Subject", "Sender", "", "", false, false), true, "")
+            val density = activity.resources.displayMetrics.density
+            row.measure(View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec((100 * density).toInt(), View.MeasureSpec.EXACTLY))
+            row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+            val avatar = row.findViewById<View>(R.id.message_list_avatar)
+            assertTrue(avatar.isSelected && avatar.visibility == View.VISIBLE)
+            fun gesture(start: Int, end: Int) {
+                val time = SystemClock.uptimeMillis()
+                for ((action, x) in listOf(MotionEvent.ACTION_DOWN to start, MotionEvent.ACTION_MOVE to end,
+                        MotionEvent.ACTION_UP to end)) {
+                    val e = MotionEvent.obtain(time, time + (if (action == MotionEvent.ACTION_DOWN) 0L else 30L),
+                        action, x * density, 24 * density, 0)
+                    try { row.dispatchTouchEvent(e) } finally { e.recycle() }
+                }
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            gesture(32, 32)
+            gesture(32, 130)
+            gesture(330, 210)
+            assertEquals(listOf("select", "right", "trash"), actions)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun sameIdRebindCancelsOldGestureAndCurrentActionsRemainUsable() {
         val first = Any()
         val second = Any()
