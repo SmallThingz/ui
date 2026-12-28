@@ -9,11 +9,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import smallthingz.ui.components.*
 import smallthingz.ui.email.handOffTemporaryMailAttachment
+import smallthingz.ui.email.writeNewMailAttachmentDocument
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 
 internal class ReaderDocuments(private val ui: MainActivity) {
@@ -40,12 +42,20 @@ internal class ReaderDocuments(private val ui: MainActivity) {
             withContext(Dispatchers.IO) {
                 val resolver = ui.contentResolver
                 for (part in parts) runCatching {
-                    val bytes = model.attachment(part)
-                    val target = if (!directory) uri else {
+                    if (!directory) {
+                        // The user-selected destination may already exist; never claim deletion ownership.
+                        val bytes = model.attachment(part)
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                    } else {
                         val parent = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
-                        requireNotNull(DocumentsContract.createDocument(resolver, parent, part.mime(), part.getString("name")))
+                        writeNewMailAttachmentDocument(
+                            fetch = { model.attachment(part) },
+                            create = { requireNotNull(DocumentsContract.createDocument(resolver, parent, part.mime(), part.getString("name"))) },
+                            open = { requireNotNull(resolver.openOutputStream(it, "wt")) },
+                            remove = { DocumentsContract.deleteDocument(resolver, it) },
+                        )
                     }
-                    requireNotNull(resolver.openOutputStream(target, "wt")).use { it.write(bytes) }
                     count++
                 }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
