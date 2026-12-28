@@ -45,9 +45,57 @@ static bool historyRedoKey(const QKeyEvent *event){
         (mods==(Qt::ControlModifier|Qt::ShiftModifier)&&event->key()==Qt::Key_Z);
 }
 
+// Native Qt word selection stops at the most recent exact word hit; an
+// endpoint in the line margin (or just after punctuation) has no word to
+// extend to. Keep Qt's word/drag/autoscroll behavior inside each line, but
+// give a block boundary its own semantic endpoint in a double-click drag.
+class WordDragBoundary final {
+    QTextCursor origin;
+    QPoint point;
+    bool moved=false,queued=false;
+public:
+    void clear(){origin=QTextCursor();moved=false;}
+    void begin(const QTextCursor &selection){clear();if(selection.hasSelection())origin=selection;}
+    bool active()const{return !origin.isNull();}
+    void update(QPlainTextEdit &edit,QPoint pos){
+        if(!active())return;
+        point=pos;moved=true;
+        apply(edit);
+    }
+    void apply(QPlainTextEdit &edit){
+        if(!active()||!moved)return;
+        if(origin.document()!=edit.document()){clear();return;}
+        const auto hit=edit.cursorForPosition(point);
+        // Only actual logical-line boundaries, not soft-wrap positions in
+        // the middle of a word. Qt hit testing supplies UTF-16/grapheme-safe
+        // caret positions and honors bidi layout; no character guessing.
+        if(!hit.atBlockStart()&&!hit.atBlockEnd())return;
+        const int pos=hit.position(),lo=origin.selectionStart(),hi=origin.selectionEnd();
+        if(pos>=lo&&pos<=hi)return;
+        const auto native=edit.textCursor();
+        if(native.selectionStart()<=qMin(pos,lo)&&native.selectionEnd()>=qMax(pos,hi))return;
+        QTextCursor endpoint(origin);
+        endpoint.setPosition(pos<lo?hi:lo);
+        endpoint.setPosition(pos,QTextCursor::KeepAnchor);
+        edit.setTextCursor(endpoint);
+    }
+    void schedule(QPlainTextEdit &edit){
+        if(!active()||!moved||queued)return;
+        queued=true;
+        QTimer::singleShot(0,&edit,[this,&edit]{queued=false;apply(edit);});
+    }
+    void finish(QPlainTextEdit &edit){
+        // Use the last admitted (possibly clipped/mapped) move, not a raw
+        // release coordinate in the pixel-scroll host's hidden rows.
+        if(moved)apply(edit);
+        clear();
+    }
+};
+
 class Editor : public QPlainTextEdit {
     QWidget *gutter;
     QTimer caretHold;
+    WordDragBoundary wordDrag;
     bool retired_=false, visualExposed_=false, highlightViewportQueued_=false;
     bool nativeImePrimary_=false;
     bool extraOrdered_=true, extraContainsSelection_=false;
@@ -68,6 +116,7 @@ class Editor : public QPlainTextEdit {
         changeConnection = connect(document(), &QTextDocument::contentsChange, this,
                                  [this,owner](int pos, int removed, int added) {
                                      if(retired_||!owner||owner!=document())return;
+                                     wordDrag.clear();
                                      invalidateMapped();
                                      // Programmatic root/document replacement and revision
                                      // restore explicitly seed/synchronize history afterwards.
@@ -191,6 +240,7 @@ class Editor : public QPlainTextEdit {
         fresh->setDocumentMargin(old->documentMargin());
         fresh->setUndoRedoEnabled(false);
         fresh->setPlainText(text);
+        wordDrag.clear();
         highlight->setDocument(nullptr);
         setDocument(fresh);
         bindChanges();
@@ -280,8 +330,11 @@ protected:
         if(isWindow()&&windowHandle())windowHandle()->installEventFilter(this);
         setVisualExposure(true);
     }
+    void focusOutEvent(QFocusEvent *event) override {
+        wordDrag.clear();QPlainTextEdit::focusOutEvent(event);
+    }
     void hideEvent(QHideEvent *event) override {
-        invalidateMapped();setVisualExposure(false);QPlainTextEdit::hideEvent(event);
+        wordDrag.clear();invalidateMapped();setVisualExposure(false);QPlainTextEdit::hideEvent(event);
     }
     void resizeEvent(QResizeEvent *e) override {
         QPlainTextEdit::resizeEvent(e);
@@ -413,6 +466,7 @@ public:
         invalidateMapped();
         if(retired_)return;
         retired_=true;
+        wordDrag.clear();
         caretHold.stop();
         for(auto *bar:{verticalScrollBar(),horizontalScrollBar(),displayVerticalBar(),displayHorizontalBar()})
             if(auto *frame=bar->findChild<QTimer*>("mytedScrollFrame"))frame->stop();
@@ -442,6 +496,7 @@ public:
         if(changed&&!visible)invalidateMapped();
         highlight->setPresented(visible);
         if(!visible){
+            wordDrag.clear();
             caretHold.stop();
             for(auto *bar:{displayVerticalBar(),displayHorizontalBar()})
                 if(auto *frame=bar->findChild<QTimer*>("mytedScrollFrame"))frame->stop();
@@ -543,12 +598,14 @@ public:
         gutter->installEventFilter(this);
         connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
             if(retired_)return;
+            wordDrag.schedule(*this);
             updateHighlightViewport();
             if (!extra.isEmpty())
                 paintCursors(false);
         });
         connect(horizontalScrollBar(),&QScrollBar::valueChanged,this,[this]{
             if(retired_)return;
+            wordDrag.schedule(*this);
             // Ordinary rows stay within the same bounded syntax window;
             // horizontal scrolling only needs a new request on a giant row.
             if(giantViewportPotential())updateHighlightViewport();
@@ -576,7 +633,7 @@ public:
             if(revealClippedCursor)revealClippedCursor();
             if(visualExposed_&&cursorWidth()>0){caretHold.start(qMax(500, QApplication::cursorFlashTime()));viewport()->update(cursorRect());}
         });
-        connect(this,&QPlainTextEdit::selectionChanged,this,[this]{invalidateMapped();});
+        connect(this,&QPlainTextEdit::selectionChanged,this,[this]{invalidateMapped();wordDrag.schedule(*this);});
         connect(QApplication::clipboard(),&QClipboard::dataChanged,this,[this]{invalidateMapped();});
         updateGutter();
         connect(this, &QPlainTextEdit::textChanged, this, [this] { if(!retired_)recordRevision(); });
@@ -1491,6 +1548,7 @@ protected:
     bool multiDrag = false;
     int dragAnchor = 0;
     void mousePressEvent(QMouseEvent *e) override {
+        wordDrag.clear();
         if (e->button() == Qt::LeftButton && (e->modifiers() & (Qt::AltModifier | Qt::ControlModifier))) {
             auto c = cursorForPosition(e->position().toPoint());
             dragAnchor = c.position();
@@ -1510,7 +1568,18 @@ protected:
         paintCursors();
         QPlainTextEdit::mousePressEvent(e);
     }
+    void mouseDoubleClickEvent(QMouseEvent *e) override {
+        wordDrag.clear();
+        QPlainTextEdit::mouseDoubleClickEvent(e);
+        if(!retired_&&!multiDrag&&e->button()==Qt::LeftButton&&e->modifiers()==Qt::NoModifier)
+            wordDrag.begin(textCursor());
+    }
+    bool viewportEvent(QEvent *e) override {
+        if(e->type()==QEvent::UngrabMouse)wordDrag.clear();
+        return QPlainTextEdit::viewportEvent(e);
+    }
     void mouseMoveEvent(QMouseEvent *e) override {
+        if(!(e->buttons()&Qt::LeftButton))wordDrag.clear();
         if (multiDrag && !extra.isEmpty()) {
             auto c = cursorForPosition(e->position().toPoint());
             int end = c.position();
@@ -1524,15 +1593,19 @@ protected:
         if((e->buttons()&Qt::LeftButton)&&viewportClip&&(e->position().y()<clip.first||e->position().y()>=clip.second)){
             const qreal y=e->position().y()<clip.first?qMin(-1.,e->position().y()):qMax(qreal(viewport()->height()+1),e->position().y());
             QMouseEvent mapped(e->type(),QPointF(e->position().x(),y),e->scenePosition(),e->globalPosition(),e->button(),e->buttons(),e->modifiers(),e->pointingDevice());
-            QPlainTextEdit::mouseMoveEvent(&mapped);return;
+            QPlainTextEdit::mouseMoveEvent(&mapped);
+            if(e->buttons()&Qt::LeftButton)wordDrag.update(*this,mapped.position().toPoint());
+            return;
         }
         QPlainTextEdit::mouseMoveEvent(e);
+        if(e->buttons()&Qt::LeftButton)wordDrag.update(*this,e->position().toPoint());
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         if (multiDrag) {
             multiDrag = false;
             return;
         }
+        if(e->button()==Qt::LeftButton)wordDrag.finish(*this);
         QPlainTextEdit::mouseReleaseEvent(e);
     }
     void inputMethodEvent(QInputMethodEvent *e) override {

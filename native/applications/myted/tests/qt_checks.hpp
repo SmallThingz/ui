@@ -3124,6 +3124,58 @@ static int linewiseClipboardSmoke() {
     }
     return 0;
 }
+// Actual native Editor events, not direct cursor range injection.
+static void wordDrag_event(QPlainTextEdit &e, QPoint to, QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons){
+ auto *w=e.viewport();
+ QMouseEvent ev(type,QPointF(to),QPointF(w->mapToGlobal(to)),button,buttons,Qt::NoModifier);
+ QApplication::sendEvent(w,&ev);
+}
+static void wordDrag_move(QPlainTextEdit &e,QPoint p){wordDrag_event(e,p,QEvent::MouseMove,Qt::NoButton,Qt::LeftButton);QApplication::processEvents();}
+static void wordDrag_dbl(QPlainTextEdit &e,QPoint p){wordDrag_event(e,p,QEvent::MouseButtonPress,Qt::LeftButton,Qt::LeftButton);wordDrag_event(e,p,QEvent::MouseButtonRelease,Qt::LeftButton,Qt::NoButton);wordDrag_event(e,p,QEvent::MouseButtonDblClick,Qt::LeftButton,Qt::LeftButton);}
+static void wordDrag_release(QPlainTextEdit &e,QPoint p){wordDrag_event(e,p,QEvent::MouseButtonRelease,Qt::LeftButton,Qt::NoButton);QApplication::processEvents();}
+static QPoint wordDrag_at(QPlainTextEdit &e,int pos){QTextCursor c(e.document());c.setPosition(pos);return e.cursorRect(c).center();}
+static void wordDrag_reset(QPlainTextEdit &e,const QString &s){e.setPlainText(s);e.moveCursor(QTextCursor::Start);e.show();QApplication::processEvents();}
+static bool wordDrag_expect(QPlainTextEdit &e,int a,int p,const char *name){
+ const auto c=e.textCursor();bool ok=c.anchor()==a&&c.position()==p;
+ fprintf(stderr,"%s %s %d:%d expected %d:%d\n",name,ok?"PASS":"FAIL",c.anchor(),c.position(),a,p);return ok;
+}
+static int wordDragBoundarySmoke(){
+ Editor e;e.highlight->overrideLanguage="Plain Text";e.setLineWrapMode(QPlainTextEdit::NoWrap);e.setFont(QFont("Monospace",14));e.resize(600,200);bool ok=true;
+ const QString s="hello (foo)";wordDrag_reset(e,s);wordDrag_dbl(e,wordDrag_at(e,2));ok&=wordDrag_expect(e,0,5,"native double");
+ auto right=wordDrag_at(e,s.size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);ok&=wordDrag_expect(e,0,s.size(),"direct EOL");
+ // Reverse into a word; native word selection must still own interior.
+ wordDrag_move(e,wordDrag_at(e,9));ok&=wordDrag_expect(e,0,10,"reverse to interior word");wordDrag_move(e,wordDrag_at(e,8));ok&=wordDrag_expect(e,0,7,"native near-word boundary");
+ wordDrag_move(e,wordDrag_at(e,2));ok&=wordDrag_expect(e,0,5,"reverse to origin");
+ wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,s.size(),"EOL release");
+ wordDrag_reset(e,"hello (foo)");wordDrag_dbl(e,wordDrag_at(e,2));for(int i=3;i<=e.toPlainText().size();++i)wordDrag_move(e,wordDrag_at(e,i));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"incremental final punctuation");
+ wordDrag_reset(e,"(hello foo");wordDrag_dbl(e,wordDrag_at(e,8));auto left=wordDrag_at(e,0);left.setX(0);wordDrag_move(e,left);wordDrag_release(e,left);ok&=wordDrag_expect(e,10,0,"reverse initial punctuation");
+ wordDrag_reset(e,QStringLiteral("hi foo😀)"));wordDrag_dbl(e,wordDrag_at(e,1));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"UTF16 supplementary plus punctuation");
+ wordDrag_reset(e,QStringLiteral("hi a\u0301)"));wordDrag_dbl(e,wordDrag_at(e,1));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"combining + punctuation");
+ wordDrag_reset(e,"hi foo)\n\n");wordDrag_dbl(e,wordDrag_at(e,1));right=wordDrag_at(e,8);right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,8,"empty logical line");
+ wordDrag_reset(e,"hi abc)\nnext]");wordDrag_dbl(e,wordDrag_at(e,1));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"other logical line");
+ wordDrag_reset(e,"hello foo ");wordDrag_dbl(e,wordDrag_at(e,2));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"trailing whitespace");
+ wordDrag_reset(e,"hello (foo)");wordDrag_dbl(e,wordDrag_at(e,2));wordDrag_release(e,wordDrag_at(e,2));ok&=wordDrag_expect(e,0,5,"double-click only");
+ wordDrag_event(e,wordDrag_at(e,8),QEvent::MouseButtonPress,Qt::LeftButton,Qt::LeftButton);wordDrag_move(e,wordDrag_at(e,9));wordDrag_release(e,wordDrag_at(e,9));ok&=wordDrag_expect(e,8,9,"ordinary char drag");
+ wordDrag_reset(e,QStringLiteral("אבג דהו)"));wordDrag_dbl(e,wordDrag_at(e,1));auto bidiEnd=wordDrag_at(e,e.toPlainText().size());
+ // The Qt caret's logical end may be visually left; use its actual hit.
+ if(e.cursorForPosition(bidiEnd).position()!=e.toPlainText().size())bidiEnd.setX(bidiEnd.x()-1);
+ if(e.cursorForPosition(bidiEnd).position()==e.toPlainText().size()){
+     wordDrag_move(e,bidiEnd);wordDrag_release(e,bidiEnd);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"bidi logical end");
+ }else{fprintf(stderr,"bidi endpoint geometry FAIL\n");ok=false;}
+ wordDrag_reset(e,"hello (foo)");wordDrag_dbl(e,wordDrag_at(e,2));wordDrag_move(e,wordDrag_at(e,9));
+ QEvent ungrab(QEvent::UngrabMouse);QApplication::sendEvent(e.viewport(),&ungrab);
+ right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);
+ ok&=(e.textCursor().selectionEnd()!=e.toPlainText().size());fprintf(stderr,"ungrab %s\n",e.textCursor().selectionEnd()!=e.toPlainText().size()?"PASS":"FAIL");
+ e.resize(180,240);wordDrag_reset(e,QString("hello ")+QString("word ").repeated(40)+")");wordDrag_dbl(e,wordDrag_at(e,2));
+ right=QPoint(e.viewport()->width()+3,wordDrag_at(e,2).y());wordDrag_move(e,right);
+ e.horizontalScrollBar()->setValue(e.horizontalScrollBar()->maximum());QApplication::processEvents();
+ ok&=wordDrag_expect(e,0,e.toPlainText().size(),"stationary pointer scrolling to EOL");
+ wordDrag_release(e,right);
+ e.setLineWrapMode(QPlainTextEdit::WidgetWidth);e.resize(180,240);wordDrag_reset(e,"hello foo bar baz lorem ipsum dolor sit amet)");wordDrag_dbl(e,wordDrag_at(e,2));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"wrapped final row");
+ if(ok)fprintf(stderr,"WORD_DRAG_BOUNDARY PASS native word drag, logical edges, cancellation, scroll and wrap\n");
+ return ok?0:171;
+}
+
 static int duplicateCursorSmoke(){
     Editor e;e.resize(600,240);e.highlight->overrideLanguage="Plain Text";
     e.show();QApplication::processEvents();
@@ -3798,6 +3850,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         if(const int result=packagedBorrowedHistorySmoke())return result;
         if(!checks.smartReturnSmoke())return 166;
         if(!checks.repeatedSelectionSmoke())return 167;
+        if(const int result=wordDragBoundarySmoke())return result;
         if(const int result=duplicateCursorSmoke())return result;
         fprintf(stderr,"EDITING_GROUP PASS paired delimiters, linewise clipboard, smart Return, repeated selection, duplicate ranges\n");
         return 0;
@@ -3807,6 +3860,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_DELETE_SMOKE"))return QtChecks().nativeDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PAIRED_DELIMITER_SMOKE"))return QtChecks().pairedDelimiterSmoke()?0:165;
     if(qEnvironmentVariableIsSet("MYTED_DUPLICATE_CURSOR_SMOKE"))return duplicateCursorSmoke();
+    if(qEnvironmentVariableIsSet("MYTED_WORD_DRAG_SMOKE"))return wordDragBoundarySmoke();
     if(qEnvironmentVariableIsSet("MYTED_MENU_NAVIGATION_SMOKE"))return QtChecks().menuNavigationSmoke()?0:156;
     if(qEnvironmentVariableIsSet("MYTED_LAYOUT_EDGE_SMOKE"))return QtChecks().layoutEdgeSmoke()?0:154;
     if(qEnvironmentVariableIsSet("MYTED_SLIM_STYLE_SMOKE"))return QtChecks().slimStyleSmoke()?0:155;
