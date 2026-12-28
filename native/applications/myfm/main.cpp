@@ -3232,11 +3232,49 @@ public:
  if(item&&local){menu.addSeparator();add(&menu,"Copy Location","edit-copy","",[target]{QApplication::clipboard()->setText(target);});add(&menu,"Compress…","package-x-generic","",[this]{auto paths=selection();if(paths.isEmpty())return;const auto base=path;const auto requestGeneration=generation,tab=activeTabIdentity();const QFileInfo file(paths.first());auto dest=chooseLocalDestination(this,"Create archive",QDir(base).filePath("archive.zip"),true,paths.size()==1&&file.isFile()&&!file.isSymLink());if(dest.isEmpty())return;if(mtpBusy){showOperationError("Finish the device transfer before changing files");return;}if(shuttingDown||!stableRows()||path!=base||generation!=requestGeneration||activeTabIdentity()!=tab){showOperationError("Source folder changed; retry compression");return;}QStringList args{"archive",dest,base};for(auto p:paths)args<<QFileInfo(p).fileName();job(args,[this](auto){refresh();});},MenuTransferAccess::Idle);add(&menu,"Move to Trash","user-trash","Delete",[this]{operation("trash");},MenuTransferAccess::Idle);add(&menu,"Delete permanently…","edit-delete","Shift+Delete",[this]{operation("delete");},MenuTransferAccess::Idle);}
  if(local){menu.addSeparator();add(&menu,item&&selection().size()>1?QStringLiteral("Properties of Current Item"):QStringLiteral("Properties"),"document-properties","Alt+Return",[this,target]{showProperties(target);});}execFileMenu();}
  QStringList selection(bool allowCurrent=true)const{if(!stableRows()||!view)return {};if(auto*u=activeUsage())return u->selection();QStringList paths;for(auto i:view->selectionModel()->selectedIndexes()){if(i.column()!=0)continue;if(path==trashPath){const auto stored=trashModel.index(i.row(),0).data(Qt::UserRole).toString();if(stored.isEmpty()){if(!allowCurrent)return {};}else paths<<stored;}else if(model.safe(i.row()))paths<<(trashBrowsePath(path)?trashBrowseChild(path,model.file(i.row())):archivePath(path)?archiveChild(path,model.file(i.row())):QDir(path).filePath(model.file(i.row())));else if(!allowCurrent)return {};}if(allowCurrent&&paths.isEmpty()&&!selected().isEmpty())paths<<selected();return paths;}
- struct UndoMove{QString from,to,identity;bool copied=false,trashed=false;QString trashInfo;};QVector<UndoMove> undoMoves;
+ struct UndoMove{QString from,to,identity;bool copied=false,trashed=false;QString trashInfo;QJsonObject nestedTrash;};QVector<UndoMove> undoMoves;
+ static void advanceNestedUndo(QVector<UndoMove>&records,const QJsonObject&change){
+  const auto stored=change["stored"].toString(),oldRoot=change["oldRoot"].toString(),root=change["root"].toString();
+  const auto relativeParent=change["relativeParent"].toString(),oldParent=change["oldParent"].toString(),parent=change["parent"].toString();
+  if(stored.isEmpty()||oldRoot.isEmpty()||root.isEmpty()||oldParent.isEmpty()||parent.isEmpty())return;
+  for(auto&record:records){auto&r=record.nestedTrash;
+   if(r.isEmpty()||r["stored"].toString()!=stored||r["root"].toString()!=oldRoot)continue;
+   r["root"]=root;const auto relative=r["relative"].toString();const auto slash=relative.lastIndexOf('/');
+   if((slash<0?QString():relative.left(slash))==relativeParent&&r["parent"].toString()==oldParent)r["parent"]=parent;
+  }
+ }
+ void advanceNestedBrowse(const QJsonObject&change){
+  const auto stored=change["stored"].toString(),oldRoot=change["oldRoot"].toString(),root=change["root"].toString();
+  if(stored.isEmpty()||oldRoot.isEmpty()||root.isEmpty())return;
+  for(auto&entry:trashBrowseRoots)if(entry.stored==stored&&entry.identity==oldRoot)entry.identity=root;
+ }
  void recordUndoIdentity(QString from,QString to,QByteArray b){auto identity=QString::fromUtf8(b).trimmed();if(!identity.isEmpty())undoMoves.append({from,to,identity});}
- bool undoBusy=false;void undoLast(){if(mtpBusy||batchActive||undoBusy||undoMoves.isEmpty())return;undoBusy=true;const auto undoIndex=undoMoves.size()-1;auto u=undoMoves.at(undoIndex);auto*p=new QProcess(this);const auto task=operationTasks.begin("Undo file operation",u.from);connect(p,&QProcess::finished,this,[this,p,u,undoIndex,task](int code,QProcess::ExitStatus st){undoBusy=false;auto error=QString::fromUtf8(p->readAllStandardError());operationTasks.finish(task,!code&&st==QProcess::NormalExit,error);if(!code&&st==QProcess::NormalExit){undoMoves.removeAt(undoIndex);if(usageSession){usageSession->invalidate(u.from,true);usageSession->invalidate(u.to,true);}if(!activeUsage())refresh();}else showOperationError(error);p->deleteLater();});connect(p,&QProcess::errorOccurred,this,[this,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){undoBusy=false;operationTasks.finish(task,false,p->errorString());showOperationError(p->errorString());p->deleteLater();}});p->start(core,u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity});}
+ bool undoBusy=false;void undoLast(){
+  if(mtpBusy||batchActive||undoBusy||undoMoves.isEmpty())return;
+  undoBusy=true;const auto undoIndex=undoMoves.size()-1;auto u=undoMoves.at(undoIndex);auto*p=new QProcess(this);const auto task=operationTasks.begin("Undo file operation",u.from);
+  connect(p,&QProcess::finished,this,[this,p,u,undoIndex,task](int code,QProcess::ExitStatus st){
+   undoBusy=false;auto error=QString::fromUtf8(p->readAllStandardError());bool ok=!code&&st==QProcess::NormalExit;
+   QJsonObject nestedUpdate;
+   if(ok&&!u.nestedTrash.isEmpty()){
+    const auto raw=p->readAllStandardOutput().trimmed();
+    if(raw.startsWith("nested-root-update "))nestedUpdate=QJsonDocument::fromJson(raw.mid(19)).object();
+    const auto relative=u.nestedTrash["relative"].toString();const auto slash=relative.lastIndexOf('/');
+    if(nestedUpdate["relativeParent"].toString()!=(slash<0?QString():relative.left(slash))||
+       nestedUpdate["stored"].toString()!=u.nestedTrash["stored"].toString()||nestedUpdate["oldRoot"].toString()!=u.nestedTrash["root"].toString()||
+       nestedUpdate["oldParent"].toString()!=u.nestedTrash["parent"].toString()||nestedUpdate["root"].toString().isEmpty()||nestedUpdate["parent"].toString().isEmpty()){
+      ok=false;error=tr("Undo completed without a verified Trash receipt; refresh before retrying");
+    }
+   }
+   operationTasks.finish(task,ok,error);if(ok){undoMoves.removeAt(undoIndex);if(!nestedUpdate.isEmpty()){advanceNestedUndo(undoMoves,nestedUpdate);advanceNestedBrowse(nestedUpdate);}
+    if(usageSession){usageSession->invalidate(u.from,true);usageSession->invalidate(u.to,true);}if(!activeUsage())refresh();
+   }else showOperationError(error);
+   p->deleteLater();
+  });
+  connect(p,&QProcess::errorOccurred,this,[this,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){undoBusy=false;operationTasks.finish(task,false,p->errorString());showOperationError(p->errorString());p->deleteLater();}});
+  p->start(core,!u.nestedTrash.isEmpty()?QStringList{"undo-trash-nested",QString::fromUtf8(QJsonDocument(u.nestedTrash).toJson(QJsonDocument::Compact))}:u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity});
+ }
  bool batch(QString op,QString dest,QStringList paths,bool clipboardMove=false,bool destinationDrop=false,QByteArray checkedDrop={},std::shared_ptr<VirtualDropPin> virtualPin={}){
-  if(shuttingDown||mtpBusy||(op!="trash-delete-checked"&&(!stableRows()||(!destinationDrop&&trashBrowsePath(path))))||paths.isEmpty())return false;
+  if(shuttingDown||mtpBusy||undoBusy||(op!="trash-delete-checked"&&(!stableRows()||(!destinationDrop&&trashBrowsePath(path))))||paths.isEmpty())return false;
   if(batchActive){showOperationError("Another file operation is still running. See Tasks.");return false;}
   const bool virtualChecked=bool(virtualPin);
   if(virtualChecked&&(!destinationDrop||checkedDrop.isEmpty()||dest!=virtualPin->path||!virtualPin->current()||
@@ -3277,6 +3315,15 @@ public:
    if(raw.startsWith("task-state ")){operationTasks.acknowledge(task,raw.mid(11));return;}
    if(raw.startsWith("move-consumed ")){bool ok=false;auto item=raw.mid(14).toInt(&ok);if(ok&&item>=0)consumed->insert(item);return;}
    if(raw.startsWith("trash-consumed ")){bool ok=false;auto item=raw.mid(15).toInt(&ok);if(ok&&item>=0)consumed->insert(item);return;}
+   if(raw.startsWith("nested-root-update ")){
+    const auto o=QJsonDocument::fromJson(raw.mid(19)).object();advanceNestedUndo(undoMoves,o);advanceNestedUndo(*recorded,o);advanceNestedBrowse(o);return;
+   }
+   if(raw.startsWith("undo-trash-nested ")){
+    auto o=QJsonDocument::fromJson(raw.mid(18)).object();
+    if(o["version"].toInt()==1&&!o["stored"].toString().isEmpty()&&!o["relative"].toString().isEmpty()&&!o["identity"].toString().isEmpty())
+     recorded->append({o["from"].toString(),QDir(o["stored"].toString()).filePath(o["relative"].toString()),o["identity"].toString(),false,false,{},o});
+    return;
+   }
    if(raw.startsWith("trash-root ")){const auto o=QJsonDocument::fromJson(raw.mid(11)).object();const auto stored=o["stored"].toString(),old=o["old"].toString().section(':',0,1),identity=o["identity"].toString();for(auto it=trashBrowseRoots.begin();it!=trashBrowseRoots.end();){if(it->stored==stored&&it->identity.section(':',0,1)==old){if(identity.isEmpty()){it=trashBrowseRoots.erase(it);continue;}it->identity=identity;}++it;}return;}
    if(raw.startsWith("changed ")){
     const auto o=QJsonDocument::fromJson(raw.mid(8)).object();const auto changed=o["path"].toString();
@@ -3314,7 +3361,7 @@ public:
    // This runs only for a still-active registry row, never after the
    // normal finished/FailedToStart path. No worker/pid is touched here.
    batchActive=false;
-   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy")undoMoves+=*recorded;
+   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="trash-clipboard-move"||op=="archive-clipboard-copy")undoMoves+=*recorded;
    if(dest.startsWith('/')){invalidate(dest);if(usageSession)usageSession->invalidate(dest,true);}
    if(op=="move"||op=="trash"||op=="delete")for(const auto&source:paths)if(source.startsWith('/')){
     invalidate(source);invalidate(QFileInfo(source).absolutePath());if(usageSession)usageSession->invalidate(source,true);
@@ -3350,7 +3397,7 @@ public:
    const bool taskFailed=terminalTask&&terminalTask->state==OperationTasks::State::Failed;
    const auto taskError=taskFailed?terminalTask->error:error;
    p->deleteLater();
-   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="archive-clipboard-copy"){
+   if(op=="move"||op=="copy"||op=="link"||op=="trash"||op=="trash-clipboard-copy"||op=="trash-clipboard-move"||op=="archive-clipboard-copy"){
     undoMoves+=*recorded;
    }
    // A drag-move is not a clipboard operation. For a paste, retain any
@@ -3615,7 +3662,7 @@ protected:
   // the user confirms, and never retain a QDropEvent or clipboard pointer.
   QTimer::singleShot(0,this,[this,pinned,rows,sources,archive,canMove,receipt,openedPath,openedTab,openedGeneration]{
    const auto current=[this,pinned,openedPath,openedTab,openedGeneration]{return !shuttingDown&&isVisible()&&stableRows()&&
-      path==openedPath&&activeTabIdentity()==openedTab&&generation==openedGeneration&&!batchActive&&!mtpBusy&&pinned->current();};
+      path==openedPath&&activeTabIdentity()==openedTab&&generation==openedGeneration&&!batchActive&&!mtpBusy&&!undoBusy&&pinned->current();};
    if(!current()){dropChoicePending=false;if(!shuttingDown)showOperationError("Drop destination changed; drag again");return;}
    const bool showMove=canMove&&pinned->canMoveTrash(sources);
    const auto question=archive?tr("Copy %1 item(s) from archive?").arg(rows.size()):showMove?tr("Choose what to do with %1 item(s) from Trash.").arg(rows.size()):tr("Copy %1 item(s) from Trash?").arg(rows.size());
@@ -4179,6 +4226,8 @@ public:
   const auto plan=QJsonDocument::fromJson(qgetenv("MYFM_PRIVATE_DND_PLAN")).object();
   const auto ready=plan["ready"].toString(),kind=plan["kind"].toString(),destination=plan["destination"].toString(),label=plan["label"].toString();
   const auto names=plan["names"].toArray();const auto initial=QCoreApplication::arguments().value(1);
+  const auto trashFolder=plan["trashFolder"].toString();
+  if(!trashFolder.isEmpty()&&(initial!=trashPath||kind!="sidebar"||trashFolder.contains('/')||trashFolder=="."||trashFolder=="..")){qApp->exit(93);return;}
   const auto tag=plan["tag"].toString(),dropProof=plan["dropProof"].toString();
   const auto choiceReady=plan["choiceReady"].toString();
   QPointer<PrivateDropChoiceObservation> choiceObserver;
@@ -4295,7 +4344,17 @@ public:
    }
    if(kind=="tab"&&*phase==0){*phase=1;addTab(destination);return;}
    if(kind=="tab"&&*phase==1){if(path!=destination)return;*phase=2;tabs->setCurrentIndex(originalTab);return;}
-   if(!initial.startsWith("mtp:/")&&path!=initial)return;
+   if(!trashFolder.isEmpty()){
+    if(path==trashPath){
+     auto matches=view->model()->match(view->model()->index(0,0),Qt::DisplayRole,trashFolder,1,Qt::MatchExactly);if(matches.isEmpty())return;
+     const auto rect=view->visualRect(matches.first());if(!rect.isValid()||!view->viewport()->rect().contains(rect.center()))return;
+     if(windowTitle()!=tag)setWindowTitle(tag);const auto pt=view->viewport()->mapTo(this,rect.center());
+     const auto data=QJsonDocument(QJsonObject{{"width",width()},{"height",height()},{"title",tag},{"source",QJsonArray{pt.x(),pt.y()}},{"nested",false}}).toJson(QJsonDocument::Compact);
+     QFile before(ready);if(before.open(QIODevice::ReadOnly)&&before.readAll()==data)return;before.close();
+     QSaveFile out(ready);if(!out.open(QIODevice::WriteOnly)||out.write(data)!=data.size()||!out.commit())qApp->exit(93);return;
+    }
+    const auto t=trashTarget(path);if(!t||!t->parts.isEmpty()||t->root.label!=trashFolder)return;
+   }else if(!initial.startsWith("mtp:/")&&path!=initial)return;
    if(initial.startsWith("mtp:/")&&path!=initial){
     // MTP mount navigation only admits a connected endpoint; traverse
     // its real listing in order rather than skipping to an unverified ID.
@@ -4365,7 +4424,7 @@ public:
      QFile proof(output);if(!proof.open(QIODevice::WriteOnly|QIODevice::NewOnly)||proof.write(data)!=data.size()){qApp->exit(93);return;}
     }
    }
-   QJsonObject result{{"width",width()},{"height",height()},{"title",tag},{"source",hasSource?QJsonArray{source.x(),source.y()}:QJsonArray{}},{"target",hasTarget?QJsonArray{target.x(),target.y()}:QJsonArray{}},{"transit",hasTransit?QJsonArray{transit.x(),transit.y()}:QJsonArray{}}};
+   QJsonObject result{{"width",width()},{"height",height()},{"title",tag},{"source",hasSource?QJsonArray{source.x(),source.y()}:QJsonArray{}},{"target",hasTarget?QJsonArray{target.x(),target.y()}:QJsonArray{}},{"transit",hasTransit?QJsonArray{transit.x(),transit.y()}:QJsonArray{}}};if(!trashFolder.isEmpty())result["nested"]=true;
    const auto data=QJsonDocument(result).toJson(QJsonDocument::Compact);
    QFile before(ready);if(before.open(QIODevice::ReadOnly)&&before.readAll()==data)return;
    QSaveFile out(ready);if(!out.open(QIODevice::WriteOnly)||out.write(data)!=data.size()||!out.commit()){qApp->exit(90);return;}

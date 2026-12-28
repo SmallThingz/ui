@@ -141,8 +141,8 @@ struct VirtualDropPin {
         p->dev=QString::number(qulonglong(st.st_dev));p->ino=QString::number(qulonglong(st.st_ino));p->mode=QString::number(qulonglong(st.st_mode));p->mount=mountId(p->fd);
         return p->current()?p:std::shared_ptr<VirtualDropPin>{};
     }
-    // Move is currently implemented only for entire Trash items on the
-    // same mounted filesystem. Device IDs alone cannot detect bind mounts.
+    // Same-mount whole or nested checked Move; cross-mount remains Copy
+    // only. Device IDs alone cannot distinguish bind mounts.
     bool canMoveTrash(const QJsonArray&rows)const{
 #if defined(STATX_MNT_ID)
         struct statx parent{};
@@ -150,11 +150,26 @@ struct VirtualDropPin {
         QSet<QString> names;
         for(const auto&value:rows){
             const auto row=value.toObject();const auto stored=row["stored"].toString(),name=row["name"].toString();
-            if(!row["relative"].isString()||!row["relative"].toString().isEmpty()||name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains(QChar(0))||names.contains(name))return false;
+            if(!row["relative"].isString()||name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains(QChar(0))||names.contains(name))return false;
             names.insert(name);
-            const auto source=LocalDropEntry::read(stored);
-            if(!source||source->identity!=row["root"].toString()||source->identity!=row["leaf"].toString())return false;
-            struct statx member{};const auto native=QFile::encodeName(stored);
+            const auto relative=row["relative"].toString();
+            const auto root=LocalDropEntry::read(stored);
+            if(!root||root->identity!=row["root"].toString())return false;
+            QString memberPath=stored;
+            if(!relative.isEmpty()){
+                if(!root->directory||root->symlink)return false;
+                for(const auto&part:relative.split('/'))if(part.isEmpty()||part=="."||part==".."||part.contains(QChar(0)))return false;
+                if(relative.section('/',-1)!=name)return false;
+                memberPath=QDir(stored).filePath(relative);
+                const auto parentPath=QFileInfo(memberPath).absolutePath();const auto encodedParent=QFile::encodeName(parentPath);
+                struct stat p{};
+                if(QFileInfo(parentPath).canonicalFilePath()!=parentPath||::lstat(encodedParent.constData(),&p)!=0||
+                   !S_ISDIR(p.st_mode)||p.st_uid!=::geteuid()||(p.st_mode&0022)||
+                   ::faccessat(AT_FDCWD,encodedParent.constData(),W_OK|X_OK,AT_EACCESS)!=0)return false;
+            }
+            const auto source=LocalDropEntry::read(memberPath);
+            if(!source||source->identity!=row["leaf"].toString())return false;
+            struct statx member{};const auto native=QFile::encodeName(memberPath);
             if(::statx(AT_FDCWD,native.constData(),AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&member)!=0||
                !(member.stx_mask&STATX_MNT_ID)||member.stx_mnt_id!=parent.stx_mnt_id)return false;
             const auto dest=QFile::encodeName(QDir(path).filePath(name));struct stat target{};
