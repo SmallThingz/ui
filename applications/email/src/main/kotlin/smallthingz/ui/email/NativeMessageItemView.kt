@@ -610,21 +610,25 @@ private fun rowTextStyle(large: Boolean): NativeTextStyle = NativeTextStyle(
  */
 private class MessageRowHeader(context: Context) : ViewGroup(context) {
     private var textBaseline = 0
+    // Measurement grants the actual logical gutters; layout must consume the
+    // same grants, not the requested margins after the row runs out of width.
+    private val measuredStarts = IntArray(6)
+    private val measuredEnds = IntArray(6)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingStart - paddingEnd).coerceAtLeast(0)
         var remaining = available
         // Account marker, status, thread count and attachment have stable positions.
         for (index in intArrayOf(0, 1, 3, 4)) {
-            measurePart(getChildAt(index), remaining, heightMeasureSpec)
-            remaining = (remaining - outerWidth(getChildAt(index))).coerceAtLeast(0)
+            measurePart(index, remaining, heightMeasureSpec)
+            remaining -= outerWidth(index)
         }
         // Leave room for the sender even with a long localized timestamp.
-        measurePart(getChildAt(5), remaining / 2, heightMeasureSpec)
-        measurePart(getChildAt(2), remaining - outerWidth(getChildAt(5)), heightMeasureSpec)
+        measurePart(5, remaining / 2, heightMeasureSpec)
+        measurePart(2, remaining - outerWidth(5), heightMeasureSpec)
         val contentHeight = measureLine()
         var desiredWidth = paddingStart + paddingEnd
-        for (index in 0 until childCount) desiredWidth += outerWidth(getChildAt(index))
+        for (index in 0 until childCount) desiredWidth += outerWidth(index)
         setMeasuredDimension(
             resolveSize(desiredWidth, widthMeasureSpec),
             resolveSize(contentHeight + paddingTop + paddingBottom, heightMeasureSpec),
@@ -648,11 +652,22 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         return maxOf(tallest, ascent + descent)
     }
 
-    private fun measurePart(child: View, available: Int, heightMeasureSpec: Int) {
+    private fun measurePart(index: Int, available: Int, heightMeasureSpec: Int) {
+        val child = getChildAt(index)
+        measuredStarts[index] = 0
+        measuredEnds[index] = 0
         if (child.visibility == GONE) return
         val params = child.layoutParams as MarginLayoutParams
-        val width = (available - params.marginStart - params.marginEnd).coerceAtLeast(0)
         val exactWidth = params.width.takeIf { it > 0 }
+        // Keep a native icon, or at least an ellipsis-sized text affordance,
+        // ahead of decoration when the granted remainder is genuinely tight.
+        val contentMinimum = exactWidth ?: (child as? NativeText)?.let {
+            kotlin.math.ceil(it.paint.measureText("…")).toInt() + it.compoundPaddingLeft + it.compoundPaddingRight
+        } ?: child.minimumWidth
+        val gutterBudget = (available - contentMinimum.coerceAtLeast(0)).coerceAtLeast(0)
+        measuredStarts[index] = params.marginStart.coerceIn(0, gutterBudget)
+        measuredEnds[index] = params.marginEnd.coerceIn(0, gutterBudget - measuredStarts[index])
+        val width = available - measuredStarts[index] - measuredEnds[index]
         child.measure(
             MeasureSpec.makeMeasureSpec(
                 exactWidth?.coerceAtMost(width) ?: width,
@@ -662,31 +677,29 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         )
     }
 
-    private fun outerWidth(child: View): Int {
+    private fun outerWidth(index: Int): Int {
+        val child = getChildAt(index)
         if (child.visibility == GONE) return 0
-        val params = child.layoutParams as MarginLayoutParams
-        return params.marginStart + child.measuredWidth + params.marginEnd
+        return measuredStarts[index] + child.measuredWidth + measuredEnds[index]
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         var leading = paddingStart
         for (index in 0..3) {
-            val child = getChildAt(index)
-            place(child, leading)
-            leading += outerWidth(child)
+            place(index, leading)
+            leading += outerWidth(index)
         }
         var trailing = width - paddingEnd
         for (index in intArrayOf(5, 4)) {
-            val child = getChildAt(index)
-            trailing -= outerWidth(child)
-            place(child, trailing)
+            trailing -= outerWidth(index)
+            place(index, trailing)
         }
     }
 
-    private fun place(child: View, logicalStart: Int) {
+    private fun place(index: Int, logicalStart: Int) {
+        val child = getChildAt(index)
         if (child.visibility == GONE) return
-        val params = child.layoutParams as MarginLayoutParams
-        val start = logicalStart + params.marginStart
+        val start = logicalStart + measuredStarts[index]
         val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - start - child.measuredWidth else start
         val title = getChildAt(2)
         val titleTop = textBaseline - title.baseline
