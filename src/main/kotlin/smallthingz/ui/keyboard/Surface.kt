@@ -127,6 +127,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     }
     var glideWord=""
         private set
+    var holdVoice:((Boolean,Boolean)->Unit)?=null
     var cancelGlide:(()->Unit)?=null
     fun showGlideWord(word:String) {
         if(!gliding)return
@@ -189,7 +190,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         dismiss()
         points.clear()
         removeAllViews()
-        stroke=null;preview=null;cancelGlide=null;glideWord=""
+        stroke=null;preview=null;holdVoice=null;cancelGlide=null;glideWord=""
         first=null
         gliding=false
     }
@@ -246,10 +247,17 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         var picking=false
         var words=-1
         var pressedAt=0L
+        var speaking=false
+        var originY=0f
         val hold=object:Runnable {
             override fun run() {
                 if(!key.isPressed || !key.isAttachedToWindow) return
                 when {
+                    key.label=="Space" && !consumed && holdVoice!=null -> {
+                        speaking=true;consumed=true;tick()
+                        key.bind("Voice",true)
+                        holdVoice?.invoke(true,false)
+                    }
                     key.label=="Delete" -> {consumed=true;action();key.postDelayed(this,if(android.os.SystemClock.uptimeMillis()-pressedAt>1350) 39 else 74)}
                     key.hints.isNotEmpty() -> {
                         first=null; picking=true;tick()
@@ -262,11 +270,11 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
             when(e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     selectedKey=target(key,e.x)
-                    key.isPressed=true;start=e.x;consumed=false;picking=false;pressedAt=e.eventTime
+                    key.isPressed=true;start=e.x;originY=e.y;consumed=false;picking=false;pressedAt=e.eventTime
                     tick()
                     if(key.letter && prefs.getBoolean("preview",true)) popup(selectedKey,selectedKey.text.toString())
                     words=-1
-                    if(key.hints.isNotEmpty() || key.label=="Delete") key.postDelayed(hold,prefs.getInt("holdMs",250).coerceIn(150,750).toLong())
+                    if(key.hints.isNotEmpty() || key.label=="Delete" || key.label=="Space" && holdVoice!=null) key.postDelayed(hold,prefs.getInt("holdMs",250).coerceIn(150,750).toLong())
                 }
                 MotionEvent.ACTION_MOVE -> when {
                     key.label=="Delete" && scrub!=null && !consumed -> {
@@ -284,14 +292,19 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
                         val next=index.coerceIn(0,alternatives.lastIndex)
                         if(next!=selected) {tick();selected=next;bubble?.invalidate()}
                     }
-                    key.label=="Space" -> {
+                    key.label=="Space" && !speaking -> {
+                        if(hypot(e.x-start,e.y-originY)>context.dp(7))key.removeCallbacks(hold)
                         val delta=((e.x-start)/context.dp(9)).toInt()
                         if(delta!=0) {move(delta);consumed=true;start+=delta*context.dp(9)}
                     }
                 }
                 MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_UP -> {
                     key.removeCallbacks(hold);key.isPressed=false;dismiss()
-                    if(words>=0) scrub?.invoke(words,true,e.actionMasked==MotionEvent.ACTION_CANCEL)
+                    if(speaking){
+                        speaking=false
+                        key.bind("Space",false)
+                        holdVoice?.invoke(false,e.actionMasked==MotionEvent.ACTION_CANCEL)
+                    } else if(words>=0) scrub?.invoke(words,true,e.actionMasked==MotionEvent.ACTION_CANCEL)
                     else if(e.actionMasked==MotionEvent.ACTION_UP) {
                         if(picking) alternate(alternatives[selected].toString())
                         else if(!consumed) selectedKey.performClick()
