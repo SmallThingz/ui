@@ -189,6 +189,8 @@ internal class NativeMenuRowView<I>(
     }
     private val check = icons.create(context, icons.check, palette.primary)
     private val horizontal = dp(16f)
+    private var measuredInset = horizontal
+    private var measuredIconGap = 0
     private val vertical = dp(8f)
     private val radius = 12f * density.density
     private val clip = Path()
@@ -354,15 +356,22 @@ internal class NativeMenuRowView<I>(
 
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w)
-        val inset = if (leading) dp(12f) else horizontal
-        val inner = (width - 2 * inset).coerceAtLeast(0)
         val hasIcon = leading || selected || actionCheck != null
-        val iconWidth = if (hasIcon) min(dp(24f), inner) else 0
-        val gap = if (hasIcon) min(dp(12f), (inner - iconWidth).coerceAtLeast(0)) else 0
-        if (hasIcon) check.measure(exact(iconWidth), exact(dp(24f)))
-        text.measure(atMost((inner-iconWidth-gap).coerceAtLeast(0)), unspecified())
+        val iconWidth = if (hasIcon) min(dp(24f), width) else 0
         val detail = supportingText?.takeIf { it.visibility == VISIBLE }
-        detail?.measure(atMost((inner-iconWidth-gap).coerceAtLeast(0)), unspecified())
+        // Ordinary menus use at least112dp. In a physically constrained
+        // popup, preserve real icon/text space before decorative insets and
+        // spacing. No intrinsic-text query on the ordinary measurement path.
+        val textReserve = if (width < dp(112f))
+            min(dp(24f), max(text.maxIntrinsicTextWidth(), detail?.maxIntrinsicTextWidth() ?: 0))
+        else 0
+        val decorativeSpace = (width - iconWidth - textReserve).coerceAtLeast(0)
+        measuredIconGap = if (hasIcon) min(dp(12f), decorativeSpace) else 0
+        measuredInset = min(if (leading) dp(12f) else horizontal, (decorativeSpace - measuredIconGap) / 2)
+        val textWidth = (width - 2 * measuredInset - iconWidth - measuredIconGap).coerceAtLeast(0)
+        if (hasIcon) check.measure(exact(iconWidth), exact(iconWidth))
+        text.measure(atMost(textWidth), unspecified())
+        detail?.measure(atMost(textWidth), unspecified())
         val textHeight = text.measuredHeight + (detail?.measuredHeight ?: 0)
         val height = max(dp(48f), max(textHeight, if (hasIcon) check.measuredHeight else 0) +
             if (leading) 0 else 2 * vertical)
@@ -371,8 +380,8 @@ internal class NativeMenuRowView<I>(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
-        val inset = if (leading) dp(12f) else horizontal
-        val textStart = inset + if (leading) check.measuredWidth + dp(12f) else 0
+        val inset = measuredInset
+        val textStart = inset + if (leading) check.measuredWidth + measuredIconGap else 0
         val textX = if (rtl) width - textStart - text.measuredWidth else textStart
         val detail = supportingText?.takeIf { it.visibility == VISIBLE }
         val textHeight = text.measuredHeight + (detail?.measuredHeight ?: 0)
