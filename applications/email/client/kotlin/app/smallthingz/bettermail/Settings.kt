@@ -118,12 +118,23 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         if(android.os.Build.VERSION.SDK_INT>=37)
             destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
         destination("Storage used", Glyph.Folder) { storageSettings() }
-        destination("Export credentials (plain JSON)", Glyph.Folder) { exportCredentials() }
-        destination("Import credentials", Glyph.Folder) { importCredentials() }
-        destination("Export encrypted credentials", Glyph.Folder) { encryptedCredentials(true) }
-        destination("Import encrypted credentials", Glyph.Folder) { encryptedCredentials(false) }
-        destination("Sync credentials with Centeral", Glyph.Devices) { centeralSync() }
-        destination("Import credentials from Centeral", Glyph.Devices) { centeralSync(true) }
+        destination("Centeral sync", Glyph.Devices) {
+            if (model.accounts.value.isEmpty()) centeralSync(true)
+            else choose("Centeral sync", listOf("Set up with this device", "Join an existing vault")) {
+                centeralSync(it == 1)
+            }
+        }
+        destination("Account backups", Glyph.Folder) {
+            choose("Account backups", listOf("Save encrypted file", "Restore encrypted file",
+                "Save plain JSON (includes passwords)", "Restore plain JSON")) {
+                when (it) {
+                    0 -> encryptedCredentials(true)
+                    1 -> encryptedCredentials(false)
+                    2 -> exportCredentials()
+                    3 -> importCredentials()
+                }
+            }
+        }
         val labels = model.accounts.value.toList()
         if (labels.isNotEmpty()) {
             val accounts = group()
