@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
     internal fun glyph(icon: Glyph, color: Int = palette.onSurfaceVariant) = MaterialRoundedIconDrawable(icon, windowTheme.textDensity.density, color)
     private val root by lazy { column() }
     internal val toolbar by lazy { NativeMailToolbar(this) }
-    private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar) }
+    private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar, controls) }
     private val progressSlot by lazy { FrameLayout(this) }
     private val search by lazy { NativeSearchView(this).apply {
         queryHint = "Search this page"

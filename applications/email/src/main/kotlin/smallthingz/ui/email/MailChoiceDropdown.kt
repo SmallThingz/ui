@@ -12,6 +12,7 @@ import smallthingz.ui.components.NativeDropdownChoicePresentation
 /** Presents existing Mail anchors through the shared explicit choice dropdown. */
 internal class MailChoiceDropdown(
     private val anchor: View,
+    private val ownerTheme: ControlTheme? = null,
     private val onVisibilityChanged: (Boolean) -> Unit = {},
 ) : AutoCloseable {
     private var dropdown: NativeAnchoredDropdown? = null
@@ -32,7 +33,7 @@ internal class MailChoiceDropdown(
         }
         val context = anchor.context
         val control = NativeAnchoredDropdown.forChoiceAnchor(context, host,
-            ControlTheme.resolve(context, context.reverbUiEnvironment().darkTheme))
+            ownerTheme ?: ControlTheme.resolve(context))
         dropdown = control
         fun retire() {
             if (dropdown === control) {

@@ -13,6 +13,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import smallthingz.ui.R
 import smallthingz.ui.common.DropdownContent
+import smallthingz.ui.common.ControlTheme
 import smallthingz.ui.components.NativeBadge
 import smallthingz.ui.components.NativeBadgeStyle
 import smallthingz.ui.components.NativeDecorativeIconView
@@ -44,13 +45,17 @@ internal fun accountTone(email: String) =
     accountTones[(email.trim().lowercase().hashCode() and Int.MAX_VALUE) % accountTones.size]
 
 /** The account action and folder heading each own their existing toolbar anchor. */
-class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
+class NativeMailDrawer @JvmOverloads constructor(
+    private val toolbar: NativeMailToolbar,
+    private val ownerTheme: ControlTheme? = null,
+) : AutoCloseable {
     private val context = toolbar.context
-    private val colors = context.nativeColorScheme()
+    private val colors = ownerTheme?.palette ?: context.nativeColorScheme()
+    private val density get() = ownerTheme?.textDensity?.density ?: context.resources.displayMetrics.density
     private val numbers = NumberFormat.getIntegerInstance(context.resources.configuration.locales[0])
-    private val accountMenu = MailChoiceDropdown(toolbar.navigationAnchor)
-    private val fallbackMenu = MailChoiceDropdown(toolbar)
-    private val folderMenu = MailChoiceDropdown(toolbar.folderAnchor)
+    private val accountMenu = MailChoiceDropdown(toolbar.navigationAnchor, ownerTheme)
+    private val fallbackMenu = MailChoiceDropdown(toolbar, ownerTheme)
+    private val folderMenu = MailChoiceDropdown(toolbar.folderAnchor, ownerTheme)
     private val accountAnchor = HomeMenuAnchor(toolbar.accountAccessibilityAnchor) { accountMenu.isShowing }
     private val folderAnchor = HomeMenuAnchor(toolbar.folderAnchor) { folderMenu.isShowing }
     private var presented: String? = null
@@ -68,7 +73,7 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
             toolbar.setNavigationAvatar(when {
                 user.isNullOrBlank() -> null
                 user == "Unified inbox" -> icon(R.drawable.ic_group).apply {
-                    val side = (48f * resources.displayMetrics.density).roundToInt()
+                    val side = (48f * density).roundToInt()
                     layoutParams = FrameLayout.LayoutParams(side, side)
                 }
                 else -> avatar(user, false)
@@ -134,7 +139,7 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(badge(), LinearLayout.LayoutParams(-2, -2))
             addView(badge(), LinearLayout.LayoutParams(-2, -2).apply {
-                marginStart = (8f * resources.displayMetrics.density).roundToInt()
+                marginStart = (8f * density).roundToInt()
             })
         }
         fun visible(value: Long?) = value?.takeIf { it >= 0 }?.let { numbers.format(it) } ?: "—"
@@ -198,7 +203,6 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     }
 
     private fun avatar(user: String, compact: Boolean): View {
-        val density = context.resources.displayMetrics.density
         val diameter = ((if (compact) 24 else 48) * density).roundToInt()
         val (fill, ink) = accountTone(user)
         return TextView(context).apply {
