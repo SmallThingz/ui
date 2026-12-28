@@ -6,6 +6,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.*
 import android.widget.*
+import smallthingz.ui.icons.*
 import kotlin.math.*
 
 private val lines = mapOf(
@@ -16,14 +17,11 @@ private val lines = mapOf(
     "Enter" to "21 5 21 14 4 14;9 9 4 14 9 19",
     "Next" to "3 12 18 12;12 6 18 12 12 18;21 5 21 19",
     "Send" to "3 3 22 12 3 21 6 12 3 3;6 12 21 12",
-    "Done" to "4 12 10 18 21 6",
     "Search" to "15 15 21 21",
     "Clipboard" to "8 5 5 5 5 21 19 21 19 5 16 5;9 3 15 3 15 7 9 7 9 3;9 12 15 12;9 16 13 16",
     "Emoji" to "9 10 9 10.5;15 10 15 10.5;8 14 10 16 14 16 16 14",
     "Tools" to "4 7 20 7;4 17 20 17;9 4 9 10;15 14 15 20",
-    "Back" to "20 12 4 12;11 5 4 12 11 19",
     "Voice" to "9 5 9 12 10 14 14 14 15 12 15 5 14 3 10 3 9 5;5 11 6 15 9 18 15 18 18 15 19 11;12 18 12 21",
-    "Undo" to "9 5 3 11 9 17;3 11 14 11 18 12 20 15 20 19",
     "Redo" to "15 5 21 11 15 17;21 11 10 11 6 12 4 15 4 19",
     "Left" to "15 5 8 12 15 19",
     "Right" to "9 5 16 12 9 19",
@@ -40,6 +38,17 @@ private val lines = mapOf(
 
 class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=false,
            val function:Boolean=false, val flat:Boolean=false,val bottomRow:Boolean=false):View(ui.ctx) {
+    private val icon=when(label) {
+        "Settings" -> MaterialRoundedIcon.Settings
+        "Back" -> MaterialRoundedIcon.ArrowBack
+        "Undo" -> MaterialRoundedIcon.Undo
+        "Done" -> MaterialRoundedIcon.Check
+        "Centeral" -> MaterialRoundedIcon.Devices
+        "Picker" -> MaterialRoundedIcon.SelectAll
+        "Paste" -> MaterialRoundedIcon.ContentCopy
+        "=\\<" -> MaterialRoundedIcon.Loop
+        else -> null
+    }?.let {MaterialRoundedIconDrawable(it,resources.displayMetrics.density,ui.ink)}
     private val glyph=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign=Paint.Align.CENTER }
     private val currentTextColor get()=glyph.color
     var typeface:Typeface?
@@ -64,7 +73,7 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
     fun bind(name:String,active:Boolean) {
         symbol=name
         contentDescription=name
-        text=when {name in lines -> ""; else -> name}
+        text=when {icon!=null || name in lines -> ""; else -> name}
         glyph.color=when {name=="Shift" || name=="Caps lock"->ui.ink;active->ui.paper;name=="Space"->ui.muted;else->ui.ink}
         val radius=if(flat) 0 else 6
         val normal=when {active && name !in listOf("Shift","Caps lock")->ui.ink; flat->Color.TRANSPARENT; function->ui.functionKey; else->ui.keyFace}
@@ -75,6 +84,13 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
         background=InsetDrawable(states,context.dp(2),context.dp(2),context.dp(2),if(bottomRow) 0 else context.dp(2))
     }
     override fun onDraw(canvas:Canvas) {
+        icon?.let {
+            val r=min(context.dp(11),width/3)
+            it.setTint(currentTextColor)
+            it.setBounds(width/2-r,height/2-r,width/2+r,height/2+r)
+            it.draw(canvas)
+            return
+        }
         if(text.isNotEmpty()) {
             val label=android.text.TextUtils.ellipsize(text,glyph,max(1,width-context.dp(3)).toFloat(),android.text.TextUtils.TruncateAt.END)
             canvas.drawText(label.toString(),width*.5f,(height+paddingTop-glyph.ascent()-glyph.descent())*.5f,glyph)
@@ -296,7 +312,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
 
 fun Surface.resizeBar(base:Int,initial:Int,rows:Float,change:(Float)->Unit,done:()->Unit):View {
     val line=LinearLayout(context)
-    val grip=ui.key("↕   Drag to resize",false,15){}
+    val grip=ui.key("Drag to resize",false,15){}
     var origin=0f
     var heightNow=initial
     var start=initial

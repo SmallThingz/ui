@@ -2,10 +2,11 @@ package smallthingz.ui.keyboard
 import android.app.Activity
 import android.content.SharedPreferences
 import android.widget.*
+import smallthingz.ui.icons.*
 import smallthingz.ui.common.*
 import smallthingz.ui.components.*
 
-class KeyboardSettings(private val activity:Activity,private val ui:Ui,private val prefs:SharedPreferences,version:String) {
+class KeyboardSettings(private val activity:Activity,private val ui:Ui,private val prefs:SharedPreferences,info:()->Unit) {
     val scroll=ScrollView(activity)
     private val body=ui.column()
     private lateinit var group:NativeGroupLayout
@@ -13,29 +14,36 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
     init { with(activity) {
         smallthingz.ui.graphics.NoiseTexture.prepare()
         val root=ui.column().apply {
-            background=ui.grain(ui.paper)
+            background=NativeUiAppearance.Default.backdrops.pageBackground(ui.colors)
             isFocusableInTouchMode=true
             if(android.os.Build.VERSION.SDK_INT>=29) isForceDarkAllowed=false
         }
-        val head=LinearLayout(this).apply {gravity=android.view.Gravity.CENTER_VERTICAL}
-        val brand=TextView(this).apply {
-            text=activity.applicationInfo.loadLabel(activity.packageManager)
-            typeface=android.graphics.Typeface.DEFAULT_BOLD
-            textSize=32f
-            letterSpacing=-.04f
-            setTextColor(ui.ink)
+        val density=resources.displayMetrics.density
+        fun action(name:String,icon:MaterialRoundedIcon,click:()->Unit)=
+            NativeThemedToolbarAction(activity,density,ui.colors,{root},name).apply {
+                setGlyph(MaterialRoundedIconDrawable(icon,density,ui.ink),ui.ink)
+                bindToolbarAction(density,ui.colors,true,NativeToolbarActionTone.NEUTRAL,click)
+            }
+        val logo=ImageView(activity).apply {
+            setImageDrawable(activity.applicationInfo.loadIcon(activity.packageManager))
+            contentDescription=activity.applicationInfo.loadLabel(activity.packageManager)
+            adjustViewBounds=true
+            maxWidth=dp(40)
+            maxHeight=dp(40)
         }
-        head.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
-        head.addView(TextView(this).apply { text=version; letterSpacing=.12f; textSize=11f; setTextColor(ui.muted) })
-        root.addView(head,-1,dp(66))
+        root.addView(NativeCenteredTopBarLayout(activity,density,
+            action("Back",MaterialRoundedIcon.ArrowBack){activity.finish()},logo,
+            action("About mykb",MaterialRoundedIcon.Info,info)),-1,-2)
         scroll.isVerticalScrollBarEnabled=false
         body.background=null
+        body.setPadding(dp(16),0,dp(16),dp(16))
         scroll.addView(body)
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         root.setOnApplyWindowInsetsListener { v,i ->
-            v.setPadding(dp(18)+i.systemWindowInsetLeft,i.systemWindowInsetTop,dp(18)+i.systemWindowInsetRight,i.systemWindowInsetBottom)
+            v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom)
             i
         }
+        window.setBackgroundDrawable(NativeUiAppearance.Default.backdrops.windowBackground(ui.colors))
         setContentView(root)
     } }
     fun section(label:String):TextView {
@@ -57,12 +65,6 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
     private fun add(v:android.view.View,height:Int=0) {
         group.addRow(v,NativeGroupLayout.LayoutParams(-1,if(height>0) dp(height) else -2).apply {
             dividerTop=group.childCount>0
-            if(height==48) {
-                marginStart=dp(12)
-                marginEnd=dp(12)
-                topMargin=dp(8)
-                bottomMargin=dp(8)
-            }
         })
     }
     fun title(label:String,size:Int)=TextView(activity).apply {
@@ -72,9 +74,9 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
         setPadding(dp(16),dp(12),dp(16),dp(8))
         add(this)
     }
-    fun button(label:String,main:Boolean=false,action:()->Unit) {
+    fun button(label:String,icon:MaterialRoundedIcon,action:()->Unit) {
         add(NativeSettingsRow(activity,ui.colors.settingsControls).apply {
-            bind(label,value=if(main) "→" else "›",onClick=action)
+            bind(label,icon=MaterialRoundedIconDrawable(icon,activity.resources.displayMetrics.density,ui.ink),onClick=action)
         })
     }
     fun field(label:String,type:Int) = EditText(activity).apply {
@@ -98,10 +100,21 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             }
             add(toggle.view)
         }
-        fun options(key:String,labels:List<String>,default:Int) {
-            add(ui.selector(labels,prefs.getInt(key,default)) { n ->
-                prefs.edit().putInt(key,n).apply()
-                if(key=="theme") activity.recreate()
-            },48)
+    fun themeSelector():NativeThemeSelector {
+        val palette=ui.colors.settingsControls
+        val controls=ui.controls
+        lateinit var row:NativeThemeSelector
+        row=NativeUiAppearance.Default.settingsSelectors.createThemeSelector(
+            activity,palette,activity.themeMode(),controls.density,controls.fontResolver
+        ) { mode ->
+            if(mode==activity.themeMode()) false else {
+                prefs.edit().putInt("theme",mode.ordinal).apply()
+                row.bind(mode,palette,controls.density,controls.fontResolver)
+                activity.recreate()
+                true
+            }
         }
+        body.addView(row,LinearLayout.LayoutParams(-1,-2).apply {topMargin=dp(16)})
+        return row
+    }
 }

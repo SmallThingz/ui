@@ -41,10 +41,10 @@ class KeyLayout(
                     row.layoutParams=row.layoutParams.apply {height=if(numbers && i==(if(floating) 2 else 1)) extra else h}
                 }
             },done)
-            board.addView(grip,-1,dp(if(wide)38 else 46))
+            board.addView(grip,-1,dp(if(wide)34 else 42))
             return
         }
-        row(dp(if(wide)38 else 46)).apply {
+        row(dp(if(wide)34 else 42)).apply {
             fun side(name:String) {
                 key(name,flat=true)
                 getChildAt(childCount-1).layoutParams=LinearLayout.LayoutParams(dp(32),-1)
@@ -80,10 +80,10 @@ class KeyLayout(
             for(text in items) {
                 val line=LinearLayout(ui.ctx)
                 clips.addView(line,-1,h)
-                line.slot(ui.key((if(text==now)"●  " else "")+text.replace('\n',' '),false,15) {
+                line.slot(ui.key(text.replace('\n',' '),false,15) {
                     commit(text);press("Back")
-                }.apply { setPadding(dp(12),0,dp(8),0); gravity=Gravity.CENTER_VERTICAL },3.2f)
-                line.slot(ui.key(if(dcView)"→ Phone" else "→ DC",false,13){data.transfer(text)})
+                }.apply { setPadding(dp(12),0,dp(8),0); gravity=Gravity.CENTER_VERTICAL; if(text==now) typeface=android.graphics.Typeface.DEFAULT_BOLD },3.2f)
+                line.slot(ui.key(if(dcView)"To phone" else "To DC",false,13){data.transfer(text)})
             }
             row().apply {
                 key("ABC",special=true)
