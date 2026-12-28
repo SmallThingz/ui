@@ -68,6 +68,11 @@ class MessageRowActionOwnershipTest {
             row.measure(View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec((100 * density).toInt(), View.MeasureSpec.EXACTLY))
             row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+            val title = row.findViewById<android.widget.TextView>(R.id.message_list_first_line)
+            val second = row.findViewById<android.widget.TextView>(R.id.message_list_second_line)
+            assertEquals("Subject", title.text.toString())
+            assertEquals("Sender", second.text.toString())
+            assertTrue(title.height > 0 && second.height > 0)
             val avatar = row.findViewById<View>(R.id.message_list_avatar)
             assertTrue(avatar.isSelected && avatar.visibility == View.VISIBLE)
             fun gesture(start: Int, end: Int) {
@@ -80,6 +85,15 @@ class MessageRowActionOwnershipTest {
                 }
                 shadowOf(Looper.getMainLooper()).idle()
             }
+            val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 150 * density, 24 * density, 0)
+            row.dispatchTouchEvent(down)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1000))
+            down.action = MotionEvent.ACTION_UP
+            row.dispatchTouchEvent(down)
+            down.recycle()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("select"), actions)
+            actions.clear()
             gesture(32, 32)
             gesture(32, 130)
             gesture(330, 210)

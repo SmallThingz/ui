@@ -78,7 +78,7 @@ class NativeMessageItemView(
     private val showCount get() = threadCount > 1
     private val showStar = true
     private val previewLinesEnabled = previewLines > 0
-    private val shownLines = previewLines.coerceIn(1, 5)
+    private val shownLines = previewLines.coerceIn(0, 5) + 1
     private val firstLineContentDescription get() = if (unread) "unread, ${if (senderFirst) sender else subject}" else null
     private fun statusIcon(): Int {
         val index = (if (answered) 1 else 0) or (if (forwarded) 2 else 0)
@@ -122,6 +122,17 @@ class NativeMessageItemView(
     private var cancelledKeyCode: Int? = null
     private var cancelledKeyDownTime = 0L
 
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var sliding = false
+    private val hold = Runnable {
+        if (gestureInProgress && !sliding && !suppressGesture && isAttachedToWindow) {
+            cancelBindingInput()
+            performLongClick()
+        }
+    }
+
     init {
         layoutParams = android.widget.AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         isSelected = selectedRow
@@ -134,7 +145,11 @@ class NativeMessageItemView(
             GradientDrawable().apply { setColor(Color.WHITE) },
         )
         setOnClickListener { boundAction(onOpen) }
-        setOnLongClickListener { boundAction(onSelect); true }
+        setOnLongClickListener {
+            removeCallbacks(hold)
+            boundAction(onSelect)
+            true
+        }
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
         val row = LinearLayout(context).apply {
@@ -225,11 +240,6 @@ class NativeMessageItemView(
 
     }
 
-    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
-    private var sliding = false
-
     // Observe the entire row, including touches that start on a child action target.
     private fun handleSwipe(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -305,9 +315,9 @@ class NativeMessageItemView(
         }
         stamp = date
         address = item.address
-        sender = item.sender.ifBlank { address.ifBlank { "Unknown sender" } }
-        subject = item.subject.ifBlank { "(No subject)" }
-        excerpt = if (previewLinesEnabled) item.preview else ""
+        sender = item.sender.trim().ifBlank { address.trim().ifBlank { "Unknown sender" } }
+        subject = item.subject.trim().ifBlank { "(No subject)" }
+        excerpt = if (previewLinesEnabled) item.preview.trim().replace(whitespace, " ") else ""
         foregroundColor = ink(false)
         previewColor = ink(true)
         if (previousSurface != surface) {
@@ -372,6 +382,7 @@ class NativeMessageItemView(
 
     /** Cancel input before changing message/binding identity, never for same-owner state updates. */
     fun cancelBindingInput() {
+        removeCallbacks(hold)
         if (gestureInProgress) {
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -399,8 +410,13 @@ class NativeMessageItemView(
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             suppressGesture = false
             gestureInProgress = true
+            downX = event.rawX
+            downY = event.rawY
+            postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
         }
         val terminal = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        if (terminal || kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop)
+            removeCallbacks(hold)
         if (suppressGesture) {
             if (terminal) gestureInProgress = false
             return true
@@ -414,6 +430,12 @@ class NativeMessageItemView(
         val handled = (swipe && handleSwipe(event)) || super.dispatchTouchEvent(event)
         if (terminal) gestureInProgress = false
         return handled
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(hold)
+        gestureInProgress = false
+        super.onDetachedFromWindow()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -454,10 +476,14 @@ class NativeMessageItemView(
         }
     }
 
+    private companion object {
+        val whitespace = Regex("""\s+""")
+    }
+
     private fun previewText(): CharSequence {
         return SpannableStringBuilder(boldWhenUnread(if (senderFirst) subject else sender)).apply {
             val prefixLength = length
-            if (excerpt.isNotEmpty()) append(" – ").append(excerpt)
+            if (excerpt.isNotEmpty()) append("\n").append(excerpt)
             if (length > prefixLength) {
                 setSpan(ForegroundColorSpan(previewColor), prefixLength, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }

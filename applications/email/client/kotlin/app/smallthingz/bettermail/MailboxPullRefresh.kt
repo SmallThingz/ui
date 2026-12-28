@@ -1,12 +1,15 @@
 package app.smallthingz.bettermail
 
 import android.content.Context
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.plus
+import smallthingz.ui.platform.AndroidUiFrameClock
 import smallthingz.ui.components.NativePullRefreshArrowView
 import smallthingz.ui.components.NativePullRefreshSurface
 import smallthingz.ui.components.NativeUiAppearance
@@ -28,7 +31,7 @@ internal class MailboxPullRefresh(
     private val threshold = 64f * density
     private val style = NativeUiAppearance.Default.listDecorations.refresh
     private val arrow = NativePullRefreshArrowView(context, density, style, style.tint(context.palette), 0f,
-        context.lifecycleScope)
+        context.lifecycleScope + AndroidUiFrameClock(Choreographer.getInstance()))
     private val indicator = NativePullRefreshSurface(context, density, style, style.fill(context.palette)).apply {
         visibility = View.INVISIBLE
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
