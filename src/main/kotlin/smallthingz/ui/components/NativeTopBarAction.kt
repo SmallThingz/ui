@@ -147,17 +147,24 @@ open class NativeTopBarAction(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val outer = ((if (selectionWrapper) actionStyle.selectionSizeDp else actionStyle.sizeDp) * density).roundToInt()
         val visual = ((if (sharedSurface) actionStyle.selectionSizeDp else actionStyle.sizeDp) * density).roundToInt()
-        (surface ?: leaf).measure(actionExact(visual), actionExact(visual))
-        setMeasuredDimension(resolveSize(outer, widthMeasureSpec), resolveSize(outer, heightMeasureSpec))
+        val measuredWidth = resolveSize(outer, widthMeasureSpec)
+        val measuredHeight = resolveSize(outer, heightMeasureSpec)
+        (surface ?: leaf).measure(actionExact(min(visual, measuredWidth)), actionExact(min(visual, measuredHeight)))
+        setMeasuredDimension(measuredWidth, measuredHeight)
     }
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         if (surface == null) { leaf.layout(0, 0, width, height); return }
         val minimum = (actionStyle.minimumTargetDp * density).roundToInt()
+        val nominalVisual = (actionStyle.sizeDp * density).roundToInt()
         val x = ((width - surface.measuredWidth) / 2f).roundToInt() +
             nativeMinimumInteractiveVisualOffset(surface.measuredWidth, minimum)
         val y = ((height - surface.measuredHeight) / 2f).roundToInt() +
             nativeMinimumInteractiveVisualOffset(surface.measuredHeight, minimum)
-        surface.layout(x, y, x + surface.measuredWidth, y + surface.measuredHeight)
+        // Keep the reference minimum-target residual for ordinary geometry,
+        // but not when the parent physically cannot provide the nominal visual.
+        val visualX = if (width < nominalVisual) x.coerceIn(0, (width - surface.measuredWidth).coerceAtLeast(0)) else x
+        val visualY = if (height < nominalVisual) y.coerceIn(0, (height - surface.measuredHeight).coerceAtLeast(0)) else y
+        surface.layout(visualX, visualY, visualX + surface.measuredWidth, visualY + surface.measuredHeight)
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val copy = MotionEvent.obtain(event)
