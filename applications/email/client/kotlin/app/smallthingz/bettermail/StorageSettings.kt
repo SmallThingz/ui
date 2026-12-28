@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import smallthingz.ui.email.EmailStorageChart
 import smallthingz.ui.email.ManagedMailStorage
 import smallthingz.ui.email.MailStorageFlight
+import smallthingz.ui.email.storageItemRow
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import java.util.Date
 
@@ -130,15 +131,16 @@ internal fun MainActivity.storageSettings() {
                 val dateFormat = android.text.format.DateFormat.getDateFormat(this)
                 page.rows.forEach { item ->
                     val date = dateFormat.format(Date(item.modifiedMillis))
-                    val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"
-                    items.row(item.label, detail, size(item.bytes), onClick = if (!flight.working && item.removable) ({ confirm(item, snapshot) }) else null)
+                    items.storageItemRow(item, date, size(item.bytes), controls, flight.working) { chosen ->
+                        confirm(chosen, snapshot)
+                    }
                 }
                 if (page.hasPrevious) items.row("Previous items", onClick = { navigate { drilldown.move(-1) } })
                 if (page.hasNext) items.row("Next items", onClick = { navigate { drilldown.move(1) } })
             }
         }
         val info = group()
-        info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected.")
+        info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected. A shield marks protected items; a trash icon marks cached copies you can remove after confirmation.")
         info.row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
             onClick = { refresh() })
     }
