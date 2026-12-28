@@ -71,13 +71,17 @@ public:
         // caret positions and honors bidi layout; no character guessing.
         if(!hit.atBlockStart()&&!hit.atBlockEnd())return;
         const int pos=hit.position(),lo=origin.selectionStart(),hi=origin.selectionEnd();
-        if(pos>=lo&&pos<=hi)return;
-        const auto native=edit.textCursor();
-        if(native.selectionStart()<=qMin(pos,lo)&&native.selectionEnd()>=qMax(pos,hi))return;
         QTextCursor endpoint(origin);
-        endpoint.setPosition(pos<lo?hi:lo);
-        endpoint.setPosition(pos,QTextCursor::KeepAnchor);
-        edit.setTextCursor(endpoint);
+        if(pos<lo||pos>hi){
+            endpoint.setPosition(pos<lo?hi:lo);
+            endpoint.setPosition(pos,QTextCursor::KeepAnchor);
+        }
+        // Returning to an earlier blank boundary must shrink as well as
+        // extend; an already covering native range can include a stale
+        // paragraph separator. Boundaries in the original word keep it.
+        const auto native=edit.textCursor();
+        if(native.anchor()!=endpoint.anchor()||native.position()!=endpoint.position())
+            edit.setTextCursor(endpoint);
     }
     void schedule(QPlainTextEdit &edit){
         if(!active()||!moved||queued)return;

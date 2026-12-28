@@ -3166,12 +3166,21 @@ static int wordDragBoundarySmoke(){
  QEvent ungrab(QEvent::UngrabMouse);QApplication::sendEvent(e.viewport(),&ungrab);
  right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);
  ok&=(e.textCursor().selectionEnd()!=e.toPlainText().size());fprintf(stderr,"ungrab %s\n",e.textCursor().selectionEnd()!=e.toPlainText().size()?"PASS":"FAIL");
- e.resize(180,240);wordDrag_reset(e,QString("hello ")+QString("word ").repeated(40)+")");wordDrag_dbl(e,wordDrag_at(e,2));
- right=QPoint(e.viewport()->width()+3,wordDrag_at(e,2).y());wordDrag_move(e,right);
- e.horizontalScrollBar()->setValue(e.horizontalScrollBar()->maximum());QApplication::processEvents();
- ok&=wordDrag_expect(e,0,e.toPlainText().size(),"stationary pointer scrolling to EOL");
- wordDrag_release(e,right);
+ // Independent document and geometry: the earlier bidi fixture can
+ // legitimately leave the native horizontal scrollbar at the other edge.
+ Editor scroll;scroll.highlight->overrideLanguage="Plain Text";scroll.setLineWrapMode(QPlainTextEdit::NoWrap);scroll.setFont(QFont("Monospace",14));scroll.resize(180,240);
+ wordDrag_reset(scroll,QString("hello ")+QString("word ").repeated(40)+")");wordDrag_dbl(scroll,wordDrag_at(scroll,2));ok&=wordDrag_expect(scroll,0,5,"stationary initial word");
+ right=QPoint(scroll.viewport()->width()+3,wordDrag_at(scroll,2).y());wordDrag_move(scroll,right);
+ scroll.horizontalScrollBar()->setValue(scroll.horizontalScrollBar()->maximum());QApplication::processEvents();
+ ok&=wordDrag_expect(scroll,0,scroll.toPlainText().size(),"stationary pointer scrolling to EOL");
+ wordDrag_release(scroll,right);
  e.setLineWrapMode(QPlainTextEdit::WidgetWidth);e.resize(180,240);wordDrag_reset(e,"hello foo bar baz lorem ipsum dolor sit amet)");wordDrag_dbl(e,wordDrag_at(e,2));right=wordDrag_at(e,e.toPlainText().size());right.setX(e.viewport()->width()-10);wordDrag_move(e,right);wordDrag_release(e,right);ok&=wordDrag_expect(e,0,e.toPlainText().size(),"wrapped final row");
+ Editor shrink;shrink.highlight->overrideLanguage="Plain Text";shrink.setLineWrapMode(QPlainTextEdit::NoWrap);shrink.setFont(QFont("Monospace",14));shrink.resize(600,200);
+ wordDrag_reset(shrink,"hello (foo)\nsecond)");wordDrag_dbl(shrink,wordDrag_at(shrink,2));right=wordDrag_at(shrink,shrink.toPlainText().size());right.setX(shrink.viewport()->width()-10);wordDrag_move(shrink,right);
+ ok&=wordDrag_expect(shrink,0,shrink.toPlainText().size(),"extend across next line");
+ auto firstEnd=wordDrag_at(shrink,11);firstEnd.setX(shrink.viewport()->width()-10);wordDrag_move(shrink,firstEnd);ok&=wordDrag_expect(shrink,0,11,"return to earlier blank line boundary");
+ auto startEdge=wordDrag_at(shrink,0);startEdge.setX(0);wordDrag_move(shrink,startEdge);ok&=wordDrag_expect(shrink,0,5,"return to original block start");
+ wordDrag_release(shrink,startEdge);
  if(ok)fprintf(stderr,"WORD_DRAG_BOUNDARY PASS native word drag, logical edges, cancellation, scroll and wrap\n");
  return ok?0:171;
 }
