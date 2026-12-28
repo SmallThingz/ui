@@ -22,6 +22,7 @@ static QIcon icon(QColor first,QColor second)
     QIcon result(artwork(first,second));
     result.addPixmap(artwork(first,second,true),QIcon::Normal,QIcon::On);
     result.addPixmap(artwork(QColor(20,150,80),QColor(210,180,20)),QIcon::Disabled,QIcon::Off);
+    result.addPixmap(artwork(QColor(20,150,80),QColor(210,180,20),true),QIcon::Disabled,QIcon::On);
     return result;
 }
 
