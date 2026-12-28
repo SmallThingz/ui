@@ -11,6 +11,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import androidx.core.view.ViewCompat
@@ -101,12 +102,18 @@ internal class ReverbBrowserChromeTrailingEdge {
 internal open class ReverbBrowserChromeTrailingScroll(
     context: Context,
     private val scrollContent: View,
-    private val trailing: Boolean,
+    private var trailing: Boolean,
     private val admitted: () -> Boolean,
 ) : ScrollView(context) {
-    private val edge = ReverbBrowserChromeTrailingEdge()
+    private var edge = ReverbBrowserChromeTrailingEdge()
     private var gesture = false
 
+    fun positionTrailing(next: Boolean) {
+        if (trailing == next) return
+        edge.retire()
+        edge = ReverbBrowserChromeTrailingEdge()
+        trailing = next
+    }
     fun revealInitially() {
         if (trailing) revealInitialBottomNavigation(this, scrollContent) { edge.takeInitial() && admitted() }
     }
@@ -168,6 +175,45 @@ internal open class ReverbBrowserChromeTrailingScroll(
     }
 }
 
+internal data class ReverbBrowserOverflowPlacement(val left: Int, val edge: Int,
+    val width: Int, val maxHeight: Int, val above: Boolean) {
+    fun top(height: Int) = if (above) edge - height else edge
+}
+/** Use the invoking anchor, not global toolbar preference. */
+internal fun browserOverflowPlacement(frame: Rect, anchor: Rect, rtl: Boolean,
+    margin: Int, maximumWidth: Int): ReverbBrowserOverflowPlacement? {
+    if (frame.isEmpty || anchor.isEmpty) return null
+    val l = frame.left + margin
+    val r = frame.right - margin
+    val t = frame.top + margin
+    val b = frame.bottom - margin
+    if (r <= l || b <= t) return null
+    val width = minOf(maximumWidth, r - l)
+    if (width <= 0) return null
+    val above = anchor.centerY() >= frame.centerY()
+    val edge = anchor.top.coerceIn(t, b)
+    val height = if (above) edge - t else b - edge
+    if (height <= 0) return null
+    return ReverbBrowserOverflowPlacement(
+        (if (rtl) anchor.left else anchor.right - width).coerceIn(l, r - width), edge, width, height, above)
+}
+
+/** The fixed strip stays beside the anchor without hiding the first scrolling row. */
+internal class ReverbBrowserChromeMenuViewport(context: Context, private val scroll: ReverbBrowserChromeTrailingScroll,
+    private val navigation: View?) : LinearLayout(context) {
+    init {
+        orientation = VERTICAL
+        addView(scroll, LayoutParams(-1, -2, if (navigation == null) 0f else 1f))
+        navigation?.let { addView(it, LayoutParams(-1, -2)) }
+    }
+    fun position(bottom: Boolean) {
+        val strip = navigation ?: return
+        val last = if (bottom) strip else scroll
+        if (getChildAt(childCount - 1) !== last) bringChildToFront(last)
+        scroll.positionTrailing(bottom)
+    }
+}
+
 /** Shared anchored browser menu. No application View or layout recipe is accepted. */
 class ReverbBrowserChromePopup(
     private val anchor: View,
@@ -194,21 +240,23 @@ class ReverbBrowserChromePopup(
     private val actions = (content.navigation.map { it.id to it.enabled } + content.rows.mapNotNull { row ->
         row.id?.let { it to row.enabled }
     }).also { require(it.map { action -> action.first }.distinct().size == it.size) { "Menu action IDs must be unique" } }.toMap()
-    private val trailingNavigation = kind == ReverbBrowserChromeMenuKind.NAVIGATION &&
-        content.navigationAtBottom && content.navigation.isNotEmpty()
+    private var overflowAbove = false
     private val body = ReverbBrowserChromeMenuBody(anchor.context, theme,
-        if (content.navigationAtBottom == trailingNavigation) content else content.copy(navigationAtBottom = trailingNavigation), ::choose)
-    private val scroll: ReverbBrowserChromeTrailingScroll = object : ReverbBrowserChromeTrailingScroll(
-        anchor.context, body, trailingNavigation,
+        content.copy(navigationAtBottom = false), ::choose)
+    private val scroll: ReverbBrowserChromeTrailingScroll = ReverbBrowserChromeTrailingScroll(anchor.context, body, false,
         { !closed && !response.answering && window.isShowing &&
-            panel.isAttachedToWindow && body.isAttachedToWindow && ownerAdmitted() },
-    ), NativeInputGate {
+            panel.isAttachedToWindow && body.isAttachedToWindow && ownerAdmitted() }).apply {
+        addView(body, FrameLayout.LayoutParams(-1, -2))
+    }
+    private val viewport: ReverbBrowserChromeMenuViewport = ReverbBrowserChromeMenuViewport(anchor.context, scroll,
+        if (kind == ReverbBrowserChromeMenuKind.NAVIGATION) body.detachNavigationStrip() else null)
+    private val input: FrameLayout = object : FrameLayout(anchor.context), NativeInputGate {
         private var blockedGesture = true
         private var dismissKey: Int? = null
         override val acceptsNativeInput get() = ownsInput()
         override fun onWindowFocusChanged(focused: Boolean) {
             super.onWindowFocusChanged(focused)
-            blockedGesture = true; dismissKey = null; body.cancelBrowserPanelInput()
+            blockedGesture = true; dismissKey = null; cancelBrowserPanelInput()
             if (!focused && !intentionalDismiss && response.answering) close()
         }
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -216,14 +264,14 @@ class ReverbBrowserChromePopup(
             val obscured = event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
             if (obscured || !ownsInput()) {
                 blockedGesture = true
-                body.cancelBrowserPanelInput()
+                cancelBrowserPanelInput()
                 val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
                 try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
             }
             return blockedGesture || super.dispatchTouchEvent(event)
         }
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            if (!ownsInput()) { dismissKey = null; body.cancelBrowserPanelInput(); return true }
+            if (!ownsInput()) { dismissKey = null; cancelBrowserPanelInput(); return true }
             if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
                     dismissKey = event.keyCode.takeIf { event.hasNoModifiers() }
@@ -237,10 +285,10 @@ class ReverbBrowserChromePopup(
             return super.dispatchKeyEvent(event)
         }
     }.apply {
-        addView(body, FrameLayout.LayoutParams(-1, -2))
+        addView(viewport, FrameLayout.LayoutParams(-1, -2))
         ViewCompat.setAccessibilityPaneTitle(this, content.title)
     }
-    internal val panel: NativeAnchoredMenuPanel = ReverbDesign.appearance.modals.anchoredPanel.createPanel(scroll, theme.density, theme.palette)
+    internal val panel: NativeAnchoredMenuPanel = ReverbDesign.appearance.modals.anchoredPanel.createPanel(input, theme.density, theme.palette)
     internal val window: PopupWindow = PopupWindow(panel, -2, -2, true).apply {
         panel.applyWindowStyle(this)
         isOutsideTouchable = true
@@ -261,7 +309,7 @@ class ReverbBrowserChromePopup(
     init {
         window.setOnDismissListener {
             if (closed) return@setOnDismissListener
-            closePreservingPrimaryFailure(null) { body.cancelBrowserPanelInput() }?.let(::closeAfterFailure)
+            closePreservingPrimaryFailure(null) { input.cancelBrowserPanelInput() }?.let(::closeAfterFailure)
             if (response.dismiss(intentionalDismiss)) {
                 waitingForFocus = true
                 complete()
@@ -284,7 +332,6 @@ class ReverbBrowserChromePopup(
         return try {
             if (!position()) { close(); false } else {
                 panel.expanded(true)
-                scroll.revealInitially()
                 true
             }
         } catch (failure: WindowManager.BadTokenException) {
@@ -300,7 +347,7 @@ class ReverbBrowserChromePopup(
         if (actions[id] != true || !ownsInput()) return
         if (!ownerAdmitted()) { close(); return }
         if (!ownsInput() || !response.choose(id)) return
-        body.cancelBrowserPanelInput()
+        input.cancelBrowserPanelInput()
         panel.expanded(false) {
             if (closed) return@expanded
             // Focus lost during collapse cannot authorize a later dismissal response.
@@ -335,8 +382,9 @@ class ReverbBrowserChromePopup(
     private fun position(): Boolean {
         val frame = frame()
         if (frame.isEmpty) return false
+        if (kind == ReverbBrowserChromeMenuKind.NAVIGATION) return positionOverflow(frame)
         val maximum = when (kind) {
-            ReverbBrowserChromeMenuKind.NAVIGATION -> 248
+            ReverbBrowserChromeMenuKind.NAVIGATION -> error("Overflow has explicit placement")
             ReverbBrowserChromeMenuKind.SITE -> 312
             else -> 344
         }
@@ -359,12 +407,37 @@ class ReverbBrowserChromePopup(
         panel.post { if (!closed && window.isShowing) updatePivot() }
         return true
     }
+    private fun positionOverflow(frame: Rect): Boolean {
+        anchorBounds.set(bounds()); visibleFrame.set(frame); direction = anchor.layoutDirection
+        val placement = browserOverflowPlacement(frame, anchorBounds,
+            direction == View.LAYOUT_DIRECTION_RTL, dp(8), dp(280)) ?: return false
+        overflowAbove = placement.above
+        viewport.position(placement.above)
+        panel.layoutDirection = direction
+        panel.measure(View.MeasureSpec.makeMeasureSpec(placement.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(placement.maxHeight, View.MeasureSpec.AT_MOST))
+        val height = panel.measuredHeight
+        if (height <= 0 || height > placement.maxHeight) return false
+        // Popup coordinates use window origin; bounds and visible frame use screen origin.
+        val inWindow = IntArray(2); anchor.getLocationInWindow(inWindow)
+        val x = placement.left - anchorBounds.left + inWindow[0]
+        val y = placement.top(height) - anchorBounds.top + inWindow[1]
+        if (window.isShowing) window.update(x, y, placement.width, height)
+        else {
+            window.width = placement.width; window.height = height
+            window.showAtLocation(anchor.rootView, Gravity.TOP or Gravity.LEFT, x, y)
+        }
+        updatePivot()
+        panel.doOnLayout { if (!closed && window.isShowing) updatePivot() }
+        panel.post { if (!closed && window.isShowing) updatePivot() }
+        return true
+    }
     private fun updatePivot() {
         val location = IntArray(2); panel.getLocationOnScreen(location)
         val width = panel.width.takeIf { it > 0 } ?: panel.measuredWidth
         val start = maxOf(anchorBounds.left, location[0]); val end = minOf(anchorBounds.right, location[0] + width)
         val x = if (width > 0) (((start + end) / 2f - location[0]) / width).coerceIn(0f, 1f) else .5f
-        panel.setAnimationPivot(x, browserChromePopupPivotY(window.isAboveAnchor))
+        panel.setAnimationPivot(x, browserChromePopupPivotY(if (kind == ReverbBrowserChromeMenuKind.NAVIGATION) overflowAbove else window.isAboveAnchor))
     }
     override fun close() {
         // Retry the platform dismissal if an earlier attempt failed after logical retirement.
@@ -378,7 +451,8 @@ class ReverbBrowserChromePopup(
         admission = null; callback = null
         val observer = observed
         observed = null
-        var failure = closePreservingPrimaryFailure(null, body::close)
+        var failure = closePreservingPrimaryFailure(null) { input.cancelBrowserPanelInput() }
+        failure = closePreservingPrimaryFailure(failure, body::close)
         failure = closePreservingPrimaryFailure(failure) { anchor.removeOnAttachStateChangeListener(detach) }
         failure = closePreservingPrimaryFailure(failure) { observer?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(focus) }
         failure = closePreservingPrimaryFailure(failure) { observer?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layout) }

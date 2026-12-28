@@ -223,7 +223,7 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
             gravity = Gravity.CENTER_VERTICAL
             val recipe = chromeTheme.appearance.toolbars
             toolbarBackground = NativeToolbarBackground(this, recipe, chromeTheme.palette) { ReverbTextSurface.invalidate(this) }
-            minimumHeight = recipe.compactHeightPx(chromeTheme.density.density)
+            minimumHeight = dp(52) // Browser controls retain 48dp input targets.
             val inset = (recipe.centeredPaddingDp * chromeTheme.density.density).roundToInt()
             setPaddingRelative(inset, 0, inset, 0)
             addView(addressSurface, LayoutParams(0, -2, 1f))
@@ -238,7 +238,7 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
     }
     init {
         background = chromeTheme.appearance.backdrops.pageBackground(chromeTheme.palette)
-        chromeToolbar.setPadding(0, dp(4), 0, dp(4))
+        chromeToolbar.setPadding(0, dp(2), 0, dp(2))
         chromeToolbar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (toolbarHidden && bottom - top != oldBottom - oldTop) showToolbar()
         }

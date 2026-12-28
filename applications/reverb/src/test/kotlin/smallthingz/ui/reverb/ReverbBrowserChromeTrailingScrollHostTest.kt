@@ -2,6 +2,7 @@ package smallthingz.ui.reverb
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Rect
 import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -25,6 +26,54 @@ import org.robolectric.annotation.LooperMode
 @Config(application = Application::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class ReverbBrowserChromeTrailingScrollHostTest {
+    @Test fun overflowFollowsActualAnchorAndVisibleFrame() {
+        val frame = Rect(10, 20, 370, 640)
+        for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
+            val anchor = Rect(if (rtl) 14 else 318, if (bottom) 580 else 26,
+                if (rtl) 62 else 366, if (bottom) 628 else 74)
+            val p = requireNotNull(browserOverflowPlacement(frame, anchor, rtl, 8, 280))
+            assertEquals(bottom, p.above)
+            assertEquals(280, p.width)
+            assertEquals(if (rtl) 18 else 82, p.left)
+            assertEquals(if (bottom) 580 else 28, p.edge)
+            val y = p.top(p.maxHeight)
+            assertTrue(y >= 28 && y + p.maxHeight <= 632)
+        }
+        assertNull(browserOverflowPlacement(Rect(0, 0, 12, 12), Rect(0, 0, 8, 8), false, 8, 280))
+    }
+
+    @Test fun fixedStripKeepsFirstRowAndIntentionalScroll() {
+        val context = RuntimeEnvironment.getApplication()
+        val body = View(context).apply { minimumHeight = 500 }
+        val strip = android.widget.LinearLayout(context).apply {
+            addView(View(context), android.widget.LinearLayout.LayoutParams(48, 48))
+        }
+        val scroll = ReverbBrowserChromeTrailingScroll(context, body, false) { true }
+        scroll.addView(body, FrameLayout.LayoutParams(-1, -2))
+        val view = ReverbBrowserChromeMenuViewport(context, scroll, strip)
+        fun layout(height: Int) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(280, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            assertEquals(48, strip.height)
+            assertTrue(strip.bottom <= view.height)
+        }
+        view.position(true)
+        layout(220)
+        assertEquals(0, scroll.scrollY)
+        assertEquals(view.height, strip.bottom)
+        scroll.scrollTo(0, 70)
+        layout(180)
+        assertEquals(70, scroll.scrollY)
+        scroll.scrollTo(0, body.height - scroll.height)
+        layout(140)
+        assertEquals(body.height - scroll.height, scroll.scrollY)
+        view.position(false)
+        layout(140)
+        assertEquals(0, strip.top)
+        assertEquals(strip.bottom, scroll.top)
+    }
+
     @Test fun actualScrollLayoutRetainsOnlyOldTrailingEdgeAcrossFitAndOverflow() {
         val context = RuntimeEnvironment.getApplication()
         val body = View(context).apply { minimumHeight = 300 }

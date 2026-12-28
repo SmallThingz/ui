@@ -32,6 +32,7 @@ internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
     content: ReverbBrowserChromeMenuContent, onAction: (String) -> Unit,
 ) : ReverbBrowserPanelLayout(context) {
     private val owned = mutableListOf<AutoCloseable>()
+    private var navigationStrip: LinearLayout? = null
     init {
         val surface = ReverbDesign.appearance.modals.anchoredPanel.surfaceColor(theme.palette)
         val menuColors = theme.palette.settingsControls.copy(surface = surface, raised = surface)
@@ -50,6 +51,7 @@ internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
                 addView(button, LayoutParams(0, -2, 1f))
             }
         }
+        navigationStrip = navigation
         if (!content.navigationAtBottom) navigation?.let { addView(it, LayoutParams(-1, -2)) }
         content.site?.let {
             val row = reverbBrowserPanelSiteIdentity(context, theme, it.origin, it.connection, it.icon.drawable(context, theme))
@@ -66,6 +68,10 @@ internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
         // Bottom browser chrome opens above its menu anchor. Keep the same
         // navigation strip at that adjacent edge, not at the far menu edge.
         if (content.navigationAtBottom) navigation?.let { addView(it, LayoutParams(-1, -2)) }
+    }
+    fun detachNavigationStrip(): LinearLayout? = navigationStrip?.also {
+        removeView(it)
+        navigationStrip = null
     }
     override fun close() {
         if (panelClosed) return

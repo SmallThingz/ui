@@ -75,7 +75,10 @@ class ReverbBrowserChromeIntegrationTest {
                 awaitPopup(requireNotNull(popup))
                 main {
                     val value = popup!!
-                    assertEquals(bottom, value.window.isAboveAnchor)
+                    val anchorPoint = IntArray(2).also(anchor::getLocationOnScreen)
+                    val panelPoint = IntArray(2).also(value.panel::getLocationOnScreen)
+                    if (bottom) assertTrue(panelPoint[1] + value.panel.height <= anchorPoint[1] + 1)
+                    else assertTrue(panelPoint[1] <= anchorPoint[1] + anchor.height)
                     assertEquals(if (bottom) value.panel.height.toFloat() else 0f, value.panel.pivotY, .5f)
                     assertTrue(value.panel.pivotX in 0f..value.panel.width.toFloat())
                     value.close()
@@ -106,7 +109,7 @@ class ReverbBrowserChromeIntegrationTest {
                     navigation = labels.mapIndexed { i, label -> ReverbBrowserChromeAction(
                         "nav-$i", label, ReverbBrowserChromeIcon.Shared(ReverbIcon.Back)) },
                     rows = List(40) { i -> ReverbBrowserChromeRow("row-$i", "Setting $i") },
-                    navigationAtBottom = bottom)
+                    navigationAtBottom = !bottom) // Actual anchor wins.
                 main {
                     popup = ReverbBrowserChromePopup(anchor, ReverbDesign.theme(activity, false),
                         ReverbBrowserChromeMenuKind.NAVIGATION, menu, { true }, {}, {})
@@ -124,23 +127,25 @@ class ReverbBrowserChromeIntegrationTest {
                     assertTrue(actions.all { it.parent === strip })
                     val body = strip.parent as ViewGroup
                     assertSame(strip, body.getChildAt(if (bottom) body.childCount - 1 else 0))
-                    assertEquals(bottom, current.window.isAboveAnchor)
+                    assertEquals(if (bottom) current.panel.height.toFloat() else 0f, current.panel.pivotY, .5f)
                     assertEquals(if (rtl) actions.reversed() else actions, actions.sortedBy { it.left })
                     assertTrue(actions.all { it.width > 0 && it.height > 0 && it.left >= 0 && it.right <= strip.width })
                 }
                 await("Adjacent navigation strip is fully visible", { "scrollY=${scroll.scrollY}; ${viewState(strip)}" }) {
                     val rect = Rect()
                     strip.getGlobalVisibleRect(rect) && rect.height() >= strip.height - 1 &&
-                        if (bottom) scroll.scrollY > 0 else scroll.scrollY == 0
+                        scroll.scrollY == 0
                 }
                 // A later layout cannot steal focus or scroll back to the initial edge.
                 main {
-                    scroll.scrollTo(0, if (bottom) 0 else ((strip.parent as View).height - scroll.height).coerceAtLeast(0))
+                    scroll.scrollTo(0, ((scroll.getChildAt(0).height - scroll.height) / 2).coerceAtLeast(0))
                     scroll.requestLayout()
                 }
                 instrumentation.waitForIdleSync()
                 main {
-                    if (bottom) assertEquals(0, scroll.scrollY) else assertTrue(scroll.scrollY > 0)
+                    assertTrue(scroll.scrollY > 0)
+                    val rect = Rect()
+                    assertTrue(strip.getGlobalVisibleRect(rect) && rect.height() >= strip.height - 1)
                     current.close()
                 }
                 awaitReady(anchor)
