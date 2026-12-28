@@ -19,10 +19,15 @@ fun View.nativePanel(colors: NativeColorScheme) {
     background = NativeForeground.foregroundBackground(colors.pageControls)
 }
 
-/** Flat actions and compact editors. Retain the caller's typography, textures and palette. */
+/** Flat actions, compact editors and segmented settings. Retain typography, textures and palette. */
 fun NativeUiAppearance.sharpControls(): NativeUiAppearance {
     fun NativeButtonRecipe.flat() = copy(surface = surface.copy(radiusDp = 0f), elevated = false)
+    val segmented = settingsSelectors.segmented
     return copy(
+        settingsSelectors = settingsSelectors.copy(segmented = segmented.copy(
+            surfaceRadiusDp = 0f,
+            choiceStyle = segmented.choiceStyle.copy(radiusDp = 0f),
+        )),
         groupSurfaces = groupSurfaces.copy(settingsGroup = groupSurfaces.settingsGroup.copy(cornerRadiusDp = 0f)),
         buttons = NativeButtonRecipes(
             filled = buttons.filled.flat(), text = buttons.text.flat(),
