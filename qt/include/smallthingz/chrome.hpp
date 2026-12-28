@@ -31,28 +31,52 @@ SOFTWARE.
 #include <optional>
 
 namespace smallthingz {
-inline QColor chromeSurface(QPalette palette, QPalette::ColorGroup group)
+// Native windows may require an opaque, byte-exact chrome tone. Keep the
+// existing palette precision/alpha for other consumers by default.
+enum class ChromeTone { Palette, OpaqueRgb8 };
+inline QColor chromeSurface(QPalette palette, QPalette::ColorGroup group,
+                            ChromeTone tone)
 {
     palette.setCurrentColorGroup(group);
-    return surface(palette, Surface::Chrome).toRgb();
+    if (tone == ChromeTone::Palette)
+        return detail::surfaceColor(palette, Surface::Chrome).toRgb();
+    const auto background = palette.color(QPalette::Window);
+    const auto foreground = palette.color(QPalette::WindowText);
+    auto blend = [](int from, int to) {
+        constexpr int percent = detail::ChromeInkPercent;
+        return (from * (100 - percent) + to * percent + 50) / 100;
+    };
+    return QColor(blend(background.red(), foreground.red()),
+                  blend(background.green(), foreground.green()),
+                  blend(background.blue(), foreground.blue()));
+}
+inline QColor chromeSurface(QPalette palette, QPalette::ColorGroup group)
+{
+    return chromeSurface(palette, group, ChromeTone::Palette);
+}
+inline QColor chromeSurface(const QPalette &palette, ChromeTone tone)
+{
+    return chromeSurface(palette, palette.currentColorGroup(), tone);
 }
 inline QColor chromeSurface(const QPalette &palette)
 {
-    return surface(palette, Surface::Chrome).toRgb();
+    return chromeSurface(palette, ChromeTone::Palette);
 }
 
-inline QPalette contextMenuPalette(){
+inline QPalette contextMenuPalette(ChromeTone tone){
     auto palette=QApplication::palette("QMenu");
     const auto base=QApplication::palette();
     for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
-        const auto surface=chromeSurface(base,group);
+        const auto surface=chromeSurface(base,group,tone);
         for(auto role:{QPalette::Window,QPalette::Base,QPalette::Button})palette.setColor(group,role,surface);
     }
     return palette;
 }
+inline QPalette contextMenuPalette(){return contextMenuPalette(ChromeTone::Palette);}
 class ChromeMenu final:public QMenu{
 public:
-    explicit ChromeMenu(QWidget *parent):QMenu(parent){
+    explicit ChromeMenu(QWidget *parent):ChromeMenu(parent,ChromeTone::Palette){}
+    ChromeMenu(QWidget *parent,ChromeTone tone):QMenu(parent),tone_(tone){
         // A popup has an explicitly adjusted palette. Qt may not propagate
         // application palette changes to it as to an ordinary child widget.
         // Its owner still receives the platform/application notification;
@@ -91,7 +115,7 @@ private:
     void refreshChrome(){
         if(refreshing_)return;
         refreshing_=true;
-        const auto next=contextMenuPalette();
+        const auto next=contextMenuPalette(tone_);
         const auto group=isActiveWindow()?QPalette::Active:QPalette::Inactive;
         const auto effective=palette();
         bool matching=true;
@@ -122,6 +146,7 @@ private:
         if(!matching||changed)update();
         refreshing_=false;
     }
+    const ChromeTone tone_;
     std::optional<QPalette> applied_;
     bool refreshing_=false,refreshPending_=false;
 };

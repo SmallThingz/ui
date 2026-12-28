@@ -2,6 +2,7 @@
 #include "widgets.hpp"
 
 namespace smallthingz::detail {
+inline constexpr int ChromeInkPercent = 6;
 inline QColor surfaceColor(const QPalette &p, Surface role)
 {
     const auto base = p.base().color();
@@ -14,7 +15,7 @@ inline QColor surfaceColor(const QPalette &p, Surface role)
                                 a.greenF() + t * (b.greenF() - a.greenF()),
                                 a.blueF() + t * (b.blueF() - a.blueF()), a.alphaF());
     };
-    const auto chrome = mix(window, ink, 0.06f);
+    const auto chrome = mix(window, ink, ChromeInkPercent / 100.0f);
     return role == Surface::Chrome ? chrome : mix(base, chrome, 0.5f);
 }
 }
