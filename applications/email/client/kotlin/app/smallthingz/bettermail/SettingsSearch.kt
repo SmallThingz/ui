@@ -10,7 +10,6 @@ import androidx.core.view.isVisible
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeText
-import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.email.NativeSearchView
 import smallthingz.ui.email.MailSettingResult as Result
 
@@ -32,7 +31,7 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
     private val entries = mutableListOf<Result>()
     private val history = SettingsSearchHistory(ui)
     private val editor = NativeSearchView(ui).apply { queryHint = "Search settings" }
-    private val recipe = NativeUiAppearance.Default.groupSurfaces.settingsGroup
+    private val recipe = ui.controls.uiAppearance.groupSurfaces.settingsGroup
     private val group = recipe.create(ui).also { recipe.bind(it, ui.palette) }
     private val empty = NativeText(ui, ui.palette.pageControls).apply {
         text = "No settings found"

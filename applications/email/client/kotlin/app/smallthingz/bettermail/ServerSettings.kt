@@ -10,7 +10,6 @@ import smallthingz.ui.common.CredentialFieldState
 import smallthingz.ui.common.CredentialKeyboard
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeSettingsRow
-import smallthingz.ui.components.NativeUiAppearance
 
 private enum class ServerField { FROM, HOST, USER, PASSWORD }
 
@@ -28,7 +27,7 @@ internal fun MainActivity.serverSettings() {
         host.equals("imap.gmail.com", true) || host.equals("imap.googlemail.com", true) -> "smtp.gmail.com"
         else -> "smtp.office365.com"
     }
-    val recipe = NativeUiAppearance.Default.groupSurfaces.settingsGroup
+    val recipe = controls.uiAppearance.groupSurfaces.settingsGroup
     val group = recipe.create(this)
     recipe.bind(group, palette)
     fun row(title: String, detail: String, edit: (() -> Unit)? = null) {

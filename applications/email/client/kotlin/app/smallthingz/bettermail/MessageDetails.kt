@@ -8,7 +8,6 @@ import android.text.format.DateUtils
 import org.json.JSONObject
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeSettingsRow
-import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 
 private val roles = linkedMapOf("from" to "From", "to" to "To", "cc" to "Cc", "bcc" to "Bcc", "replyTo" to "Reply-To")
@@ -30,7 +29,7 @@ internal fun JSONObject.recipientSummary(account: String): String {
 
 internal fun MainActivity.messageDetails(page: JSONObject) {
     val envelope = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
-    val recipe = NativeUiAppearance.Default.groupSurfaces.settingsGroup
+    val recipe = controls.uiAppearance.groupSurfaces.settingsGroup
     val content = recipe.create(this)
     recipe.bind(content, palette)
     fun item(title: String, detail: String, icon: Glyph, action: (() -> Unit)? = null) {

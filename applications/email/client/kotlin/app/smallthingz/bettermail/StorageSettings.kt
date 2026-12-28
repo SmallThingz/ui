@@ -12,7 +12,6 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.email.EmailStorageChart
 import smallthingz.ui.email.ManagedMailStorage
 import smallthingz.ui.email.MailStorageFlight
@@ -23,10 +22,10 @@ import java.util.Date
 internal fun MainActivity.storageSettings() {
     val storage = ManagedMailStorage(filesDir, cacheDir)
     val body = column()
-    val recipe = NativeUiAppearance.Default.groupSurfaces.settingsGroup
+    val recipe = controls.uiAppearance.groupSurfaces.settingsGroup
     val colors = palette
     val categoryColors = ManagedMailStorage.Category.entries.map { EmailStorageChart.categoryColor(it.ordinal, colors) }
-    val spacing = NativeUiAppearance.Default.settingsSelectors.retentionSection
+    val spacing = controls.uiAppearance.settingsSelectors.retentionSection
     var current: ManagedMailStorage.Snapshot? = null
     val drilldown = MailStorageDrilldown<ManagedMailStorage.Category>()
     val flight = MailStorageFlight()

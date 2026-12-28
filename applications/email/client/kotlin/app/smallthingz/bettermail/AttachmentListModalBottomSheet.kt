@@ -14,8 +14,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
-import smallthingz.ui.text.font.createFontFamilyResolver
-import smallthingz.ui.unit.Density
 
 internal class ReaderDocuments(private val ui: MainActivity) {
     private val model get() = ui.model
@@ -81,14 +79,15 @@ internal class ReaderDocuments(private val ui: MainActivity) {
     // Adapted from the original reader's AttachmentListModalBottomSheet.
     fun show(page: JSONObject) {
         val parts = page.getJSONArray("files").objects()
-        val appearance = NativeUiAppearance.Default
+        val theme = ui.controls
+        val appearance = theme.uiAppearance
         val recipe = appearance.groupSurfaces.settingsGroup
         val body = recipe.create(ui).apply { recipe.bind(this, ui.palette) }
         val buttons = mutableListOf<NativeMaterialButtonView>()
         val sheet = MailSheet(ui).setTitle("Attachments").setView(body)
             .setOnDismissListener { buttons.forEach { it.close() } }
-        val density = Density(ui)
-        val fonts = createFontFamilyResolver(ui)
+        val density = theme.textDensity
+        val fonts = theme.sharedFontResolver
         fun act(action: () -> Unit) {
             if (!model.busy.value && model.page.value === page) {
                 sheet.dismiss()

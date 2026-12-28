@@ -12,7 +12,6 @@ import kotlinx.coroutines.plus
 import smallthingz.ui.platform.AndroidUiFrameClock
 import smallthingz.ui.components.NativePullRefreshArrowView
 import smallthingz.ui.components.NativePullRefreshSurface
-import smallthingz.ui.components.NativeUiAppearance
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -26,10 +25,10 @@ internal class MailboxPullRefresh(
     private val atTop: () -> Boolean,
     private val onRefresh: () -> Unit,
 ) : FrameLayout(context) {
-    private val density = resources.displayMetrics.density
+    private val density = context.controls.textDensity.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val threshold = 64f * density
-    private val style = NativeUiAppearance.Default.listDecorations.refresh
+    private val style = context.controls.uiAppearance.listDecorations.refresh
     private val arrow = NativePullRefreshArrowView(context, density, style, style.tint(context.palette), 0f,
         context.lifecycleScope + AndroidUiFrameClock(Choreographer.getInstance()))
     private val indicator = NativePullRefreshSurface(context, density, style, style.fill(context.palette)).apply {

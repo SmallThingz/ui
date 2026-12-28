@@ -10,7 +10,6 @@ import smallthingz.ui.components.NativeBadgeStyle
 import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
-import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.controls.ControlStyle
 import smallthingz.ui.text.NativeTypographyRole
 import kotlin.math.roundToInt
@@ -83,7 +82,7 @@ internal class ReaderSenderHeading(private val ui: MainActivity, onDetails: OnCl
     }
 
     private fun bindAppearance() {
-        val style = NativeUiAppearance.Default.typography[NativeTypographyRole.TITLE_MEDIUM]
+        val style = ui.controls.uiAppearance.typography[NativeTypographyRole.TITLE_MEDIUM]
         sender.applyStyle(NativeTextStyle(
             sizeSp = style.fontSize.value,
             lineHeightSp = style.lineHeight.value,

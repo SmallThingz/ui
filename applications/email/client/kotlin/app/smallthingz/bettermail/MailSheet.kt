@@ -6,21 +6,17 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
-import androidx.appcompat.app.AppCompatActivity
 import smallthingz.ui.components.*
-import smallthingz.ui.email.nativeColorScheme
 import smallthingz.ui.geometry.Size
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.input.NativeAndroidInteropHost
 import smallthingz.ui.input.NativeAndroidInteropRequests
 import smallthingz.ui.input.phase.NativeAndroidInteropNode
-import smallthingz.ui.text.font.createFontFamilyResolver
-import smallthingz.ui.unit.Density
 
 private typealias SheetAction = (MailSheet, Int) -> Unit
 
-internal class MailSheet(private val owner: AppCompatActivity) {
+internal class MailSheet(private val owner: MainActivity) {
     private var title = ""
     private var message = ""
     private var content: View? = null
@@ -61,10 +57,11 @@ internal class MailSheet(private val owner: AppCompatActivity) {
     fun dismiss() { sheet?.dismiss() }
 
     fun show(): MailSheet {
-        val appearance = NativeUiAppearance.Default
-        val colors = owner.nativeColorScheme()
-        val density = Density(owner)
-        val fonts = createFontFamilyResolver(owner)
+        val theme = owner.controls
+        val appearance = theme.uiAppearance
+        val colors = theme.palette
+        val density = theme.textDensity
+        val fonts = theme.sharedFontResolver
         val style = appearance.actionSheetStyle(density, fonts, colors)
         val heading = title.ifBlank { message.takeIf { it.length <= 64 && it.endsWith('?') } ?: "BetterMail" }
         val host = NativeActionSheet.create(owner.window.decorView, style, heading, {

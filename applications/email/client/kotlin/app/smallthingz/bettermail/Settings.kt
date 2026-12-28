@@ -37,7 +37,7 @@ internal fun MainActivity.settings() = settingsPage()
 
 internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = null) {
     val prefs = mailSettings
-    val appearance = NativeUiAppearance.Default
+    val appearance = controls.uiAppearance
     val colors = palette
     val spacing = appearance.settingsSelectors.retentionSection
     val home = connectionRows == null
