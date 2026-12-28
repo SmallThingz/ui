@@ -50,6 +50,49 @@ inline MenuColumns menuColumns(const QStyleOptionMenuItem &item,
     }
     return columns;
 }
+inline void paintMenuIcon(QPainter*p,const QIcon&icon,const QRect&r,const QColor&fg,bool enabled,bool checked){
+  if(icon.isNull()||r.isEmpty())return;
+  const auto dpr=p->device()->devicePixelRatioF();
+  const auto state=checked?QIcon::On:QIcon::Off;
+  const auto mode=enabled?QIcon::Normal:QIcon::Disabled;
+  // QPixmapCache is globally bounded. The image depends on more than
+  // identity/ink: Qt icon engines can choose a different theme asset or
+  // disabled image for the current size, palette and platform style.
+  const auto key=QStringLiteral("smallthingz-menu-icon/%1/%2/%3/%4/%5/%6/%7/%8/%9")
+   .arg(icon.cacheKey()).arg(fg.rgba()).arg(QString::number(dpr,'g',17))
+   .arg(r.width()).arg(r.height()).arg(int(mode)).arg(int(state))
+   .arg(qApp->palette().cacheKey()).arg(quintptr(qApp->style()),0,16)
+   + QChar(0x1f) + QIcon::themeName() + QChar(0x1f) + QIcon::fallbackThemeName()
+   + QChar(0x1f) + QIcon::themeSearchPaths().join(QChar(0x1e))
+   + QChar(0x1f) + QIcon::fallbackSearchPaths().join(QChar(0x1e));
+  QPixmap pix;
+  if(!QPixmapCache::find(key,&pix)){
+   pix=icon.pixmap(r.size(),dpr,QIcon::Normal,state);
+   // The selected icon theme can contain hard-coded dark/light SVG ink.
+   // Recolor only monochrome neutral artwork; preserve multicolour and
+   // semantic coloured folder assets. Cache this tiny raster by state+DPR.
+   const auto im=pix.toImage().convertToFormat(QImage::Format_ARGB32);
+   QColor sample;bool neutral=true;
+   for(int y=0;y<im.height()&&neutral;++y){
+    const auto*line=reinterpret_cast<const QRgb*>(im.constScanLine(y));
+    for(int x=0;x<im.width();++x){const QRgb px=line[x];if(qAlpha(px)<96)continue;
+     const auto color=QColor::fromRgb(px);
+     if(qMax(color.red(),qMax(color.green(),color.blue()))-qMin(color.red(),qMin(color.green(),color.blue()))>32||
+        (sample.isValid()&&qMax(qAbs(sample.red()-color.red()),qMax(qAbs(sample.green()-color.green()),qAbs(sample.blue()-color.blue())))>24)){neutral=false;break;}
+     sample=color;
+    }
+   }
+   if(neutral&&sample.isValid()){
+    QPainter tint(&pix);tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    tint.fillRect(QRectF(QPointF(),pix.deviceIndependentSize()),fg);
+   }
+   else if(!enabled)pix=icon.pixmap(r.size(),dpr,QIcon::Disabled,state);
+   if(!pix.isNull())QPixmapCache::insert(key,pix);
+  }
+  if(pix.isNull())return;
+  const auto size=pix.deviceIndependentSize();
+  p->drawPixmap(QPointF(r.x()+(r.width()-size.width())/2,r.y()+(r.height()-size.height())/2),pix);
+ }
 } // namespace detail
 
 // Mark menus owned exclusively by an explicit context/direct-popup path,
@@ -218,7 +261,7 @@ public:
    if(m->checked){if(m->checkType==QStyleOptionMenuItem::Exclusive)p->fillRect(box.adjusted(3,3,-3,-3),fg);
     else{QPen pen(fg,1.5,Qt::SolidLine,Qt::SquareCap);p->setPen(pen);p->drawLine(box.left()+2,box.top()+5,box.left()+4,box.top()+7);p->drawLine(box.left()+4,box.top()+7,box.right()-1,box.top()+2);}}
   }
-  if(!m->icon.isNull()){auto ir=vr(QRect(left+check,cy-iconSize/2,iconSize,iconSize));m->icon.paint(p,ir,Qt::AlignCenter,enabled?QIcon::Normal:QIcon::Disabled,m->checked?QIcon::On:QIcon::Off);}
+  if(!m->icon.isNull()){auto ir=vr(QRect(left+check,cy-iconSize/2,iconSize,iconSize));detail::paintMenuIcon(p,m->icon,ir,fg,enabled,m->checked);}
   const auto f=itemFont(*m);p->setFont(f);p->setPen(fg);
   const auto keys=shortcut(*m);const auto c=columns(*m,w,false);
   const int right=r.right()-pad-c.arrows,leading=left+check+icons;

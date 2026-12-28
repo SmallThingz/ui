@@ -75,38 +75,6 @@ class SharpMenuStyle final:public QProxyStyle{
   // WindowText remains the natural foreground on this related surface.
   return p.color(group,QPalette::WindowText);
  }
- static void paintIcon(QPainter*p,const QIcon&icon,const QRect&r,const QColor&fg,bool enabled,bool checked){
-  const auto dpr=p->device()->devicePixelRatioF();
-  const auto state=checked?QIcon::On:QIcon::Off;
-  const auto mode=enabled?QIcon::Normal:QIcon::Disabled;
-  const auto key=QStringLiteral("myfm-menu-icon/%1/%2/%3/%4/%5").arg(icon.cacheKey()).arg(fg.rgba()).arg(dpr).arg(int(mode)).arg(int(state));
-  QPixmap pix;
-  if(!QPixmapCache::find(key,&pix)){
-   pix=icon.pixmap(r.size(),dpr,QIcon::Normal,state);
-   // The selected icon theme can contain hard-coded dark/light SVG ink.
-   // Recolor only monochrome neutral artwork; preserve multicolour and
-   // semantic coloured folder assets. Cache this tiny raster by state+DPR.
-   const auto im=pix.toImage().convertToFormat(QImage::Format_ARGB32);
-   QColor sample;bool neutral=true;
-   for(int y=0;y<im.height()&&neutral;++y){
-    const auto*line=reinterpret_cast<const QRgb*>(im.constScanLine(y));
-    for(int x=0;x<im.width();++x){const QRgb px=line[x];if(qAlpha(px)<96)continue;
-     const auto color=QColor::fromRgb(px);
-     if(qMax(color.red(),qMax(color.green(),color.blue()))-qMin(color.red(),qMin(color.green(),color.blue()))>32||
-        (sample.isValid()&&surfaceDistance(sample,color)>24)){neutral=false;break;}
-     sample=color;
-    }
-   }
-   if(neutral&&sample.isValid()){
-    QPainter tint(&pix);tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    tint.fillRect(QRectF(QPointF(),pix.deviceIndependentSize()),fg);
-   }
-   else if(!enabled)pix=icon.pixmap(r.size(),dpr,QIcon::Disabled,state);
-   if(!pix.isNull())QPixmapCache::insert(key,pix);
-  }
-  const auto size=pix.deviceIndependentSize();
-  p->drawPixmap(QPointF(r.x()+(r.width()-size.width())/2,r.y()+(r.height()-size.height())/2),pix);
- }
  static QColor background(const QPalette&p){return menuSurface(qApp->palette(),p.currentColorGroup());}
  static void outline(QPainter*p,const QRect&r,const QPalette&palette){
   if(r.isEmpty())return;
@@ -178,7 +146,7 @@ public:
    if(m->checked){if(m->checkType==QStyleOptionMenuItem::Exclusive)p->fillRect(box.adjusted(3,3,-3,-3),fg);
     else{QPen pen(fg,1.5,Qt::SolidLine,Qt::SquareCap);p->setPen(pen);p->drawLine(box.left()+2,box.top()+5,box.left()+4,box.top()+7);p->drawLine(box.left()+4,box.top()+7,box.right()-1,box.top()+2);}}
   }
-  if(!m->icon.isNull()){auto ir=vr(QRect(left+check,cy-iconSize/2,iconSize,iconSize));paintIcon(p,m->icon,ir,fg,enabled,m->checked);}
+  if(!m->icon.isNull()){auto ir=vr(QRect(left+check,cy-iconSize/2,iconSize,iconSize));smallthingz::detail::paintMenuIcon(p,m->icon,ir,fg,enabled,m->checked);}
   const auto f=itemFont(*m);p->setFont(f);p->setPen(fg);
   const auto keys=shortcut(*m);const auto c=columns(*m,w,false);
   const int right=r.right()-pad-c.arrows,leading=left+check+icons;
