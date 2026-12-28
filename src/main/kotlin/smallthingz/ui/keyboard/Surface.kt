@@ -118,6 +118,37 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     var preview:((List<Pair<Double,Double>>,List<Long>)->Unit)?=null
     val times=mutableListOf<Long>()
     private var lastPreview=0L
+    private var fingerX=0f
+    private var fingerY=0f
+    private val caption=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign=Paint.Align.CENTER
+        typeface=ui.medium
+        textSize=context.dp(18).toFloat()
+    }
+    var glideWord=""
+        private set
+    var cancelGlide:(()->Unit)?=null
+    fun showGlideWord(word:String) {
+        if(!gliding)return
+        glideWord=word
+        invalidate()
+    }
+    private fun drawWord(canvas:Canvas) {
+        if(glideWord.isEmpty())return
+        val pad=context.dp(12).toFloat()
+        val h=context.dp(38).toFloat()
+        val radius=context.dp(8).toFloat()
+        caption.textScaleX=1f
+        val textWidth=caption.measureText(glideWord)
+        val w=min(width.toFloat(),textWidth+2*pad)
+        caption.textScaleX=((w-2*pad)/textWidth).coerceIn(.1f,1f)
+        val left=(fingerX-w/2).coerceIn(0f,width-w)
+        val top=(fingerY-context.dp(48)-h).coerceIn(0f,max(0f,height-h))
+        caption.color=ui.raised
+        canvas.drawRoundRect(left,top,left+w,top+h,radius,radius,caption)
+        caption.color=ui.ink
+        canvas.drawText(glideWord,left+w/2,top+(h-caption.ascent()-caption.descent())/2,caption)
+    }
     var stroke:((List<Pair<Double,Double>>)->Unit)?=null
     private val points=mutableListOf<Face>()
     private val path=Path()
@@ -158,7 +189,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         dismiss()
         points.clear()
         removeAllViews()
-        stroke=null;preview=null
+        stroke=null;preview=null;cancelGlide=null;glideWord=""
         first=null
         gliding=false
     }
@@ -309,8 +340,9 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
                 super.dispatchTouchEvent(cancel);cancel.recycle()
             }
             if(gliding) {
+                fingerX=e.x;fingerY=e.y
                 path.lineTo(e.x,e.y)
-                if(e.eventTime-lastPreview>=48) {
+                if(e.eventTime-lastPreview>=32) {
                     lastPreview=e.eventTime
                     preview?.invoke(trace.toList(),times.toList())
                 }
@@ -321,6 +353,8 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
             if(e.actionMasked==MotionEvent.ACTION_UP || e.actionMasked==MotionEvent.ACTION_CANCEL) {
                 gliding=false;first=null;invalidate()
                 if(e.actionMasked==MotionEvent.ACTION_UP) {point(e.x,e.y,e.eventTime);stroke?.invoke(trace.toList())}
+                else cancelGlide?.invoke()
+                glideWord=""
             }
             return true
         }
@@ -328,7 +362,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     }
     override fun dispatchDraw(canvas:Canvas) {
         super.dispatchDraw(canvas)
-        if(gliding) canvas.drawPath(path,paint)
+        if(gliding) {canvas.drawPath(path,paint);drawWord(canvas)}
     }
 }
 
