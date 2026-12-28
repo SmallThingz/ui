@@ -10,6 +10,65 @@
 // controls except buttons and the opted-in tabs and scrollbars.
 // QMenu and QScrollBar still own navigation, actions and input dispatch.
 namespace smallthingz {
+namespace detail {
+enum class MenuShortcutAdmission { All, Context };
+
+struct MenuColumns { int arrows=0, keys=0; };
+
+inline QString menuItemKeys(const QString &text)
+{
+    const auto tab=text.indexOf(QLatin1Char('\t'));
+    return tab<0?QString():text.mid(tab+1);
+}
+
+// Qt adds the final maximum shortcut width after sizing individual rows.
+// Reserve a consistent gap and arrow column even before reaching a late
+// shortcut. During paint, Qt already supplies the finalized reservation.
+inline MenuColumns menuColumns(const QStyleOptionMenuItem &item,
+                               const QWidget *widget, bool measuring,
+                               int arrowWidth, MenuShortcutAdmission admission)
+{
+    MenuColumns columns;
+    const QFontMetrics fm(widget?widget->font():item.font,widget);
+    columns.keys=qMax(item.reservedShortcutWidth,
+                      fm.horizontalAdvance(menuItemKeys(item.text)));
+    if(item.menuItemType==QStyleOptionMenuItem::SubMenu)columns.arrows=arrowWidth;
+    if(const auto *menu=qobject_cast<const QMenu*>(widget)) {
+        for(const auto *action:menu->actions()) {
+            if(!action->isVisible()||action->isSeparator())continue;
+            if(action->menu())columns.arrows=arrowWidth;
+            if(!measuring){if(columns.arrows)break;continue;}
+            const QString text=action->text();
+            const auto tab=text.indexOf(QLatin1Char('\t'));
+            QString keys;
+            if(tab>=0)keys=text.mid(tab+1);
+            else if(admission==MenuShortcutAdmission::All||
+                    action->isShortcutVisibleInContextMenu())
+                keys=action->shortcut().toString(QKeySequence::NativeText);
+            columns.keys=qMax(columns.keys,fm.horizontalAdvance(keys));
+        }
+    }
+    return columns;
+}
+} // namespace detail
+
+// Mark menus owned exclusively by an explicit context/direct-popup path,
+// before their first layout. Do not mark shared menu-bar menus: Qt displays
+// their QAction shortcuts regardless of the context visibility flag. Mark
+// each exclusively context-owned nested menu at construction as well.
+inline void useContextMenuColumns(QMenu &menu)
+{
+    menu.setProperty("smallthingzContextMenuColumns",true);
+}
+
+namespace detail {
+inline MenuShortcutAdmission menuShortcutAdmission(const QWidget *widget)
+{
+    return widget&&widget->property("smallthingzContextMenuColumns").toBool()
+        ?MenuShortcutAdmission::Context:MenuShortcutAdmission::All;
+}
+} // namespace detail
+
 inline void useSlimBar(QScrollBar *bar) { bar->setProperty("smallthingzSlim", true); }
 inline void useSlimBars(QAbstractScrollArea &area, const QString &verticalName,
                         const QString &horizontalName)
@@ -47,26 +106,11 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
  static int checkSpace(const QStyleOptionMenuItem&m){return m.menuHasCheckableItems?checkWidth:0;}
  static int iconSpace(const QStyleOptionMenuItem&m){return m.maxIconWidth>0||!m.icon.isNull()?iconSize+iconGap:0;}
  static QString label(const QStyleOptionMenuItem&m){return m.text.section('\t',0,0);}
- static QString shortcut(const QStyleOptionMenuItem&m){const auto tab=m.text.indexOf('\t');return tab<0?QString():m.text.mid(tab+1);}
+ static QString shortcut(const QStyleOptionMenuItem&m){return detail::menuItemKeys(m.text);}
  static QFont itemFont(const QStyleOptionMenuItem&m){auto f=m.font;if(m.menuItemType==QStyleOptionMenuItem::DefaultItem)f.setBold(true);return f;}
  static QFont keysFont(const QStyleOptionMenuItem&m,const QWidget*w){return w?w->font():m.font;}
- // Qt adds its final maximum shortcut width after per-row measurement.
- // Reserve the same gap/arrow column for every row, not a rolling width
- // which clips an earlier long title after a later shortcut is discovered.
- struct Columns{int arrows=0,keys=0;};
- static Columns columns(const QStyleOptionMenuItem&m,const QWidget*w,bool measure){
-  Columns c;const QFontMetrics fm(keysFont(m,w),w);
-  c.keys=qMax(m.reservedShortcutWidth,fm.horizontalAdvance(shortcut(m)));
-  if(m.menuItemType==QStyleOptionMenuItem::SubMenu)c.arrows=arrowWidth;
-  if(auto*menu=qobject_cast<const QMenu*>(w))for(auto*a:menu->actions()){
-   if(!a->isVisible()||a->isSeparator())continue;
-   if(a->menu())c.arrows=arrowWidth;
-   if(!measure){if(c.arrows)break;continue;}
-   const auto text=a->text();const int tab=text.indexOf('\t');
-   const auto keys=tab>=0?text.mid(tab+1):a->shortcut().toString(QKeySequence::NativeText);
-   c.keys=qMax(c.keys,fm.horizontalAdvance(keys));
-  }
-  return c;
+ static detail::MenuColumns columns(const QStyleOptionMenuItem&m,const QWidget*w,bool measure){
+  return detail::menuColumns(m,w,measure,arrowWidth,detail::menuShortcutAdmission(w));
  }
  static constexpr int keyGap=12;
  static bool flatTab(const QWidget *w){

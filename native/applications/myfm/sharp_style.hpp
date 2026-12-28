@@ -1,7 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include <QtMath>
-#include "../../../qt/include/smallthingz/tooltip.hpp"
+#include "../../../qt/include/smallthingz/sharp_style.hpp"
 
 // KDE/Qt distinguish View (Base), Window and Button surfaces. Keep those
 // native roles when they are visibly distinct; some platform palettes map
@@ -48,31 +48,12 @@ class SharpMenuStyle final:public QProxyStyle{
  static int checkSpace(const QStyleOptionMenuItem&m){return m.menuHasCheckableItems?checkWidth:0;}
  static int iconSpace(const QStyleOptionMenuItem&m){return m.maxIconWidth>0||!m.icon.isNull()?iconSize+iconGap:0;}
  static QString label(const QStyleOptionMenuItem&m){return m.text.section('\t',0,0);}
- static QString shortcut(const QStyleOptionMenuItem&m){const auto tab=m.text.indexOf('\t');return tab<0?QString():m.text.mid(tab+1);}
+ static QString shortcut(const QStyleOptionMenuItem&m){return smallthingz::detail::menuItemKeys(m.text);}
  static constexpr qreal fontScale=1.08;
  static QFont itemFont(const QStyleOptionMenuItem&m){auto f=m.font;if(f.pointSizeF()>0)f.setPointSizeF(f.pointSizeF()*fontScale);else if(f.pixelSize()>0)f.setPixelSize(qCeil(f.pixelSize()*fontScale));if(m.menuItemType==QStyleOptionMenuItem::DefaultItem)f.setBold(true);return f;}
- // Qt reserves the maximum shortcut width itself, *after* its per-action
- // sizeFromContents pass. Keep shortcut text at the menu font and account
- // for only the extra gap in sizing. Paint uses the same widget/device font.
- struct Columns{int arrows=0,shortcut=0;};
  static QFont keysFont(const QStyleOptionMenuItem&m,const QWidget*w){return w?w->font():m.font;}
- static Columns columns(const QStyleOptionMenuItem&m,const QWidget*w,bool measuring){
-  Columns c;const QFontMetrics fm(keysFont(m,w),w);
-  c.shortcut=qMax(m.reservedShortcutWidth,fm.horizontalAdvance(shortcut(m)));
-  if(m.menuItemType==QStyleOptionMenuItem::SubMenu)c.arrows=arrowWidth;
-  if(const auto*menu=qobject_cast<const QMenu*>(w)){
-   for(const auto*a:menu->actions()){
-    if(!a->isVisible()||a->isSeparator())continue;
-    if(a->menu())c.arrows=arrowWidth;
-    // In paint Qt has already populated the final global shortcut width.
-    if(!measuring){if(c.arrows)break;continue;}
-    const QString text=a->text();
-    const auto tab=text.indexOf('\t');
-    const auto keys=tab>=0?text.mid(tab+1):a->isShortcutVisibleInContextMenu()?a->shortcut().toString(QKeySequence::NativeText):QString();
-    c.shortcut=qMax(c.shortcut,fm.horizontalAdvance(keys));
-   }
-  }
-  return c;
+ static smallthingz::detail::MenuColumns columns(const QStyleOptionMenuItem&m,const QWidget*w,bool measuring){
+  return smallthingz::detail::menuColumns(m,w,measuring,arrowWidth,smallthingz::detail::MenuShortcutAdmission::Context);
  }
  static constexpr int keyGap=12;
  static int titleWidth(const QStyleOptionMenuItem&m,const QWidget*w){
@@ -152,13 +133,13 @@ public:
    if(m->menuItemType==QStyleOptionMenuItem::Separator)return QSize(1,7);
    if(m->menuItemType==QStyleOptionMenuItem::Normal||m->menuItemType==QStyleOptionMenuItem::DefaultItem||m->menuItemType==QStyleOptionMenuItem::SubMenu){
     const QFontMetrics fm(itemFont(*m),w);const auto c=columns(*m,w,true);
-    int width=2*pad+checkSpace(*m)+iconSpace(*m)+titleWidth(*m,w)+(c.shortcut?keyGap:0)+c.arrows;
+    int width=2*pad+checkSpace(*m)+iconSpace(*m)+titleWidth(*m,w)+(c.keys?keyGap:0)+c.arrows;
     // The native popup can be constrained by a tiny output, but must not
     // arbitrarily inherit the file pane/window width. Qt adds shortcut
     // width to the final column, so subtract its reservation from the cap.
     if(w&&w->screen()){
      const int screenWidth=w->screen()->availableGeometry().width()-2*pixelMetric(PM_MenuDesktopFrameWidth,o,w)-2;
-     width=qMin(width,qMax(1,qMin(screenWidth,w->maximumWidth()-2)-c.shortcut));
+     width=qMin(width,qMax(1,qMin(screenWidth,w->maximumWidth()-2)-c.keys));
     }
     return QSize(qMax(1,width),qMax(24,fm.height()+8));
    }
@@ -202,7 +183,7 @@ public:
   const auto keys=shortcut(*m);const auto c=columns(*m,w,false);
   const int right=r.right()-pad-c.arrows,leading=left+check+icons;
   const int available=qMax(0,right-leading+1);
-  const int keyWidth=keys.isEmpty()?0:qMin(c.shortcut,qMax(0,available-keyGap-20));
+  const int keyWidth=keys.isEmpty()?0:qMin(c.keys,qMax(0,available-keyGap-20));
   const int titleRoom=qMax(0,available-(keyWidth?keyWidth+keyGap:0));
   const auto titleRect=vr(QRect(leading,r.top(),titleRoom,r.height()));
   const int mnemonic=styleHint(SH_UnderlineShortcut,m,w)?Qt::TextShowMnemonic:Qt::TextHideMnemonic;
