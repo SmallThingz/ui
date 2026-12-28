@@ -203,6 +203,10 @@ class MainActivity : AppCompatActivity() {
     }
     internal fun pickFile() = attach.launch(arrayOf("*/*"))
 
+    private val centeralPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) lifecycleScope.launch { runCatching { model.synchronizeCredentials() } }
+    }
+
     private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notice(if(granted) "Local network mail access allowed" else
             "Local network mail servers remain blocked. You can manage this permission in Android settings.")
@@ -239,6 +243,11 @@ class MainActivity : AppCompatActivity() {
         delegate.localNightMode = mailSettings.nightMode
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(state)
+        val centeralAccess = "com.smallthingz.centeral.permission.USE_PROVIDER"
+        if (checkSelfPermission(centeralAccess) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            packageManager.resolveContentProvider("com.smallthingz.centeral.ipc", 0) != null) {
+            centeralPermission.launch(centeralAccess)
+        }
         // A configuration recreation retains the model/foreground lease.
         // The authorization event is consumed once; do not relaunch browser.
         authorizing = model.signInInProgress
