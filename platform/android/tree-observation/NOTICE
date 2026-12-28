@@ -1,0 +1,38 @@
+SmallThingz Native UI Components
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+K-9 Mail
+Copyright 2008-2016, K-9 Mail Developers
+Copyright 2005-2016, The Android Open Source Project
+
+Mail catalogs include K-9 Mail, Thunderbird for Android, OpenPGP and Thunderbird
+Bolt resources under Apache-2.0. The translations preserve the Android Open
+Source Project account unlock hint (2006), Android resources (2008), and
+Credential Manager action descriptions (2023). Common and Reverb catalogs
+include SmallThingz Kotlin UI resources under Apache-2.0. Adapted sheet
+semantics are from AndroidX Material3 1.4.0. Navigation Up descriptions are
+from AndroidX Navigation UI 2.10.2. Both are Apache-2.0.
+
+Original Reverb upstream licensing includes GPL-3.0 for OneShot and ExportRange
+artwork and portions of its source recycler. The GPL text supplied with the
+Reverb upstream material is retained in LICENSES/GPL-3.0.txt.
+
+<!-- Copyright (C) 2008 The Android Open Source Project
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!-- Exact native sheet resources from AndroidX Material3 1.4.0 (Apache-2.0).
+     Material sheet resource identifiers were renamed. No Material runtime is required. -->
+
+<!-- Up descriptions from androidx.navigation:navigation-ui:2.10.2, Apache-2.0. Only differing fallbacks are retained. -->

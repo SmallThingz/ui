@@ -31,6 +31,11 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     sourceSets {
+        // SAF tree identity is an independent Android platform adapter;
+        // the isolated source root is also consumed by Centeral's pinned
+        // source importer without pulling the whole UI application library.
+        main.java.srcDir('platform/android/tree-observation/src/main/java')
+        test.java.srcDir('platform/android/tree-observation/src/test/java')
         ['main', 'test', 'androidTest'].each { name ->
             def sources = getByName(name)
             applicationRoots.each { app ->
