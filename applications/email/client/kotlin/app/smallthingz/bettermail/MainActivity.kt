@@ -9,7 +9,6 @@ import smallthingz.ui.email.MessageListProjection
 import smallthingz.ui.email.PassiveNoticeOwnership
 import smallthingz.ui.R as MailUi
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -41,7 +40,7 @@ import smallthingz.ui.common.CredentialFieldGroup
 import smallthingz.ui.common.CredentialFieldSpec
 import smallthingz.ui.common.CredentialFieldState
 import smallthingz.ui.common.CredentialKeyboard
-import smallthingz.ui.components.NativeUiAppearance
+import smallthingz.ui.components.NativeThemeMode
 import smallthingz.ui.components.NativeFloatingActionRecipe
 import smallthingz.ui.components.NativeIndeterminateLinearProgress
 import smallthingz.ui.components.NativeMaterialButtonView
@@ -53,8 +52,6 @@ import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
 import smallthingz.ui.platform.AndroidUiFrameClock
-import smallthingz.ui.text.font.createFontFamilyResolver
-import smallthingz.ui.unit.Density
 import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
@@ -66,10 +63,12 @@ internal fun JSONObject.label(key: String) = if (isNull(key)) "" else optString(
 
 class MainActivity : AppCompatActivity() {
     internal val model by viewModels<MailModel>()
-    internal val dark get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    internal val controls by lazy { ControlTheme.resolve(this, dark).withColorScheme(palette) }
-    internal val palette by lazy { NativeUiAppearance.Default.resolveColorScheme(this, dark) }
-    internal fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
+    internal val dark get() = NativeThemeMode.SYSTEM.isDark(resources.configuration)
+    private lateinit var windowTheme: ControlTheme
+    internal val controls get() = windowTheme
+    internal val palette get() = windowTheme.palette
+    private val appearance get() = windowTheme.uiAppearance
+    internal fun dp(n: Int) = (n * windowTheme.textDensity.density + .5f).toInt()
     internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     internal fun field(label: String, multiline: Boolean = false) = NativeTextField(this, palette.settingsControls,
         NativeTextFieldStyle(horizontalPaddingDp = 12f, textStyle = NativeTextStyle(16f), outlined = false)).apply {
@@ -78,7 +77,7 @@ class MainActivity : AppCompatActivity() {
         inputType = InputType.TYPE_CLASS_TEXT or if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         isSaveEnabled = false
     }
-    internal fun glyph(icon: Glyph, color: Int = palette.onSurfaceVariant) = MaterialRoundedIconDrawable(icon, resources.displayMetrics.density, color)
+    internal fun glyph(icon: Glyph, color: Int = palette.onSurfaceVariant) = MaterialRoundedIconDrawable(icon, windowTheme.textDensity.density, color)
     private val root by lazy { column() }
     internal val toolbar by lazy { NativeMailToolbar(this) }
     private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar) }
@@ -105,9 +104,8 @@ class MainActivity : AppCompatActivity() {
     private val mailboxGesture by lazy {
         MailboxPullRefresh(this, { model.page.value }, ::canRefreshMailbox, { !list.canScrollVertically(-1) }, ::refresh)
     }
-    private val actionFonts by lazy { createFontFamilyResolver(this) }
     private val connect by lazy {
-        NativeMaterialButtonView(this, NativeUiAppearance.Default.buttons.filled, Density(this), actionFonts) {
+        NativeMaterialButtonView(this, appearance.buttons.filled, windowTheme.textDensity, windowTheme.sharedFontResolver) {
             if (authorizing) model.stopPolling() else accounts()
         }
     }
@@ -117,9 +115,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val compose by lazy {
-        val buttons = NativeUiAppearance.Default.buttons
+        val buttons = appearance.buttons
         val recipe = buttons.tonal.copy(surface = buttons.largeRaisedIcon.surface)
-        NativeMaterialButtonView(this, recipe, Density(this), actionFonts) {
+        NativeMaterialButtonView(this, recipe, windowTheme.textDensity, windowTheme.sharedFontResolver) {
             if (model.page.value.optBoolean("unified")) {
                 val labels = model.accounts.value.toList()
                 val connected = labels.indices.filterNot { labels[it].endsWith(" · Sign in") }
@@ -243,6 +241,10 @@ class MainActivity : AppCompatActivity() {
         delegate.localNightMode = mailSettings.nightMode
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(state)
+        // The Activity uses the normal Android/AppCompat recreation path for
+        // uiMode, font and display configuration changes. Resolve once from
+        // this new configured window before binding views to the retained model.
+        windowTheme = ControlTheme.resolve(this, NativeThemeMode.SYSTEM)
         val centeralAccess = "com.smallthingz.centeral.permission.USE_PROVIDER"
         if (checkSelfPermission(centeralAccess) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
             packageManager.resolveContentProvider("com.smallthingz.centeral.ipc", 0) != null) {
@@ -251,8 +253,8 @@ class MainActivity : AppCompatActivity() {
         // A configuration recreation retains the model/foreground lease.
         // The authorization event is consumed once; do not relaunch browser.
         authorizing = model.signInInProgress
-        window.setBackgroundDrawable(NativeUiAppearance.Default.backdrops.windowBackground(palette))
-        root.background = NativeUiAppearance.Default.backdrops.pageBackground(palette)
+        window.setBackgroundDrawable(appearance.backdrops.windowBackground(palette))
+        root.background = appearance.backdrops.pageBackground(palette)
         root.addView(toolbar)
         root.addView(progressSlot, -1, 1)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -335,7 +337,7 @@ class MainActivity : AppCompatActivity() {
                 if (undo != null) {
                     label.setPaddingRelative(dp(18), dp(12), dp(110), dp(12))
                     val button = NativeMaterialButtonView(this@MainActivity,
-                        NativeUiAppearance.Default.buttons.tonal, Density(this@MainActivity), actionFonts) {
+                        appearance.buttons.tonal, windowTheme.textDensity, windowTheme.sharedFontResolver) {
                         undo()
                         feedback.dismiss(key)
                     }
@@ -493,7 +495,7 @@ class MainActivity : AppCompatActivity() {
         empty.isVisible = false
         compose.isVisible = false
         web?.isVisible = false
-        val spacing = NativeUiAppearance.Default.settingsSelectors.retentionSection
+        val spacing = appearance.settingsSelectors.retentionSection
         val inset = dp(spacing.sideInsetDp)
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
