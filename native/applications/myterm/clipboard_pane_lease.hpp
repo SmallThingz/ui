@@ -35,8 +35,16 @@ public:
         if(view==desired_&&pid==pid_&&!refresh)return;
         // Revoke even an in-flight old registration. The compositor checks
         // EOF on every authorization; no stale lease if its queue is full.
-        closeSocket();desired_=view;pid_=pid;attempts_=0;
+        closeSocket();desired_=view;pid_=pid;attempts_=0;exhaustedAge_.invalidate();
         if(desired_)attempt();
+    }
+    // A real input event in the same active pane may begin another bounded
+    // attempt group after a quiet outage. No timer is armed just to reconnect.
+    void retryOnUserInput(Pane *view){
+        if(!view||view!=desired_.data()||!pid_||view->clipboardShell()!=pid_||
+            fd_>=0||timer_.isActive()||attempts_<maxAttempts||
+            !exhaustedAge_.isValid()||exhaustedAge_.elapsed()<retryCooldownMs)return;
+        exhaustedAge_.invalidate();attempts_=0;attempt();
     }
 private:
     void closeSocket(){
@@ -45,7 +53,7 @@ private:
         acknowledged_=false;acknowledgedAge_.invalidate();reply_.clear();
     }
     void attempt(){
-        if(!desired_||desired_->clipboardShell()!=pid_||attempts_>=3)return;
+        if(!desired_||desired_->clipboardShell()!=pid_||attempts_>=maxAttempts)return;
         ++attempts_;
         fd_=desired_->openClipboardLease();
         if(fd_<0){failed();return;}
@@ -62,7 +70,8 @@ private:
         closeSocket();
         if(!desired_||!pid_||desired_->clipboardShell()!=pid_)return;
         if(stable)attempts_=0;
-        if(attempts_<3)timer_.start(attempts_==1?40:150);
+        if(attempts_<maxAttempts)timer_.start(attempts_==1?40:150);
+        else exhaustedAge_.start();
     }
     void readReady(){
         if(fd_<0)return;
@@ -84,8 +93,8 @@ private:
         // Keep read notifier active so compositor revocation/HUP invalidates
         // this local lease. No additional requests on the acknowledged stream.
     }
-    static constexpr int ackTimeoutMs=750;
-    QElapsedTimer acknowledgedAge_;
+    static constexpr int ackTimeoutMs=750,maxAttempts=3,retryCooldownMs=1500;
+    QElapsedTimer acknowledgedAge_,exhaustedAge_;
     QPointer<Pane> desired_;
     uint32_t pid_=0;
     int fd_=-1,attempts_=0;

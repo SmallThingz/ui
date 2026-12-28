@@ -502,6 +502,7 @@ public:
     uint32_t clipboardShell() const{return retired_?0:myterm_clipboard_shell(session_.get());}
     int openClipboardLease() const{return retired_?-1:myterm_publish_clipboard_pane(session_.get());}
     void setClipboardRetiredCallback(std::function<void()> cb){clipboardRetired_=std::move(cb);}
+    void setClipboardInputCallback(std::function<void()> cb){clipboardInput_=std::move(cb);}
     void setOpenContextMenu(QMenu *menu){contextMenu_=menu;}
     bool ready() const { return !retired_ && session_ != nullptr && error_.isEmpty(); }
     bool exited() const { return meta_.exited != 0; }
@@ -2244,6 +2245,7 @@ protected:
         const auto text=event->text();
         const auto k=termKey(*event,text,myterm_pane_right_mods(paneUi_.get()),false,meta_.exited);
         const uint32_t key=k.logical,scalar=event->key()>=0&&event->key()<=0x10ffff?uint32_t(event->key()):0;
+        if(event->spontaneous()&&!event->isAutoRepeat()&&!myterm_pane_modifier_only(key)&&clipboardInput_)clipboardInput_();
         const auto policy=k.policy;
         switch(policy){
         case MYTERM_PANE_CLOSE_EXIT: if(!event->isAutoRepeat()&&exited()&&exitCallback_)exitCallback_();event->accept();return;
@@ -2286,6 +2288,7 @@ protected:
         QWidget::keyReleaseEvent(event);
     }
     void inputMethodEvent(QInputMethodEvent *event) override {
+        if(event->spontaneous()&&!event->commitString().isEmpty()&&clipboardInput_)clipboardInput_();
         if (!exited() && !event->commitString().isEmpty() && sendInput(event->commitString().toUtf8())) clearSelectionDamage();
         event->accept();
     }
@@ -2327,6 +2330,7 @@ protected:
         e->accept();return true;
     }
     void mousePressEvent(QMouseEvent *e) override {
+        if(e->spontaneous()&&clipboardInput_)clipboardInput_();
         if(beginThumbDrag(e))return;
         if(mouseEventPlan(1,e))e->accept();else QWidget::mousePressEvent(e);
     }
@@ -2863,7 +2867,7 @@ private:
     codex_attachments::Store attachmentStore_;
     QSocketNotifier *notifier_ = nullptr;
     QPointer<QMenu> contextMenu_;
-    std::function<void()> clipboardRetired_;
+    std::function<void()> clipboardRetired_,clipboardInput_;
     bool clipboardRetirementReported_=false,renderExitReported_=false;
     bool retired_=false;
     QString error_;
@@ -5103,15 +5107,19 @@ private:
         if(suspended&&wayland_)QTimer::singleShot(0,this,[this]{if(visualSuspended_)myterm_shm::trim(this);});
         updateClipboardLease();
     }
-    void updateClipboardLease(bool refresh=false){
-        if(!clipboardLeaseEnabled_||projecting_||!surface_)return;
+    TerminalView *clipboardLeaseTarget()const{
+        if(!clipboardLeaseEnabled_||projecting_||!surface_)return nullptr;
         auto *view=activeView();
         // Overview, hidden/unexposed window, other widget/app focus, or an
         // exited root shell must never keep foreground clipboard authority.
         if(visualSuspended_||!isVisible()||!isActiveWindow()||
             surface_->currentWidget()!=tabs_||!view||!view->hasFocus()||!view->isVisible())
-            view=nullptr;
-        clipboardLease_.select(view,refresh);
+            return nullptr;
+        return view;
+    }
+    void updateClipboardLease(bool refresh=false){
+        if(!clipboardLeaseEnabled_||projecting_||!surface_)return;
+        clipboardLease_.select(clipboardLeaseTarget(),refresh);
     }
     void requestDamageFrame(QWindow* handle){
         if(visualSuspended_||frameDispatching_||!wayland_||!handle||!handle->isExposed()||
@@ -5188,6 +5196,10 @@ private:
         });
         view->setFocusCallback([this,id]{if(livePane(id)){dispatchUi(MYTERM_UI_FOCUS_CHANGED,id,0);updateActiveTitle();}});
         view->setClipboardRetiredCallback([this,id]{if(activeView()==paneWidget(id))updateClipboardLease();});
+        view->setClipboardInputCallback([this,id]{
+            auto *view=livePane(id);
+            if(view&&view==clipboardLeaseTarget())clipboardLease_.retryOnUserInput(view);
+        });
         view->setTitleCallback([this,id]{if(livePane(id)==activeView())updateActiveTitle();});
         view->setFontCallback([this,id](int delta){if(livePane(id))dispatchUi(MYTERM_UI_FONT_PANE,id,delta);});
         view->setZoomCallback([this,id] {if(livePane(id))toggleOverview();});
