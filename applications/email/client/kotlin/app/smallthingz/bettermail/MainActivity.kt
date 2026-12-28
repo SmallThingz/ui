@@ -155,11 +155,81 @@ class MainActivity : AppCompatActivity() {
     private val attach = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) editor?.attach(uri)
     }
+    private var credentialFilePassword: String? = null
+    private val exportCredentialsFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val password = credentialFilePassword.also { credentialFilePassword = null }
+        if (uri != null) lifecycleScope.launch {
+            runCatching { model.exportCredentials(uri, password) }
+                .onSuccess { notice("Credentials exported") }
+                .onFailure { notice("Could not export credentials") }
+        }
+    }
+    private val importCredentialsFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val password = credentialFilePassword.also { credentialFilePassword = null }
+        if (uri != null) lifecycleScope.launch {
+            runCatching { model.importCredentials(uri, password) }
+                .onSuccess { notice("Credentials imported") }
+                .onFailure { notice("Could not import credentials") }
+        }
+    }
+    internal fun exportCredentials() = exportCredentialsFile.launch("bettermail-credentials.json")
+    internal fun importCredentials() = importCredentialsFile.launch(arrayOf("application/json", "application/octet-stream"))
+    private enum class CredentialFileField { PASSPHRASE, SIGNER }
+    internal fun encryptedCredentials(export: Boolean) {
+        val specs = listOf(CredentialFieldSpec(CredentialFileField.PASSPHRASE, "File passphrase", CredentialKeyboard.PASSWORD))
+        var password = ""
+        val form = CredentialFieldGroup(this, controls, specs) { _, text -> password = text }
+        form.bind(listOf(CredentialFieldState(CredentialFileField.PASSPHRASE, "")))
+        showPage(if (export) "Encrypt credentials" else "Unlock credentials", form.view,
+            action = "Continue", submit = {
+                if (password.isNotEmpty()) {
+                    credentialFilePassword = password
+                    if (export) exportCredentialsFile.launch("bettermail-credentials.bmcr")
+                    else importCredentialsFile.launch(arrayOf("application/octet-stream", "*/*"))
+                    mailbox()
+                }
+            }, cleanup = { form.close(); password = "" })
+    }
     internal fun pickFile() = attach.launch(arrayOf("*/*"))
 
     private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notice(if(granted) "Local network mail access allowed" else
             "Local network mail servers remain blocked. You can manage this permission in Android settings.")
+    }
+    private var centeralImportPending=false
+    private val centeralPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) centeralSyncForm(centeralImportPending) else notice("Centeral permission is required for credential sync")
+    }
+    internal fun centeralSync(import:Boolean=false) {
+        centeralImportPending=import
+        val permission="com.smallthingz.centeral.permission.USE_PROVIDER"
+        if (checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED) centeralSyncForm(import)
+        else centeralPermission.launch(permission)
+    }
+    private fun centeralSyncForm(import:Boolean) {
+        val signer=runCatching { AndroidCenteralProvider.currentSigner(this) }
+            .getOrElse { notice("Centeral is unavailable"); return }
+        val specs=listOf(
+            CredentialFieldSpec(CredentialFileField.SIGNER,"Centeral signer SHA-256",CredentialKeyboard.TEXT,editable=false),
+            CredentialFieldSpec(CredentialFileField.PASSPHRASE,"Sync passphrase",CredentialKeyboard.PASSWORD))
+        var password=""
+        val form=CredentialFieldGroup(this,controls,specs){_,text->password=text}
+        form.bind(listOf(CredentialFieldState(CredentialFileField.SIGNER,signer),
+            CredentialFieldState(CredentialFileField.PASSPHRASE,"")))
+        showPage(if(import) "Import credentials from Centeral" else "Sync credentials with Centeral",
+            form.view,action=if(import) "Import" else "Publish",submit={
+            if(password.isNotEmpty()) {
+                val chosen=password
+                lifecycleScope.launch {
+                    runCatching {
+                        if(import) model.importCredentialsFromCenteral(chosen,signer)
+                        else model.publishCredentialsToCenteral(chosen,signer)
+                    }.onSuccess { notice(if(import) "Credentials imported" else "Encrypted credentials sent to Centeral") }
+                        .onFailure { notice("Could not sync credentials with Centeral") }
+                }
+                mailbox()
+            }
+        },cleanup={form.close();password=""})
     }
 
     internal fun requestLocalMailPermission() {

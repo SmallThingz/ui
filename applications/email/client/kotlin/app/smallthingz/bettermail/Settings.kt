@@ -119,6 +119,12 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         if(android.os.Build.VERSION.SDK_INT>=37)
             destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
         destination("Storage used", Glyph.Folder) { storageSettings() }
+        destination("Export credentials (plain JSON)", Glyph.Folder) { exportCredentials() }
+        destination("Import credentials", Glyph.Folder) { importCredentials() }
+        destination("Export encrypted credentials", Glyph.Folder) { encryptedCredentials(true) }
+        destination("Import encrypted credentials", Glyph.Folder) { encryptedCredentials(false) }
+        destination("Sync credentials with Centeral", Glyph.Devices) { centeralSync() }
+        destination("Import credentials from Centeral", Glyph.Devices) { centeralSync(true) }
         val labels = model.accounts.value.toList()
         if (labels.isNotEmpty()) {
             val accounts = group()
