@@ -54,35 +54,98 @@ class MessageListProjection {
     private fun label(row: JSONObject, name: String) =
         if (row.isNull(name)) "" else row.optString(name)
 
-    private fun uniqueIdentities(page: JSONObject, rows: List<JSONObject>): Map<Int, Pair<Scope?, String>> {
-        val unified = page.optBoolean("unified")
-        val sources = page.optJSONArray("accountCounts")
-        fun identity(row: JSONObject, broad: Boolean = false): Pair<Scope?, String>? {
-            val key = if (broad) label(row, "key") else strictKey(row.opt("key")) ?: return null
-            if (!unified) return null to key
-            val index = strictId(row.opt("accountIndex")) ?: return null
-            val source = sources?.let { array ->
-                (0 until array.length()).mapNotNull { array.optJSONObject(it) }
-                    .singleOrNull { strictId(it.opt("index")) == index }
-            } ?: return null
-            val owner = source.optJSONObject("owner") ?: return null
-            val account = account(owner.opt("host"), owner.opt("user")) ?: return null
-            val folder = strictId(source.opt("folder")) ?: return null
-            if (folder != strictId(row.opt("folder"))) return null
-            val name = strictKey(source.optJSONArray("folders")?.optJSONObject(folder)?.opt("key")) ?: return null
-            return Scope(account, name) to key
+    private fun identity(page: JSONObject, row: JSONObject, broad: Boolean = false): Pair<Scope?, String>? {
+        val key = if (broad) label(row, "key") else strictKey(row.opt("key")) ?: return null
+        if (!page.optBoolean("unified")) return null to key
+        val index = strictId(row.opt("accountIndex")) ?: return null
+        val sources = page.optJSONArray("accountCounts") ?: return null
+        var source: JSONObject? = null
+        for (i in 0 until sources.length()) {
+            val candidate = sources.optJSONObject(i) ?: continue
+            if (strictId(candidate.opt("index")) == index) {
+                if (source != null) return null
+                source = candidate
+            }
         }
+        val owner = source?.optJSONObject("owner") ?: return null
+        val account = account(owner.opt("host"), owner.opt("user")) ?: return null
+        val folder = strictId(source.opt("folder")) ?: return null
+        if (folder != strictId(row.opt("folder"))) return null
+        val name = strictKey(source.optJSONArray("folders")?.optJSONObject(folder)?.opt("key")) ?: return null
+        return Scope(account, name) to key
+    }
+
+    private fun uniqueIdentities(page: JSONObject, rows: List<JSONObject>): Map<Int, Pair<Scope?, String>> {
         val pairs = rows.mapNotNull { row ->
             val id = strictId(row.opt("id"))
-            val key = identity(row)
+            val key = identity(page, row)
             if (id != null && key != null) id to key else null
         }
         // An incomplete or coercible malformed row still makes a repeated
         // ID or key ambiguous. Count both broad identity domains before
         // discarding invalid pairs; broad counts never authorize retention.
         val idCounts = rows.map { it.optInt("id", -1) }.filter { it >= 0 }.groupingBy { it }.eachCount()
-        val keyCounts = rows.mapNotNull { identity(it, broad = true) }.groupingBy { it }.eachCount()
+        val keyCounts = rows.mapNotNull { identity(page, it, broad = true) }.groupingBy { it }.eachCount()
         return pairs.filter { idCounts[it.first] == 1 && keyCounts[it.second] == 1 }.toMap()
+    }
+
+    private fun pageNumber(raw: Any?): Long? = when (raw) {
+        is Int -> raw.toLong().takeIf { it > 0 }
+        is Long -> raw.takeIf { it > 0 }
+        else -> null
+    }
+
+    private fun sameRefreshScope(old: JSONObject, next: JSONObject, origin: JSONObject?): Boolean =
+        old === origin && scope(old)?.let { it == scope(next) } == true &&
+            pageNumber(old.opt("number"))?.let { it == pageNumber(next.opt("number")) } == true
+
+    /** A view-position receipt owns only the exact old page/row and its exact
+     * replacement. It grants no message action and allocates no per-row index. */
+    class ScrollAnchor internal constructor(internal val origin: JSONObject, internal val target: JSONObject,
+        internal val row: JSONObject, internal val position: Int)
+
+    fun scrollAnchorAt(position: Int, target: JSONObject, refreshOrigin: JSONObject?): ScrollAnchor? {
+        val old = previousPage ?: return null
+        val unified = old.optBoolean("unified") && target.optBoolean("unified")
+        if (!unified && !sameRefreshScope(old, target, refreshOrigin)) return null
+        val row = items.getOrNull(position) ?: return null
+        val id = strictId(row.opt("id")) ?: return null
+        if (!exactActionRow(old, row, id)) return null
+        return ScrollAnchor(old, target, row, position)
+    }
+
+    // Find precisely one row in the broad identity domain, rejecting a
+    // coerced duplicate even if its strict ID/key is invalid. Unlike the
+    // multi-selection path this needs no all-row map or retained index.
+    private fun uniqueAnchorRow(page: JSONObject, expected: Pair<Scope?, String>): JSONObject? {
+        val source = page.optJSONArray("rows") ?: return null
+        var match: JSONObject? = null
+        for (i in 0 until source.length()) {
+            val row = source.optJSONObject(i) ?: continue
+            if (identity(page, row, broad = true) != expected) continue
+            if (match != null || identity(page, row) != expected) return null
+            match = row
+        }
+        val row = match ?: return null
+        val id = strictId(row.opt("id")) ?: return null
+        if (!exactActionRow(page, row, id)) return null
+        for (i in 0 until source.length()) {
+            if (i != id && source.optJSONObject(i)?.optInt("id", -1) == id) return null
+        }
+        return row
+    }
+
+    fun resolveScrollAnchor(anchor: ScrollAnchor): Int? {
+        if (previousPage !== anchor.target) return null
+        val row = if (anchor.origin === anchor.target) anchor.row else {
+            val identity = identity(anchor.origin, anchor.row) ?: return null
+            if (uniqueAnchorRow(anchor.origin, identity) !== anchor.row) return null
+            uniqueAnchorRow(anchor.target, identity) ?: return null
+        }
+        val id = strictId(row.opt("id")) ?: return null
+        if (!exactActionRow(anchor.target, row, id)) return null
+        return if (items.getOrNull(anchor.position) === row) anchor.position else
+            items.indexOfFirst { it === row }.takeIf { it >= 0 }
     }
 
     /** Return true only when one adapter notification is needed. */
@@ -105,14 +168,7 @@ class MessageListProjection {
                 scope(oldPage)?.let { it == scope(page) } == true
             // Only a host-owned exact preceding page receipt permits a
             // refresh (not arbitrary new JSON) to retain selections.
-            fun pageNumber(raw: Any?): Long? = when (raw) {
-                is Int -> raw.toLong().takeIf { it > 0 }
-                is Long -> raw.takeIf { it > 0 }
-                else -> null
-            }
-            val sameRefreshScope = oldPage != null && oldPage === refreshOrigin &&
-                scope(oldPage)?.let { it == scope(page) } == true &&
-                pageNumber(oldPage.opt("number"))?.let { it == pageNumber(page.opt("number")) } == true
+            val sameRefreshScope = oldPage != null && sameRefreshScope(oldPage, page, refreshOrigin)
             val retain = selection.isNotEmpty() && if (page.optBoolean("unified"))
                 oldPage?.optBoolean("unified") == true
             else samePage || sameWarmScope || sameRefreshScope

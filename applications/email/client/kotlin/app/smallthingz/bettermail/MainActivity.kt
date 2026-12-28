@@ -411,20 +411,18 @@ class MainActivity : AppCompatActivity() {
         val labels = model.accounts.value.map { it.substringBefore(" · ") }
         val page = model.page.value
         val first = list.firstVisiblePosition
-        val anchor = if (first > 0 && (model.refreshSelectionOrigin(page) != null || page.optBoolean("unified")))
-            rows.items.getOrNull(first) else null
-        val offset = list.getChildAt(0)?.top ?: 0
+        val offset = list.getChildAt(0)?.top ?: list.paddingTop
+        val refreshOrigin = model.refreshSelectionOrigin(page)
+        val anchor = if (first > 0 || offset < list.paddingTop)
+            rows.projection.scrollAnchorAt(first, page, refreshOrigin) else null
         if (rows.projection.update(page, model.filter, labels, rows.selection,
-                orderKey = mailSettings.pageOrder to model.hidden.value, refreshOrigin = model.refreshSelectionOrigin(page),
+                orderKey = mailSettings.pageOrder to model.hidden.value, refreshOrigin = refreshOrigin,
                 order = { entries -> orderMailPage(entries.filterNot {
                     (it.optInt("accountIndex", -1) to it.optString("key")) in model.hidden.value
                 }, mailSettings.pageOrder) })) {
             rows.notifyDataSetChanged()
-            if (anchor != null) {
-                val pos = rows.items.indexOfFirst {
-                    it.opt("key") == anchor.opt("key") && it.opt("accountIndex") == anchor.opt("accountIndex")
-                }
-                if (pos >= 0 && pos != first) list.setSelectionFromTop(pos, offset)
+            anchor?.let(rows.projection::resolveScrollAnchor)?.let { pos ->
+                if (pos != first) list.setSelectionFromTop(pos, offset - list.paddingTop)
             }
         }
     }
