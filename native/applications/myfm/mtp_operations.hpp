@@ -171,10 +171,45 @@
    pinMtpNext(work,done);
   },[this,work](QString error){retireMtpPinPreparation(work,std::move(error));});
  }
- void pinMtpRows(QJsonArray rows,const MtpPinned&done,bool clipboardIntent=false,MtpPinPreparation::Admission admitted={}){
+ void pinMtpRows(QJsonArray rows,const MtpPinned&done,bool clipboardIntent=false,MtpPinPreparation::Admission admitted={},QString taskTitle={}){
   if(rows.isEmpty()||(admitted&&!admitted())||!beginMtpWork())return;
+  if(!taskTitle.isEmpty())beginMtpTask(std::move(taskTitle),path,rows.size());
   auto work=std::make_shared<MtpRowsWork>();work->token=mtp->token();work->origin=path;work->generation=generation;
   work->pins=MtpPinPreparation(std::move(rows),std::move(admitted));work->clipboardIntent=clipboardIntent;pinMtpNext(work,done);
+ }
+ // Open the exact clicked object through the already-owned session, not
+ // a selection-wide Clipboard transfer or an unpinned preview request.
+ void previewMtpFile(int row){
+  if(!mtpListed()||!model.safe(row)||model.dir(row))return;
+  const auto uri=mtpObjectUri(row),name=model.file(row);const auto size=model.fileSize(row);
+  if(uri.isEmpty()||!mtpName(name))return;
+  QStorageInfo storage(archiveFiles?archiveFiles->path():QDir::tempPath());
+  // An unknown-size get cannot prove the final byte receipt or enforce the
+  // private preview cap. Ordinary Copy retains its unknown-size support.
+  if(!mtpKnownSize(size)||size>8ull*1024*1024*1024||(storage.isValid()&&storage.bytesAvailable()>=0&&size>quint64(storage.bytesAvailable()))){showOperationError("Device file size is unavailable or too large for a verified private preview; use Copy to download it");return;}
+  const auto origin=path;const auto scopeGeneration=generation,scopeTab=activeTabIdentity();
+  auto current=[this,origin,scopeGeneration,scopeTab]{return !shuttingDown&&stableRows()&&path==origin&&generation==scopeGeneration&&activeTabIdentity()==scopeTab;};
+  auto admitted=[this,current]{if(mtpCancelPending){mtpCancelledClean=true;return false;}return current();};
+  const QJsonArray selection{QJsonObject{{"uri",uri},{"name",name},{"size",QString::number(size)},{"folder",false}}};
+  pinMtpRows(selection,[this,origin,current,name,uri,size](QString token,QJsonArray rows){
+   const auto ticket=rows.isEmpty()?QString():rows.at(0).toObject()["ticket"].toString();
+   if(rows.size()!=1||ticket.isEmpty()||!current()||mtpCancelPending){if(mtpCancelPending)mtpCancelledClean=true;releaseMtpRows(token,rows);endMtpWork();return;}
+   const auto dest=temporaryArchiveFile(name);if(dest.isEmpty()){releaseMtpRows(token,rows);endMtpWork(false,"Cannot create private device preview");return;}
+   const auto directory=QFileInfo(dest).absolutePath();auto parent=std::make_shared<MtpSession::DirectoryPin>(directory);
+   if(!parent->matches(directory)){releaseMtpRows(token,rows);endMtpWork(false,"Private device preview directory changed");return;}
+   const auto finish=[this,token,rows,parent,directory](QString error={}){releaseMtpRows(token,rows);parent->removeEmptyPrivate(directory);endMtpWork(false,std::move(error));};
+   mtp->request("get",uri,dest,[this,token,origin,current,parent,directory,dest,name,size,finish](QByteArray reply){
+    const auto receipt=QString::fromUtf8(reply).trimmed();
+    if(!mtp||mtp->token()!=token||!parent->matches(directory)||receipt.isEmpty()||mtpLocalIdentity(dest)!=receipt||receipt.split(':').value(4)!=QString::number(size)){finish("Device preview download could not be verified; no application was opened");return;}
+    if(mtpCancelPending||!current()){
+     if(mtpCancelPending)mtpCancelledClean=true;
+     parent->removePrivatePreview(name,receipt);finish();return;
+    }
+    mtpTaskProgress(1,1);QPointer<Window> owner(this);finish();if(!owner||shuttingDown||!current())return;
+    if(archiveFile(dest)){archiveOrigins.insert(dest,origin);navigate(archiveRoot(dest));}
+    else openLocalFiles({dest},false);
+   },[finish](QString error){finish(std::move(error));},ticket,false,false,{},0,{},parent->identity());
+  },false,admitted,QStringLiteral("Open device file"));
  }
  void copyMtpSelection(bool moving){
   auto rows=mtpSelectionRows(!moving,moving);if(rows.isEmpty()||(moving&&!mtpMoveRows(rows))){showOperationError("Select device files or folders to copy; moving requires regular files with known sizes and delete access");return;}

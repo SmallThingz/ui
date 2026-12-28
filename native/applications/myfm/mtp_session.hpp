@@ -38,6 +38,17 @@ public:
   DirectoryPin(const DirectoryPin&)=delete;DirectoryPin&operator=(const DirectoryPin&)=delete;
   const QString& identity()const{return receipt;}
   bool matches(const QString&path)const{return !receipt.isEmpty()&&directoryIdentity(path)==receipt;}
+  // Only an admitted private preview directory is eligible for retirement.
+  // An uncertain or replaced file stays untouched; no recursive deletion.
+  bool removePrivatePreview(const QString&name,const QString&expected)const{
+   const auto leaf=QFile::encodeName(name);struct stat dir{},st{};
+   if(fd<0||leaf.isEmpty()||leaf=="."||leaf==".."||leaf.contains('/')||leaf.contains('\0')||QFile::decodeName(leaf)!=name||expected.isEmpty()||
+      ::fstat(fd,&dir)!=0||!S_ISDIR(dir.st_mode)||dir.st_uid!=::geteuid()||(dir.st_mode&077)||
+      ::fstatat(fd,leaf.constData(),&st,AT_SYMLINK_NOFOLLOW)!=0||!S_ISREG(st.st_mode))return false;
+   const auto actual=QString("%1:%2:%3:%4:%5:%6").arg(qulonglong(st.st_dev)).arg(qulonglong(st.st_ino)).arg(qlonglong(st.st_ctim.tv_sec)).arg(qlonglong(st.st_ctim.tv_nsec)).arg(qlonglong(st.st_size)).arg(qlonglong(st.st_mode));
+   return actual==expected&&::unlinkat(fd,leaf.constData(),0)==0;
+  }
+  void removeEmptyPrivate(const QString&path)const{MtpStageCleanup::removeEmptyExact(fd,path);}
  };
  static QString endpoint(const QString&uri){if(!uri.startsWith("mtp:/"))return {};const auto p=uri.split('/');if(p.size()<3)return {};bool busOk=false,devOk=false;const auto bus=p[1].toUInt(&busOk),dev=p[2].toUInt(&devOk);return busOk&&devOk&&bus&&dev?QStringLiteral("mtp:/%1/%2").arg(bus).arg(dev):QString();}
  explicit MtpSession(QString binary,QWidget*parent):QObject(parent),core(std::move(binary)),window(parent){

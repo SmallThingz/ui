@@ -2653,7 +2653,7 @@ class Window:public QMainWindow{
   if(item.data(TrashFolderRole).toBool()){auto uri=trashRootRoute(root);if(!uri.isEmpty())navigate(uri);return;}
   requestTrashPreview(root,{},root.label,item.data(TrashSymlinkRole).toBool());
  }
- void activate(QModelIndex i){if(!stableRows()||!i.isValid())return;if(path==trashPath){previewTrash(i);return;}if(trashBrowsePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row()),child=trashBrowseChild(path,name);if(model.dir(i.row())&&!model.symlink(i.row()))navigate(child);else if(auto target=trashTarget(child))requestTrashPreview(target->root,target->relative,name,model.symlink(i.row()));return;}if(path.startsWith("mtp:/")){if(!mtpListed()||!model.safe(i.row())||!model.object(i.row()))return;if(model.dir(i.row())){navigate(namedMtpChild(i.row()));}else if(model.safe(i.row())){const auto bytes=model.fileSize(i.row());QStorageInfo storage(archiveFiles?archiveFiles->path():QDir::tempPath());if(bytes>8ull*1024*1024*1024||storage.isValid()&&storage.bytesAvailable()>=0&&bytes>quint64(storage.bytesAvailable())){showOperationError("File is too large for a private preview; use Copy to download it");return;}auto dest=temporaryArchiveFile(model.file(i.row()));if(dest.isEmpty())return;auto origin=path;auto uri=path.split('/').mid(0,4).join('/')+"/"+QString::number(model.object(i.row()));job({"mtp-get",uri,dest},[this,dest,origin](auto){if(archiveFile(dest)){archiveOrigins.insert(dest,origin);if(path==origin)navigate(archiveRoot(dest));else showOperationError("Archive downloaded; reopen it from the device to browse");}else openLocalFiles({dest},false);});}return;}
+ void activate(QModelIndex i){if(!stableRows()||!i.isValid())return;if(path==trashPath){previewTrash(i);return;}if(trashBrowsePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row()),child=trashBrowseChild(path,name);if(model.dir(i.row())&&!model.symlink(i.row()))navigate(child);else if(auto target=trashTarget(child))requestTrashPreview(target->root,target->relative,name,model.symlink(i.row()));return;}if(path.startsWith("mtp:/")){if(!mtpListed()||!model.safe(i.row())||!model.object(i.row()))return;if(model.dir(i.row())){navigate(namedMtpChild(i.row()));}else previewMtpFile(i.row());return;}
  if(archivePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row());const auto child=archiveChild(path,name);if(model.dir(i.row()))navigate(child);else if(archiveFile(name))navigate(child+"!/");else {const auto receipt=archiveActionReceipt();if(!receipt){showOperationError("Archive selection changed; refresh and try again");return;}if(!admitArchiveAction(*receipt))return;auto dest=temporaryArchiveFile(name);if(!dest.isEmpty())job({"archive-member",child,dest,receipt->identity},[this,dest](auto){openLocalFiles({dest},false);});}return;}if(!model.safe(i.row())){status->setText("Filename cannot be represented safely");return;}auto p=QDir(path).filePath(model.file(i.row()));if(model.dir(i.row()))navigate(p);else if(archiveFile(p))browseArchive(p);else activateLocalFile(p);}
  void bulkRename(QString previewProgram={}){
   auto paths=selection();if(paths.size()<2)return;
@@ -4956,6 +4956,36 @@ public:
   fprintf(stderr,"MTP_COOPERATIVE_OWNER_PASS stale target force-copy refusal admission loss exact native regular/tree receipts\n");return 0;
  }
 
+ int mtpPreviewFixture(){
+  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
+  const auto mode=qEnvironmentVariable("MYFM_MTP_PREVIEW_MODE"),receipt=qEnvironmentVariable("MYFM_MTP_PREVIEW_OPENED");
+  if(qApp->platformName()!="offscreen"||root.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1"||!receipt.startsWith(scratch+"/")||(mode!="good"&&mode!="bad"&&mode!="stale"))return 850;
+  auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<8000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return pred();};
+  const QString mount="mtp:/99/1",storage=mount+"/3",folder=storage+"/4";auto at=[&](const QString&route){return path==route&&stableRows()&&mtpListed();};
+  if(!until([&]{return at(mount)&&model.findVisibleName("Storage")>=0;}))return 851;activate(model.index(model.findVisibleName("Storage"),0));
+  if(!until([&]{return at(storage)&&model.findVisibleName("Owned")>=0;}))return 852;activate(model.index(model.findVisibleName("Owned"),0));
+  if(!until([&]{return at(folder)&&model.findVisibleName("alpha.txt")>=0&&model.findVisibleName("move.txt")>=0;}))return 853;
+  // Clicked and selected rows may diverge. Preview must pin only alpha,
+  // and never publish or replace an unrelated user clipboard selection.
+  grid->selectionModel()->setCurrentIndex(model.index(model.findVisibleName("move.txt"),0),QItemSelectionModel::ClearAndSelect);
+  const auto sentinel=QStringLiteral("preview fixture clipboard");QApplication::clipboard()->setText(sentinel);
+  activate(model.index(model.findVisibleName("alpha.txt"),0));const auto task=mtpTaskId;
+  if(!task||!operationTasks.active()||!operationTasks.row(task)||operationTasks.row(task)->title!="Open device file")return 854;
+  if(mode=="stale"){
+   if(!until([&]{return QFileInfo::exists(scratch+"/preview-get-started");}))return 855;
+   const auto local=scratch+"/download";navigate(local);if(!until([&]{return path==local&&stableRows();}))return 856;
+   QFile release(scratch+"/preview-get-release");if(!release.open(QIODevice::WriteOnly|QIODevice::NewOnly))return 857;release.close();
+  }
+  if(!until([&]{return !mtpBusy&&!operationTasks.active();})||QApplication::clipboard()->text()!=sentinel)return 858;
+  const auto*terminal=operationTasks.row(task);if(!terminal)return 859;
+  if(mode=="good"){
+   if(terminal->state!=OperationTasks::State::Completed||!until([&]{return QFileInfo::exists(receipt);}))return 860;
+  }else{
+   if(mode=="bad"&&terminal->state!=OperationTasks::State::Failed)return 861;
+   QEventLoop settle;QTimer::singleShot(400,&settle,&QEventLoop::quit);settle.exec();if(QFileInfo::exists(receipt))return 862;
+  }
+  fprintf(stderr,"MTP_PREVIEW_UI_PASS %s clicked object, task closure and clipboard preserved\n",qPrintable(mode));return 0;
+ }
  int mtpRwFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
@@ -6511,6 +6541,7 @@ if(app.arguments().contains("--mtp-fail-nav-ui-test"))QTimer::singleShot(0,&w,[&
 if(app.arguments().contains("--mtp-route-session-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpRouteSessionFixture());});
 if(app.arguments().contains("--mtp-nav-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpNavigationFixture());});
 if(app.arguments().contains("--mtp-rw-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpRwFixture());});
+if(app.arguments().contains("--mtp-preview-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpPreviewFixture());});
 if(app.arguments().contains("--blank-route-context-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.blankRouteContextFixture());});
 if(app.arguments().contains("--mtp-cooperative-owner-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpCooperativeOwnerFixture());});
 if(app.arguments().contains("--mtp-read-retry-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpReadRetryFixture());});
