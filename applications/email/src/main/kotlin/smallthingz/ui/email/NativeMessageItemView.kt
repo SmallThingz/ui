@@ -14,7 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.Layout
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -48,8 +47,8 @@ class NativeMessageItemView(
     private val onStar: (Int) -> Unit,
     private val onSeen: (Int) -> Unit,
     private val showAvatar: Boolean = true,
-    private val senderFirst: Boolean = false,
-    previewLines: Int = 2,
+    private val senderFirst: Boolean = true,
+    previewLines: Int = 1,
     private val swipe: Boolean = true,
     val unified: Boolean = false,
     private val swipeLeft: ((Int) -> Unit)? = onSeen,
@@ -78,7 +77,6 @@ class NativeMessageItemView(
     private val showCount get() = threadCount > 1
     private val showStar = true
     private val previewLinesEnabled = previewLines > 0
-    private val shownLines = previewLines.coerceIn(0, 5) + 1
     private val firstLineContentDescription get() = if (unread) "unread, ${if (senderFirst) sender else subject}" else null
     private fun statusIcon(): Int {
         val index = (if (answered) 1 else 0) or (if (forwarded) 2 else 0)
@@ -213,7 +211,6 @@ class NativeMessageItemView(
         content.addView(secondLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         secondLine.addView(label(previewText(), null).apply {
             id = R.id.message_list_second_line
-            maxLines = shownLines
         }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = if (showStar) dp(8) else 0
         })
@@ -315,8 +312,8 @@ class NativeMessageItemView(
         }
         stamp = date
         address = item.address
-        sender = item.sender.trim().ifBlank { address.trim().ifBlank { "Unknown sender" } }
-        subject = item.subject.trim().ifBlank { "(No subject)" }
+        sender = item.sender.trim().replace(whitespace, " ").ifBlank { address.trim().ifBlank { "Unknown sender" } }
+        subject = item.subject.trim().replace(whitespace, " ").ifBlank { "(No subject)" }
         excerpt = if (previewLinesEnabled) item.preview.trim().replace(whitespace, " ") else ""
         foregroundColor = ink(false)
         previewColor = ink(true)
@@ -346,7 +343,6 @@ class NativeMessageItemView(
             imageTintList = ColorStateList.valueOf(foregroundColor)
         }
         updateLabel(R.id.message_list_second_line, previewText(), null).apply {
-            maxLines = shownLines
             val params = layoutParams as LinearLayout.LayoutParams
             val margin = if (showStar) dp(8) else 0
             if (params.marginEnd != margin) { params.marginEnd = margin; layoutParams = params }
@@ -483,7 +479,7 @@ class NativeMessageItemView(
     private fun previewText(): CharSequence {
         return SpannableStringBuilder(boldWhenUnread(if (senderFirst) subject else sender)).apply {
             val prefixLength = length
-            if (excerpt.isNotEmpty()) append("\n").append(excerpt)
+            if (excerpt.isNotEmpty()) append(" – ").append(excerpt)
             if (length > prefixLength) {
                 setSpan(ForegroundColorSpan(previewColor), prefixLength, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
@@ -611,12 +607,8 @@ private fun rowTextStyle(large: Boolean): NativeTextStyle = NativeTextStyle(
 
 /**
  * Keeps the thread count beside the measured title; attachment and date stay at the logical end.
- * Narrow rows with a truncated first line place the metadata below it. Both lines follow RTL.
  */
 private class MessageRowHeader(context: Context) : ViewGroup(context) {
-    private var stacked = false
-    private var metadataTop = 0
-    private var metadataBaseline = 0
     private var textBaseline = 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -627,38 +619,10 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
             measurePart(getChildAt(index), remaining, heightMeasureSpec)
             remaining = (remaining - outerWidth(getChildAt(index))).coerceAtLeast(0)
         }
-        measurePart(getChildAt(5), remaining, heightMeasureSpec)
-        remaining = (remaining - outerWidth(getChildAt(5))).coerceAtLeast(0)
-
-        val title = getChildAt(2) as MessageRowText
-        val date = getChildAt(5) as MessageRowText
-        val titleRoom = (remaining - (title.layoutParams as MarginLayoutParams).marginEnd).coerceAtLeast(0)
-        stacked = shouldStackMailHeader(titleRoom, title.textSize) {
-            Layout.getDesiredWidth(title.text, title.paint) + title.compoundPaddingLeft + title.compoundPaddingRight
-        }
-        val dateLines = if (stacked) Int.MAX_VALUE else 1
-        val dateLinesChanged = date.maxLines != dateLines
-        if (dateLinesChanged) date.maxLines = dateLines
-        if (stacked) {
-            measurePart(title, available - outerWidth(getChildAt(0)) - outerWidth(getChildAt(1)), heightMeasureSpec)
-            measurePart(date, available - outerWidth(getChildAt(3)) - outerWidth(getChildAt(4)), heightMeasureSpec)
-            val firstHeight = measureLine(0..2, paddingTop)
-            metadataTop = paddingTop + firstHeight
-            val metadataHeight = measureLine(3..5, metadataTop)
-            setMeasuredDimension(
-                resolveSize(available + paddingStart + paddingEnd, widthMeasureSpec),
-                resolveSize(metadataTop + metadataHeight + paddingBottom, heightMeasureSpec),
-            )
-            return
-        }
-        // A recycled header may move from a narrow window back to its original single line.
-        if (dateLinesChanged) {
-            measurePart(date, available - outerWidth(getChildAt(0)) - outerWidth(getChildAt(1)) -
-                outerWidth(getChildAt(3)) - outerWidth(getChildAt(4)), heightMeasureSpec)
-        }
-
-        measurePart(title, remaining, heightMeasureSpec)
-        val contentHeight = measureLine(0 until childCount, paddingTop)
+        // Leave room for the sender even with a long localized timestamp.
+        measurePart(getChildAt(5), remaining / 2, heightMeasureSpec)
+        measurePart(getChildAt(2), remaining - outerWidth(getChildAt(5)), heightMeasureSpec)
+        val contentHeight = measureLine()
         var desiredWidth = paddingStart + paddingEnd
         for (index in 0 until childCount) desiredWidth += outerWidth(getChildAt(index))
         setMeasuredDimension(
@@ -667,11 +631,11 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         )
     }
 
-    private fun measureLine(indices: IntRange, top: Int): Int {
+    private fun measureLine(): Int {
         var ascent = 0
         var descent = 0
         var tallest = 0
-        for (index in indices) {
+        for (index in 0 until childCount) {
             val child = getChildAt(index)
             if (child.visibility == GONE) continue
             tallest = maxOf(tallest, child.measuredHeight)
@@ -680,7 +644,7 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
                 descent = maxOf(descent, child.measuredHeight - child.baseline)
             }
         }
-        if (indices.first == 0) textBaseline = top + ascent else metadataBaseline = top + ascent
+        textBaseline = paddingTop + ascent
         return maxOf(tallest, ascent + descent)
     }
 
@@ -706,21 +670,20 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         var leading = paddingStart
-        for (index in 0..(if (stacked) 2 else 3)) {
+        for (index in 0..3) {
             val child = getChildAt(index)
             place(child, leading)
             leading += outerWidth(child)
         }
-        if (stacked) place(getChildAt(3), paddingStart, metadataBaseline, metadataTop)
         var trailing = width - paddingEnd
         for (index in intArrayOf(5, 4)) {
             val child = getChildAt(index)
             trailing -= outerWidth(child)
-            if (stacked) place(child, trailing, metadataBaseline, metadataTop) else place(child, trailing)
+            place(child, trailing)
         }
     }
 
-    private fun place(child: View, logicalStart: Int, baseline: Int = textBaseline, lineTop: Int = paddingTop) {
+    private fun place(child: View, logicalStart: Int) {
         if (child.visibility == GONE) return
         val params = child.layoutParams as MarginLayoutParams
         val start = logicalStart + params.marginStart
@@ -728,8 +691,8 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         val title = getChildAt(2)
         val titleTop = textBaseline - title.baseline
         val y = when {
-            child.baseline >= 0 -> baseline - child.baseline
-            child.id == R.id.message_list_attachment -> lineTop
+            child.baseline >= 0 -> textBaseline - child.baseline
+            child.id == R.id.message_list_attachment -> paddingTop
             else -> titleTop + (title.measuredHeight - child.measuredHeight) / 2
         }
         child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)

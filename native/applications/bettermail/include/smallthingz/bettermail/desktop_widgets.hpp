@@ -16,7 +16,7 @@ public:
     MessageRow(QObject *parent, const Settings &prefs) : QStyledItemDelegate(parent), settings(prefs) {}
     QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const override {
         const int h = o.fontMetrics.lineSpacing();
-        return {0, (2 + settings.previewLines()) * (h + 1) + 2 * qMax(2, h / 5)};
+        return {0, 2 * (h + 1) + 2 * qMax(2, h / 5)};
     }
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         auto o = option;
@@ -37,7 +37,6 @@ public:
         const auto muted = o.palette.color(selected ? QPalette::HighlightedText : QPalette::PlaceholderText);
         auto visual = [&](QRect r) { return QStyle::visualRect(o.direction, o.rect, r); };
         p->setFont(o.font);
-        if (preview.isEmpty()) area.translate(0, settings.previewLines() * (h + 1) / 2);
         if (settings.avatars() && area.width() >= 15*h) {
             const QRect avatar = visual({area.left(), area.top(), 2*h, 2*h});
             p->setRenderHint(QPainter::Antialiasing);
@@ -56,25 +55,10 @@ public:
         auto row = [&](int n) { return QRect(area.left(), area.top()+n*(h+1), area.width(), h+1); };
         const int dateShare = settings.dateMode() == MailListPresentation::DateMode::Contextual ? 3 : 2;
         const int space = stamp.isEmpty() ? 0 : qMax(0, qMin(area.width()/dateShare, option.fontMetrics.horizontalAdvance(stamp)+2));
-        line(row(0).adjusted(0, 0, -(space ? space + h/2 : 0), 0), settings.senderFirst() ? sender : subject, ink);
+        line(row(0).adjusted(0, 0, -(space ? space + h/2 : 0), 0), sender, ink);
         p->setFont(option.font);
         if (space) line(row(0).adjusted(area.width()-space, 0, 0, 0), stamp, muted);
-        line(row(1), settings.senderFirst() ? subject : sender, ink);
-        if (settings.previewLines() && !preview.isEmpty() && area.width() > 0) {
-            QTextLayout text(preview, option.font);
-            QTextOption wrap;
-            wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            text.setTextOption(wrap);
-            text.beginLayout();
-            for (int i = 0; i < settings.previewLines(); ++i) {
-                auto segment = text.createLine();
-                if (!segment.isValid()) break;
-                segment.setLineWidth(area.width());
-                const auto length = i + 1 == settings.previewLines() ? -1 : segment.textLength();
-                line(row(2 + i), preview.mid(segment.textStart(), length).trimmed(), muted);
-            }
-            text.endLayout();
-        }
+        line(row(1), MailListPresentation::summary(subject, preview), ink);
         p->restore();
     }
 };

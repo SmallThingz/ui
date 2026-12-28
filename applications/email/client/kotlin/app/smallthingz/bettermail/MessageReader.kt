@@ -19,6 +19,9 @@ import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.MenuItem
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import kotlin.math.abs
 import android.view.View
 import android.webkit.WebResourceResponse
 import android.widget.ScrollView
@@ -322,6 +325,49 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         sourceJobsReady = true
         addView(plain)
         addView(header, -1, -2)
+    }
+
+    private val touchSlop = ViewConfiguration.get(ui).scaledTouchSlop
+    private var startX = 0f
+    private var startY = 0f
+    private var swipePage: JSONObject? = null
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.x
+                startY = event.y
+                val web = browser
+                swipePage = if (web != null && web.isVisible &&
+                    (web.canScrollHorizontally(-1) || web.canScrollHorizontally(1))) null else activePage()
+            }
+            MotionEvent.ACTION_MOVE -> if (swipePage != null) {
+                val dx = abs(event.x - startX)
+                val dy = abs(event.y - startY)
+                if (event.pointerCount != 1 || event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())
+                    swipePage = null
+                else if (maxOf(dx, dy) > touchSlop) {
+                    if (dx > 1.5f * dy) return true
+                    swipePage = null
+                }
+            }
+            else -> swipePage = null
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> swipePage = null
+            MotionEvent.ACTION_UP -> {
+                val page = swipePage
+                swipePage = null
+                val dx = event.x - startX
+                if (page != null && page === activePage() && abs(dx) >= dp(56) &&
+                    abs(dx) > 1.5f * abs(event.y - startY)) ui.stepMessage(if (dx < 0) 1 else -1)
+            }
+        }
+        return true
     }
 
     fun images() {
@@ -639,6 +685,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     // transition. Retire source receipts even if the reader is later shown
     // again with exactly that object. Modal sheets do not hide the reader.
     fun retireView() {
+        swipePage = null
         viewEpoch++
         retireResponsiveRequest()
         val oldForward=forwardJobs.retire()

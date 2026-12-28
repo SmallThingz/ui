@@ -19,8 +19,8 @@ import smallthingz.ui.components.*
 
 internal class MailSettings(context: Context) {
     private val store = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-    val previewLines get() = store.getInt("lines", 2).coerceIn(0, 5)
-    val senderAboveSubject get() = store.getBoolean("sender", false)
+    val previewLines get() = if (store.getBoolean("preview", store.getInt("lines", 1) > 0)) 1 else 0
+    val senderAboveSubject get() = true
     val pageOrder get() = MailPageOrder.entries.getOrElse(store.getInt("pageOrder", 0)) { MailPageOrder.Server }
     val left get() = store.getInt("left", if (store.getBoolean("swipe", true)) 4 else 0).coerceIn(0, 4)
     val right get() = store.getInt("right", if (store.getBoolean("swipe", true)) 2 else 0).coerceIn(0, 4)
@@ -102,9 +102,8 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
             group.row(item.title, item.detail, icon = glyph(Glyph.Devices), onClick = item.action)
         }
     } else {
-        choice("Preview lines", "lines", prefs.previewLines, (0..5).toList())
+        toggle("Show message preview", "preview", prefs.previewLines > 0)
         choice("Message text size", "font", prefs.fontPercent, listOf(80, 90, 100, 110, 125, 140, 160), "%")
-        toggle("Sender above subject", "sender", prefs.senderAboveSubject)
         val actions = listOf("None", "Mark read or unread", "Select", "Add or remove star", "Move to Trash")
         choice("Swipe left", "left", prefs.left, actions.indices.toList(), labels = actions)
         choice("Swipe right", "right", prefs.right, actions.indices.toList(), labels = actions)

@@ -30,7 +30,7 @@ class MessageListProjection {
     private fun scope(page: JSONObject): Scope? {
         if (page.optBoolean("unified")) return null
         val folderIndex = strictId(page.opt("folder")) ?: return null
-        val folder = strictKey(page.optJSONArray("folders")?.optJSONObject(folderIndex)?.opt("key"))
+        val folder = page.optJSONArray("folders")?.optJSONObject(folderIndex)?.opt("key") as? String
             ?: return null
         // The backend can emit the explicit draft owner or the cached account
         // tuple. Both contain host + user. A signed-in username alone cannot
@@ -42,6 +42,8 @@ class MessageListProjection {
         if ((page.has("draftOwner") && draft == null) || (page.has("owner") && cached == null) ||
             (draft != null && cached != null && draft != cached)) return null
         val owner = draft ?: cached ?: return null
+        // Maildir uses the empty relative path for its root Inbox.
+        if (folder.isBlank() && !(folder.isEmpty() && owner.host == "maildir")) return null
         return Scope(owner, folder)
     }
 
@@ -52,17 +54,34 @@ class MessageListProjection {
     private fun label(row: JSONObject, name: String) =
         if (row.isNull(name)) "" else row.optString(name)
 
-    private fun uniqueIdentities(rows: List<JSONObject>): Map<Int, String> {
+    private fun uniqueIdentities(page: JSONObject, rows: List<JSONObject>): Map<Int, Pair<Scope?, String>> {
+        val unified = page.optBoolean("unified")
+        val sources = page.optJSONArray("accountCounts")
+        fun identity(row: JSONObject, broad: Boolean = false): Pair<Scope?, String>? {
+            val key = if (broad) label(row, "key") else strictKey(row.opt("key")) ?: return null
+            if (!unified) return null to key
+            val index = strictId(row.opt("accountIndex")) ?: return null
+            val source = sources?.let { array ->
+                (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                    .singleOrNull { strictId(it.opt("index")) == index }
+            } ?: return null
+            val owner = source.optJSONObject("owner") ?: return null
+            val account = account(owner.opt("host"), owner.opt("user")) ?: return null
+            val folder = strictId(source.opt("folder")) ?: return null
+            if (folder != strictId(row.opt("folder"))) return null
+            val name = strictKey(source.optJSONArray("folders")?.optJSONObject(folder)?.opt("key")) ?: return null
+            return Scope(account, name) to key
+        }
         val pairs = rows.mapNotNull { row ->
             val id = strictId(row.opt("id"))
-            val key = strictKey(row.opt("key"))
+            val key = identity(row)
             if (id != null && key != null) id to key else null
         }
         // An incomplete or coercible malformed row still makes a repeated
         // ID or key ambiguous. Count both broad identity domains before
         // discarding invalid pairs; broad counts never authorize retention.
         val idCounts = rows.map { it.optInt("id", -1) }.filter { it >= 0 }.groupingBy { it }.eachCount()
-        val keyCounts = rows.map { label(it, "key") }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
+        val keyCounts = rows.mapNotNull { identity(it, broad = true) }.groupingBy { it }.eachCount()
         return pairs.filter { idCounts[it.first] == 1 && keyCounts[it.second] == 1 }.toMap()
     }
 
@@ -94,10 +113,11 @@ class MessageListProjection {
             val sameRefreshScope = oldPage != null && oldPage === refreshOrigin &&
                 scope(oldPage)?.let { it == scope(page) } == true &&
                 pageNumber(oldPage.opt("number"))?.let { it == pageNumber(page.opt("number")) } == true
-            val retain = selection.isNotEmpty() && !page.optBoolean("unified") &&
-                (samePage || sameWarmScope || sameRefreshScope)
+            val retain = selection.isNotEmpty() && if (page.optBoolean("unified"))
+                oldPage?.optBoolean("unified") == true
+            else samePage || sameWarmScope || sameRefreshScope
             val sourceRows = rows(page)
-            val oldIdentities = if (retain) uniqueIdentities(if (samePage) sourceRows else rows(oldPage!!))
+            val oldIdentities = if (retain) uniqueIdentities(oldPage!!, if (samePage) sourceRows else rows(oldPage))
                 else emptyMap()
             val selectedKeys = if (retain) {
                 val visibleOldIds = items.mapTo(hashSetOf()) { it.optInt("id", -1) }
@@ -110,7 +130,7 @@ class MessageListProjection {
             })
             selection.clear()
             if (selectedKeys.isNotEmpty()) {
-                val nextIdentities = if (samePage) oldIdentities else uniqueIdentities(sourceRows)
+                val nextIdentities = if (samePage) oldIdentities else uniqueIdentities(page, sourceRows)
                 for (row in items) {
                     val id = row.optInt("id", -1)
                     if (nextIdentities[id]?.let { it in selectedKeys } == true) selection.add(id)

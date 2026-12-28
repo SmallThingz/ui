@@ -50,6 +50,10 @@ inline QString dateTime(const QDateTime &stamp, DateMode mode, const QLocale &lo
 // Formatting occurs once per installed row or actual presentation preference
 // change, not on every paint. Raw sender address/name remain searchable even
 // when the other form is displayed.
+inline QString summary(const QString &subject, const QString &preview) {
+    const auto snippet = preview.simplified();
+    return snippet.isEmpty() ? subject : subject + QStringLiteral(" – ") + snippet;
+}
 inline void refresh(QListWidgetItem &item, bool names, DateMode mode, bool senderFirst,
     const QLocale &locale, const QDate &today) {
     const auto name = item.data(NameRole).toString();
@@ -65,7 +69,7 @@ inline void refresh(QListWidgetItem &item, bool names, DateMode mode, bool sende
     item.setData(SubjectRole, starred ? QStringLiteral("★  ") + subject : subject);
     item.setData(StampRole, stamp);
     const auto heading = senderFirst ? sender + "\n" + subject : subject + "\n" + sender;
-    const auto display = heading + "\n" + stamp + "\n" + preview;
+    const auto display = (senderFirst ? sender + "\n" + summary(subject, preview) : heading + "\n" + preview) + "\n" + stamp;
     QString searchable = display;
     if (!name.isEmpty() && name != sender) searchable += "\n" + name;
     if (!address.isEmpty() && address != sender) searchable += "\n" + address;

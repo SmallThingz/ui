@@ -83,11 +83,6 @@ class MainActivity : AppCompatActivity() {
     internal val toolbar by lazy { NativeMailToolbar(this) }
     private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar) }
     private val progressSlot by lazy { FrameLayout(this) }
-    private val progress by lazy {
-        NativeIndeterminateLinearProgress(this, palette.primary, palette.secondaryContainer,
-            resources.displayMetrics.density, AndroidUiFrameClock(android.view.Choreographer.getInstance()),
-            lifecycleScope) { readCachedAnimatorDurationScale(this) }.also { NativeForeground.bindProgress(it, palette.pageControls) }
-    }
     private val search by lazy { NativeSearchView(this).apply {
         queryHint = "Search this page"
         setOnQueryTextListener(object : NativeSearchView.OnQueryTextListener {
@@ -116,6 +111,11 @@ class MainActivity : AppCompatActivity() {
             if (authorizing) model.stopPolling() else accounts()
         }
     }
+    private fun startCompose(index: Int? = null) {
+        if (!inPage && editor == null && !model.reading)
+            model.composeFrom(index) { editor = Composer(this, it) }
+    }
+
     private val compose by lazy {
         val buttons = NativeUiAppearance.Default.buttons
         val recipe = buttons.tonal.copy(surface = buttons.largeRaisedIcon.surface)
@@ -124,11 +124,11 @@ class MainActivity : AppCompatActivity() {
                 val labels = model.accounts.value.toList()
                 val connected = labels.indices.filterNot { labels[it].endsWith(" · Sign in") }
                 if (connected.isEmpty()) accounts()
-                else if (connected.size == 1) model.composeFrom(connected.single())
+                else if (connected.size == 1) startCompose(connected.single())
                 else choose("Send from", connected.map { labels[it] }) { index ->
-                    if (model.accounts.value == labels) model.composeFrom(connected[index])
+                    if (model.accounts.value == labels) startCompose(connected[index])
                 }
-            } else model.send("compose")
+            } else startCompose()
         }.apply {
             setLeadingIcon(glyph(Glyph.Edit, palette.onPrimaryContainer))
             contentDescription = "Compose"
@@ -201,7 +201,7 @@ class MainActivity : AppCompatActivity() {
         window.setBackgroundDrawable(NativeUiAppearance.Default.backdrops.windowBackground(palette))
         root.background = NativeUiAppearance.Default.backdrops.pageBackground(palette)
         root.addView(toolbar)
-        root.addView(progressSlot, -1, dp(4))
+        root.addView(progressSlot, -1, 1)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         mailboxGesture.addView(list, FrameLayout.LayoutParams(-1, -1))
         mailboxGesture.addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -227,11 +227,12 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     while (true) {
-                        delay(60_000)
-                        if (hasWindowFocus() && !model.localDraftBusy.value && !model.signInInProgress &&
+                        delay(1_000)
+                        if (model.refreshDue() && hasWindowFocus() && !model.localDraftBusy.value && !model.signInInProgress &&
                             !list.isPressed && !mailboxGesture.touchActive && canRefreshMailbox()) refresh()
                     }
                 }
+                launch { model.hidden.collect { if (!inPage) render() } }
                 launch { model.page.collect {
                     // Projection owns exact-page replay and refresh identity checks.
                     if (it === model.page.value) render()
@@ -243,8 +244,7 @@ class MainActivity : AppCompatActivity() {
                 launch { model.accountCounts.collect { drawer.refreshAccountCounts() } }
                 launch { model.localDraftBusy.collect { busy -> editor?.enable(!busy) } }
                 launch { model.busy.collect { busy ->
-                    if (busy && progressSlot.childCount == 0) progressSlot.addView(progress, -1, -1)
-                    else if (!busy) progressSlot.removeAllViews()
+                    progressSlot.setBackgroundColor(if (busy && editor == null) palette.primary else android.graphics.Color.TRANSPARENT)
                     // Mailbox scrolling, local selection and settings do not
                     // need to become inert during a backend operation.
                     if (busy) mailboxGesture.cancelPull()
@@ -266,7 +266,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val feedback = PassiveNoticeOwnership()
-    internal fun notice(text: String) {
+    internal fun notice(text: String, undo: (() -> Unit)? = null) {
         val key = Any()
         // Register ownership before a coroutine can create its overlay. A
         // stale swipe/timeout cannot cancel or remove the replacement.
@@ -279,7 +279,16 @@ class MainActivity : AppCompatActivity() {
             }
             val host = NativeSwipeDismissLayout(this@MainActivity).apply {
                 addView(label, FrameLayout.LayoutParams(-1, -2))
-                // Passive notification: no Undo action or explicit close button.
+                if (undo != null) {
+                    label.setPaddingRelative(dp(18), dp(12), dp(110), dp(12))
+                    val button = NativeMaterialButtonView(this@MainActivity,
+                        NativeUiAppearance.Default.buttons.tonal, Density(this@MainActivity), actionFonts) {
+                        undo()
+                        feedback.dismiss(key)
+                    }
+                    button.bind("Undo", true, palette.buttonPalette)
+                    addView(button, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+                }
                 bindDismissal(key) { feedback.dismiss(key) }
             }
             try {
@@ -288,7 +297,7 @@ class MainActivity : AppCompatActivity() {
                 })
                 label.text = text
                 label.animate().alpha(1f).setDuration(150).start()
-                val timeout = if (android.os.Build.VERSION.SDK_INT >= 29)
+                val timeout = if (undo != null) 4300 else if (android.os.Build.VERSION.SDK_INT >= 29)
                     getSystemService(android.view.accessibility.AccessibilityManager::class.java)
                         ?.getRecommendedTimeoutMillis(4500, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT) ?: 4500
                 else 4500
@@ -342,10 +351,23 @@ class MainActivity : AppCompatActivity() {
     private fun refreshListProjection() {
         val labels = model.accounts.value.map { it.substringBefore(" · ") }
         val page = model.page.value
+        val first = list.firstVisiblePosition
+        val anchor = if (first > 0 && (model.refreshSelectionOrigin(page) != null || page.optBoolean("unified")))
+            rows.items.getOrNull(first) else null
+        val offset = list.getChildAt(0)?.top ?: 0
         if (rows.projection.update(page, model.filter, labels, rows.selection,
-                orderKey = mailSettings.pageOrder, refreshOrigin = model.refreshSelectionOrigin(page),
-                order = { orderMailPage(it, mailSettings.pageOrder) }))
+                orderKey = mailSettings.pageOrder to model.hidden.value, refreshOrigin = model.refreshSelectionOrigin(page),
+                order = { entries -> orderMailPage(entries.filterNot {
+                    (it.optInt("accountIndex", -1) to it.optString("key")) in model.hidden.value
+                }, mailSettings.pageOrder) })) {
             rows.notifyDataSetChanged()
+            if (anchor != null) {
+                val pos = rows.items.indexOfFirst {
+                    it.opt("key") == anchor.opt("key") && it.opt("accountIndex") == anchor.opt("accountIndex")
+                }
+                if (pos >= 0 && pos != first) list.setSelectionFromTop(pos, offset)
+            }
+        }
     }
 
     private fun updateSearchEmptyState() {
@@ -463,6 +485,11 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    internal fun afterTransfer() {
+        rows.selection.clear()
+        render()
+    }
+
     private fun render() {
         if (inPage) return
         val page = model.page.value
@@ -493,10 +520,13 @@ class MainActivity : AppCompatActivity() {
                 setOnMenuItemClickListener { handler(); true }
             }
         }
-        val actions by lazy { MailActions(this, page, folders) }
+        val selectedIndex = if (selecting) page.optJSONArray("rows")?.optJSONObject(rows.selection.first())?.optInt("accountIndex",-1) else null
+        val actionFolders = if (unified && selectedIndex != null)
+            model.source(page, selectedIndex)?.optJSONArray("folders")?.objects().orEmpty() else folders
+        val actions by lazy { MailActions(this, page, actionFolders) }
         fun destinations(entries: List<JSONObject>) {
-            if (folders.size > 1) action("Move to", if (selecting) Glyph.Folder else null) { actions.move(entries) }
-            if (folders.size > 1) action("Copy to") { actions.move(entries, copy = true) }
+            if (actionFolders.size > 1) action("Move to", if (selecting) Glyph.Folder else null) { actions.move(entries) }
+            if (actionFolders.size > 1) action("Copy to") { actions.move(entries, copy = true) }
             if (actions.canArchive) action("Archive") { actions.archive(entries) }
             if (actions.canSpam) action("Move to spam") { actions.spam(entries) }
         }
@@ -528,7 +558,7 @@ class MainActivity : AppCompatActivity() {
                 if (admitReaderAction(page, row)) model.send("star", row.getInt("id"))
             }
             if (page.optBoolean("trash")) action("Trash", Glyph.Delete) {
-                actions.trash(listOf(row), row.getInt("id"))
+                actions.trash(listOf(row))
             }
             if (page.optJSONArray("files")?.length() ?: 0 > 0) {
                 toolbar.menu.add(0, actionId++, 0, "Attachments").apply {
@@ -668,6 +698,23 @@ class MainActivity : AppCompatActivity() {
 
     internal fun attachments(page: JSONObject) = documents.show(page)
 
+    internal fun stepMessage(delta: Int) {
+        val page = model.page.value
+        if (!model.reading || inPage || editor != null) return
+        val current = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected",-1)) ?: return
+        if (model.stepUnified(current.getString("key"), rows.projection.items, delta)) return
+        val ordered = orderMailPage(page.getJSONArray("rows").objects().filterNot {
+            (-1 to it.optString("key")) in model.hidden.value
+        }.filter {
+            model.filter.isBlank() || it.label("sender").contains(model.filter,true) ||
+                it.label("subject").contains(model.filter,true) || it.label("preview").contains(model.filter,true)
+        }, mailSettings.pageOrder)
+        val index = ordered.indexOfFirst { it === current }
+        if (index < 0) return
+        val next = ordered.getOrNull(index + delta) ?: return
+        model.send("read", next.getInt("id"))
+    }
+
     private fun reader() = web ?: MessageReader(this).also {
         it.isVisible = false
         content.addView(it)
@@ -681,7 +728,7 @@ class MainActivity : AppCompatActivity() {
     private fun canRefreshMailbox(): Boolean {
         val page = model.page.value
         return !inPage && editor == null && !model.reading && !model.searching &&
-            rows.selection.isEmpty() && !authorizing && !model.busy.value &&
+            !authorizing && !model.busy.value &&
             (page.optBoolean("unified") || page.optJSONArray("folders")?.optJSONObject(page.optInt("folder", -1)) != null)
     }
 
