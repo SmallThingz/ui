@@ -3878,11 +3878,17 @@ public:
             const auto thumb=part(QStyle::SC_ScrollBarSlider);
             if((vertical?thumb.bottom():thumb.right())!=(vertical?bar.rect().bottom():bar.rect().right()))return false;
             bar.setLayoutDirection(Qt::RightToLeft);
+            // The actual RTL horizontal style now mirrors its logical
+            // geometry. Sample the current painted/hit thumb, not the stale
+            // LTR rectangle obtained before changing layout direction.
+            const auto rtlThumb=part(QStyle::SC_ScrollBarSlider);
+            if(rtlThumb!=QStyle::visualRect(Qt::RightToLeft,bar.rect(),thumb))return false;
+            {auto o=option();if(style->hitTestComplexControl(QStyle::CC_ScrollBar,&o,rtlThumb.center(),&bar)!=QStyle::SC_ScrollBarSlider)return false;}
             for(bool dark:{false,true}){
                 auto o=option();o.state=QStyle::State_Enabled;o.palette.setColor(QPalette::Window,dark?QColor(25,26,27):QColor(245,246,247));o.palette.setColor(QPalette::Text,dark?QColor(245,246,247):QColor(25,26,27));o.palette.setColor(QPalette::Mid,QColor(120,130,140));
                 const qreal dpr=bar.devicePixelRatioF();QImage image(bar.size()*dpr,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                 {QPainter p(&image);style->drawComplexControl(QStyle::CC_ScrollBar,&o,&p,&bar);}
-                const auto center=thumb.center();const QPoint c(qBound(0,int((center.x()+.5)*dpr),image.width()-1),qBound(0,int((center.y()+.5)*dpr),image.height()-1));
+                const auto center=rtlThumb.center();const QPoint c(qBound(0,int((center.x()+.5)*dpr),image.width()-1),qBound(0,int((center.y()+.5)*dpr),image.height()-1));
                 const auto a=vertical?image.pixelColor(0,c.y()):image.pixelColor(c.x(),0),b=vertical?image.pixelColor(image.width()-1,c.y()):image.pixelColor(c.x(),image.height()-1);
                 if(a==b||a==o.palette.color(QPalette::Window)||b==o.palette.color(QPalette::Window))return false;
             }
