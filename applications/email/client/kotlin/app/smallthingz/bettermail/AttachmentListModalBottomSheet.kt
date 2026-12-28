@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,15 +91,30 @@ internal class ReaderDocuments(private val ui: MainActivity) {
         val recipe = appearance.groupSurfaces.settingsGroup
         val body = recipe.create(ui).apply { recipe.bind(this, ui.palette) }
         val buttons = mutableListOf<NativeMaterialButtonView>()
+        val rows = mutableListOf<NativeSettingsRow>()
+        var observation: Job? = null
         val sheet = MailSheet(ui).setTitle("Attachments").setView(body)
-            .setOnDismissListener { buttons.forEach { it.close() } }
+            .setOnDismissListener {
+                observation?.cancel()
+                buttons.forEach { it.close() }
+            }
         val density = theme.textDensity
         val fonts = theme.sharedFontResolver
         fun act(action: () -> Unit) {
-            if (!model.busy.value && model.page.value === page) {
+            if (model.page.value !== page) {
+                sheet.dismiss()
+                ui.notice("Message changed. Reopen attachments.")
+            } else if (model.busy.value) {
+                ui.notice("Mail operation in progress. Try again when it finishes.")
+            } else {
                 sheet.dismiss()
                 action()
             }
+        }
+        fun bindEnabled(enabled: Boolean) {
+            rows.forEach { it.isEnabled = enabled }
+            buttons.forEach { it.bind("", enabled, ui.palette.buttonPalette) }
+            sheet.setPositiveEnabled(enabled)
         }
         for (part in parts) {
             val name = part.getString("name")
@@ -110,15 +127,27 @@ internal class ReaderDocuments(private val ui: MainActivity) {
             button.setLeadingIcon(ui.glyph(Glyph.Save))
             button.bind("", true, ui.palette.buttonPalette)
             buttons += button
+            rows += row
             row.setAccessory(NativeButtonTouchTarget(button))
             body.addRow(row, NativeGroupLayout.LayoutParams(-1, -2))
         }
         if (parts.size > 1) sheet.setPositiveButton("Save all") { _, _ ->
-            if (model.page.value === page) {
+            act {
                 model.downloads = parts
                 folder.launch(null)
             }
         }
+        if (model.page.value !== page) return
+        bindEnabled(!model.busy.value)
         sheet.show()
+        observation = ui.lifecycleScope.launch {
+            combine(model.page, model.busy) { selected, busy -> (selected === page) to busy }
+                .collect { (current, busy) ->
+                    if (!current) {
+                        sheet.dismiss()
+                        ui.notice("Message changed. Reopen attachments.")
+                    } else bindEnabled(!busy)
+                }
+        }
     }
 }

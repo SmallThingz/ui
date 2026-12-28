@@ -23,6 +23,8 @@ internal class MailSheet(private val owner: MainActivity) {
     private var choices: Array<String>? = null
     private var pick: SheetAction? = null
     private var positive: String? = null
+    private var positiveEnabled = true
+    private var bindPositiveEnabled: ((Boolean) -> Unit)? = null
     private var negative: String? = null
     private var confirm: (() -> Unit)? = null
     private var cancel: (() -> Unit)? = null
@@ -40,6 +42,12 @@ internal class MailSheet(private val owner: MainActivity) {
     fun setPositiveButton(label: String, action: SheetAction?) = apply {
         positive = label
         confirm = { finish { action?.invoke(this, -1) } }
+    }
+    fun setPositiveEnabled(enabled: Boolean) = apply {
+        if (positiveEnabled != enabled) {
+            positiveEnabled = enabled
+            bindPositiveEnabled?.invoke(enabled)
+        }
     }
     fun setNegativeButton(label: String, action: SheetAction?) = apply {
         negative = label
@@ -107,12 +115,15 @@ internal class MailSheet(private val owner: MainActivity) {
                 else -> MaterialRoundedIcon.Close
             }
             val button = NativeMaterialButtonView(host.context, recipe.forDialogAction(), density, fonts) {
-                if (host.acceptsContentActions) click?.invoke()
+                if (host.acceptsContentActions && (!primary || positiveEnabled)) click?.invoke()
             }
             button.filterTouchesWhenObscured = true
             button.setLeadingIcon(MaterialRoundedIconDrawable(symbol, density.density, colors.onSurface))
-            button.bind(label, true, if (destructive) colors.buttonPalette.copy(
-                accent = colors.error, onAccent = colors.onError) else colors.buttonPalette)
+            val buttonPalette = if (destructive) colors.buttonPalette.copy(
+                accent = colors.error, onAccent = colors.onError) else colors.buttonPalette
+            fun bindEnabled(enabled: Boolean) = button.bind(label, enabled, buttonPalette)
+            if (primary) bindPositiveEnabled = ::bindEnabled
+            bindEnabled(!primary || positiveEnabled)
             leases += button
             return NativeButtonTouchTarget(button)
         }
@@ -128,6 +139,7 @@ internal class MailSheet(private val owner: MainActivity) {
         }
         host.setOnDismissListener {
             sheet = null
+            bindPositiveEnabled = null
             leases.asReversed().forEach { it.close() }
             onDismiss?.invoke(this)
         }
