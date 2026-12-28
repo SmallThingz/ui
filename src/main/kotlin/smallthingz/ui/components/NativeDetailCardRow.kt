@@ -12,6 +12,7 @@ import smallthingz.ui.text.view.NativeMergedRowRole
 import smallthingz.ui.text.view.ParagraphView
 import smallthingz.ui.unit.Density
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Geometry for related detail cards, including the compact and stacked text fallbacks. */
@@ -172,21 +173,31 @@ open class NativeDetailCardRow(
         val width = MeasureSpec.getSize(widthMeasureSpec)
         rowPadding = dp(style.paddingDp)
         rowGap = dp(style.gapDp)
-        val markerSize = dp(style.markerSizeDp)
-        val trailWidth = dp(trailingWidthDp)
-        val trailHeight = dp(trailingHeightDp)
+        val desiredMarker = dp(style.markerSizeDp)
+        val desiredTrailWidth = dp(trailingWidthDp)
+        val desiredTrailHeight = dp(trailingHeightDp)
         val titleWidth = title.maxIntrinsicTextWidth()
-        var textWidth = (width - rowPadding * 2 - markerSize - trailWidth - rowGap * 2).coerceAtLeast(0)
+        var textWidth = (width - rowPadding * 2 - desiredMarker - desiredTrailWidth - rowGap * 2).coerceAtLeast(0)
         // Keep released geometry while it fits; narrow or enlarged text gets space, not a smaller font.
         if (titleWidth > textWidth) {
             rowPadding = dp(style.compactPaddingDp)
             rowGap = dp(style.compactGapDp)
-            textWidth = (width - rowPadding * 2 - markerSize - trailWidth - rowGap * 2).coerceAtLeast(0)
         }
-        stackedText = titleWidth > textWidth
-        stackedHeader = stackedText && width - rowPadding * 2 < markerSize + trailWidth + rowGap
+        // Stacking removes horizontal competition but each control still
+        // has to fit on its own row. Sacrifice decorative side padding
+        // before constraining the actual marker or trailing control.
+        val largestControl = max(desiredMarker, desiredTrailWidth)
+        if (width - rowPadding * 2 < largestControl)
+            rowPadding = min(rowPadding, ((width - largestControl) / 2).coerceAtLeast(0))
+        val innerWidth = (width - rowPadding * 2).coerceAtLeast(0)
+        val markerSize = min(desiredMarker, innerWidth)
+        val trailWidth = min(desiredTrailWidth, innerWidth)
+        val trailHeight = if (trailWidth < desiredTrailWidth) min(desiredTrailHeight, innerWidth) else desiredTrailHeight
+        textWidth = (innerWidth - markerSize - trailWidth - rowGap * 2).coerceAtLeast(0)
+        stackedHeader = innerWidth < markerSize + trailWidth + rowGap
+        stackedText = titleWidth > textWidth || stackedHeader
         headerHeight = if (stackedHeader) markerSize + rowGap + trailHeight else max(markerSize, trailHeight)
-        if (stackedText) textWidth = (width - rowPadding * 2).coerceAtLeast(0)
+        if (stackedText) textWidth = innerWidth
         marker.view.measure(cardExact(markerSize), cardExact(markerSize))
         trailing.measure(cardExact(trailWidth), cardExact(trailHeight))
         title.measure(cardAtMost(textWidth), cardUnspecified())
