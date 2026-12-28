@@ -82,6 +82,10 @@ class MainActivity : AppCompatActivity() {
     internal val toolbar by lazy { NativeMailToolbar(this) }
     private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar, controls) }
     private val progressSlot by lazy { FrameLayout(this) }
+    // The retained search menu item is only transferable to an exact
+    // refresh successor of its mailbox page. No previous payload is kept
+    // alive solely to retain its search field.
+    private var searchMenuPage: java.lang.ref.WeakReference<JSONObject>? = null
     private val search by lazy { NativeSearchView(this).apply {
         queryHint = "Search this page"
         setOnQueryTextListener(object : NativeSearchView.OnQueryTextListener {
@@ -473,6 +477,7 @@ class MainActivity : AppCompatActivity() {
         drawer.close()
         drawer.bind(null, null)
         toolbar.collapseActionView()
+        searchMenuPage = null
         toolbar.setMailboxActions()
         toolbar.menu.clear()
         toolbar.setHeadingView(null)
@@ -569,7 +574,28 @@ class MainActivity : AppCompatActivity() {
         val selecting = rows.selection.isNotEmpty()
         back.isEnabled = reading || selecting || model.searching
         if (reading || !mailbox) toolbar.setMailboxActions()
-        toolbar.menu.clear()
+        val previousSearchPage = searchMenuPage?.get()
+        val previousSearchItem = toolbar.menu.findItem(99)
+        val retainedSearch = previousSearchItem?.takeIf { item ->
+            mailbox && !reading && !selecting && model.searching && item.isActionViewExpanded &&
+                item.actionView === search && previousSearchPage != null &&
+                (previousSearchPage === page || model.refreshSelectionOrigin(page) === previousSearchPage)
+        }
+        if (retainedSearch != null) {
+            // Menu.clear collapses the framework action view and destroys its
+            // query even when the exact mailbox did not change. Retain only
+            // this local search owner; every page-bound command is rebuilt.
+            for (index in toolbar.menu.size() - 1 downTo 0) {
+                val item = toolbar.menu.getItem(index)
+                if (item !== retainedSearch) toolbar.menu.removeItem(item.itemId)
+            }
+        } else {
+            // Retire a real old owner through its ordinary collapse listener;
+            // Menu.clear alone bypasses it and can reopen an empty search.
+            if (previousSearchItem?.isActionViewExpanded == true) previousSearchItem.collapseActionView()
+            searchMenuPage = null
+            toolbar.menu.clear()
+        }
         if (reading || selecting || !mailbox) drawer.bind(null, null)
         toolbar.setHeadingView(if (reading) reader().senderHeading else null)
         if (unified) toolbar.setHeading("Unified Inbox")
@@ -654,7 +680,7 @@ class MainActivity : AppCompatActivity() {
                 toolbar.setNavigationIcon(R.drawable.ic_menu)
                 toolbar.navigationContentDescription = "Accounts"
                 toolbar.setNavigationOnClickListener { accounts() }
-                toolbar.menu.add(0, 99, 0, "Search").apply {
+                if (retainedSearch == null) toolbar.menu.add(0, 99, 0, "Search").apply {
                     setIcon(R.drawable.ic_search)
                     setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM or android.view.MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW)
                     actionView = search
@@ -671,6 +697,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     })
                 }
+                if (searchMenuPage?.get() !== page) searchMenuPage = java.lang.ref.WeakReference(page)
                 val pageSortId = actionId++
                 toolbar.menu.add(0, pageSortId, 0, "Sort this page").apply {
                     setIcon(MailUi.drawable.ic_filter_list)
@@ -730,7 +757,8 @@ class MainActivity : AppCompatActivity() {
         if (!reading && web?.isVisible == true) web?.clear()
         web?.isVisible = reading
         list.isVisible = !reading && mailbox
-        if (model.searching && !selecting && !reading) toolbar.menu.findItem(99)?.expandActionView()
+        if (model.searching && !selecting && !reading)
+            toolbar.menu.findItem(99)?.takeUnless { it.isActionViewExpanded }?.expandActionView()
         val restoring = !mailbox && model.busy.value && !authorizing
         compose.isVisible = mailbox && !authorizing && !reading && !selecting && !model.searching
         if (mailbox) updateMailboxEmptyState(reading)
