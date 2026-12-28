@@ -41,6 +41,7 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
     private val icon=when(label) {
         "Settings" -> MaterialRoundedIcon.Settings
         "Back" -> MaterialRoundedIcon.ArrowBack
+        "Clear search" -> MaterialRoundedIcon.Close
         "Undo" -> MaterialRoundedIcon.Undo
         "Done" -> MaterialRoundedIcon.Check
         "Centeral" -> MaterialRoundedIcon.Devices
@@ -88,7 +89,7 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
         processing=level!=null && level<0
         if(level==null)waveform=null
         else if(!processing){
-            val bars=waveform ?: FloatArray(23).also {waveform=it}
+            val bars=waveform ?: FloatArray(43).also {waveform=it}
             bars.copyInto(bars,0,1)
             bars[bars.lastIndex]=level.coerceIn(0f,1f)
         }
@@ -97,25 +98,37 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
     override fun onDraw(canvas:Canvas) {
         if(processing || waveform!=null){
             val y=height*.5f
-            val span=min(width*.88f,context.dp(112).toFloat())
+            val d=resources.displayMetrics.density
+            val span=min(width-12*d,340*d).coerceAtLeast(0f)
             val start=(width-span)*.5f
-            pen.strokeWidth=context.dp(2).toFloat()
+            val t=(android.os.SystemClock.uptimeMillis()%1200)/1200f
             pen.color=ui.ink
+            pen.style=Paint.Style.STROKE
+            pen.strokeWidth=2*d
             if(processing){
-                pen.color=ui.line
-                canvas.drawLine(start,y,start+span,y,pen)
-                val phase=(android.os.SystemClock.uptimeMillis()%1200)*PI/600
-                val x=start+span*.36f*(1-cos(phase).toFloat())
+                val end=start+span
+                pen.color=ui.muted
+                canvas.drawLine(start,y,end,y,pen)
+                val x=start+span*.36f*(1-cos(2*PI*t).toFloat())
+                pen.strokeWidth=4*d
                 pen.color=ui.ink
                 canvas.drawLine(x,y,x+span*.28f,y,pen)
-                postInvalidateOnAnimation()
             }else waveform?.let { bars->
+                canvas.save()
+                canvas.translate(start,y-12*d)
+                canvas.scale(d,d)
+                canvas.drawPath(lines.getValue("Voice"),pen.apply {strokeWidth=2f})
+                canvas.restore()
+                val step=(span-34*d)/bars.lastIndex
+                pen.strokeWidth=min(3*d,step*.58f).coerceAtLeast(1f)
                 bars.forEachIndexed {i,level->
-                    val x=start+span*i/bars.lastIndex
-                    val h=y*(.07f+.58f*level)
+                    val x=start+34*d+step*i
+                    val pulse=(1+cos(2*PI*(t-i/12f)).toFloat())*.5f
+                    val h=y*(.09f+.12f*pulse+.56f*sqrt(level))
                     canvas.drawLine(x,y-h,x,y+h,pen)
                 }
             }
+            postInvalidateOnAnimation()
             return
         }
         icon?.let {

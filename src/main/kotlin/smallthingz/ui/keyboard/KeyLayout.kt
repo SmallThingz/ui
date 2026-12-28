@@ -9,7 +9,7 @@ data class ClipboardPanel(
     val values:List<String>, val current:String, val remote:Boolean,
     val linked:Boolean, val newer:Boolean, val older:Boolean,
     val select:(Boolean)->Unit, val transfer:(String)->Unit,
-    val clear:()->Unit, val page:(Int)->Unit
+    val page:(Int)->Unit
 )
 
 class KeyLayout(
@@ -18,10 +18,9 @@ class KeyLayout(
     private val predict:Boolean, private val action:String, private val choices:MutableList<Face>,
     private val onLetter:(Face)->Unit, private val press:(String)->Unit, private val insert:(String)->Unit,
     private val move:(Int)->Unit, private val accept:(Int)->Unit, private val commit:(String)->Unit,
-    private val clipboard:()->ClipboardPanel, private val redraw:()->Unit
+    private val clipboard:()->ClipboardPanel
 ) {
     private val ui=board.ui
-    private val prefs=ui.ctx.getSharedPreferences("keyboard",0)
     private fun dp(n:Int)=ui.ctx.dp(n)
     private val extra get()=if(numbers) (h*.8f).roundToInt() else 0
     private fun row(height:Int=h)=LinearLayout(ui.ctx).also {board.addView(it,-1,height)}
@@ -32,7 +31,7 @@ class KeyLayout(
         board.attach(k,{press(label)},insert,move)
         slot(k,w)
     }
-    fun toolbar(resizing:Boolean,baseHeight:Int,resize:(Float)->Int,done:()->Unit) {
+    fun toolbar(mode:String,resizing:Boolean,baseHeight:Int,resize:(Float)->Int,done:()->Unit) {
         if(resizing) {
             val grip=board.resizeBar(baseHeight,h,if(numbers)4.8f else 4f,{scale ->
                 h=resize(scale)
@@ -49,7 +48,7 @@ class KeyLayout(
                 key(name,flat=true)
                 getChildAt(childCount-1).layoutParams=LinearLayout.LayoutParams(dp(32),-1)
             }
-            side("Tools")
+            side(if(mode=="Tools")"Back" else "Tools")
             repeat(3) { i ->
                 val v=Face(ui,"",flat=true)
                 v.setOnClickListener {accept(i)}
@@ -69,12 +68,18 @@ class KeyLayout(
             val clips=ui.column()
             val scroll=ScrollView(ui.ctx)
             scroll.addView(clips)
-            row(h).apply {
-                key("Back",flat=true)
-                slot(ui.selector(listOf("Phone","DC"),if(dcView) 1 else 0){n->data.select(n==1)},3f)
+            row(dp(if(wide)34 else 42)).apply {
+                fun side(name:String,action:()->Unit){
+                    addView(Face(ui,name,flat=true).apply {setOnClickListener {action()}},dp(36),-1)
+                }
+                side("Back"){press("Back")}
+                if(dcView && data.newer)side("Left"){data.page(-1)}
+                slot(ui.selector(listOf("Phone","DC"),if(dcView)1 else 0){data.select(it==1)})
+                if(dcView && data.older)side("Right"){data.page(1)}
                 key("Delete",flat=true)
+                getChildAt(childCount-1).layoutParams=LinearLayout.LayoutParams(dp(36),-1)
             }
-            board.addView(scroll,-1,h*2+extra)
+            board.addView(scroll,-1,h*4+extra)
             if(dcView && !data.linked) clips.addView(ui.key("Centeral offline",false,15){press("Settings")},-1,h)
             else if(items.isEmpty()) clips.addView(ui.key("No recent text",false,15){},-1,h)
             for(text in items) {
@@ -83,38 +88,16 @@ class KeyLayout(
                 line.slot(ui.key(text.replace('\n',' '),false,15) {
                     commit(text);press("Back")
                 }.apply { setPadding(dp(12),0,dp(8),0); gravity=Gravity.CENTER_VERTICAL; if(text==now) typeface=android.graphics.Typeface.DEFAULT_BOLD },3.2f)
-                line.slot(ui.key(if(dcView)"To phone" else "To DC",false,13){data.transfer(text)})
-            }
-            row().apply {
-                key("ABC",special=true)
-                if(dcView && data.newer) slot(ui.key("Newer",false,13){data.page(-1)})
-                if(dcView && data.older) slot(ui.key("Older",false,13){data.page(1)})
-                slot(ui.key("Clear",false,14){data.clear()})
-                key("Settings",1.3f,special=true)
+                line.addView(Face(ui,"Centeral",flat=true).apply {
+                    contentDescription=if(dcView)"To phone" else "To DC"
+                    setOnClickListener {data.transfer(text)}
+                },dp(42),-1)
             }
         } else if(mode=="Emoji") {
-            val tabs=listOf("Faces","Hands","Things","Signs")
-            val groups=listOf(
-                "😀 😃 😄 😁 😆 🥹 😅 😂 🤣 🥲 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😋 😛 😜 🤪 🤨 🧐 🤓 😎 🥳 😏 😒 😔 😢 😭 😡 🤯 🥺 😬 😴 🤔 🙄 😳 🤗 🫠 🫡 🤭 🤫 🫣 💀",
-                "👋 🤚 ✌️ 👍 👎 👌 🤌 🤏 🤞 🫶 👏 🙌 🙏 🤝 💪 ✊ 👊 👈 👉 👆 👇 ☝️ 🤙 🖐️ 🫵 🫰 🤘 🤟 💅 👀 🧠 🫂",
-                "🔥 ❤️ 💔 💕 💯 💫 ⭐ ✨ 🌙 ☀️ 🌈 🌊 🌸 🌻 🐶 🐱 🐻 🦊 🦋 🍕 🍔 🍟 🍰 ☕ 🥂 🎉 🎂 🎵 🎮 🚀 🚗 ✈️",
-                "✔️ ❌ ❗ ❓ ‼️ ❣️ 🖤 🤍 💙 💜 💛 🧡 🩷 🩶 🔴 🔵 🟡 ⚪ ⚫ ✖️ ➕ ➖ ➗ ♾️ ➡️ ⬅️ ⬆️ ⬇️ ©️ ®️ ™️ ⚡")
-            val group=prefs.getInt("emoji",0)
-            row().apply {
-                key("Back",flat=true)
-                tabs.forEachIndexed {i,s->slot(ui.key(s,group==i,14){prefs.edit().putInt("emoji",i).apply();redraw()})}
-                key("Delete",special=true)
-            }
-            val grid=ui.column()
-            val scroll=ScrollView(ui.ctx);scroll.addView(grid);board.addView(scroll,-1,h*3+extra)
-            for(values in groups[group].split(" ").chunked(8)) {
-                val line=LinearLayout(ui.ctx);grid.addView(line,-1,h)
-                for(value in values) line.slot(ui.key(value,false,23){commit(value)})
-                repeat(8-values.size){line.slot(Space(ui.ctx))}
-            }
+            board.addView(emojiGrid(ui,dp(if(wide)34 else 42),4*h+extra,commit,{press("Back")},{press("Delete")}),-1,-2)
         } else for(labels in listOf(listOf("Voice","Emoji","Paste","Hide"),listOf("Undo","Redo","Left","Right"),
-            listOf(if(floating)"Dock" else "Float","Resize","Picker","Settings"),listOf("ABC","Space","Delete"))) {
-            row(h+extra/4+if(labels.first()=="ABC") extra%4 else 0).apply {for(s in labels) if(!secret || s !in listOf("Clipboard","Voice","Emoji","Paste")) key(s,special=true)}
+            listOf(if(floating)"Dock" else "Float","Resize","Picker","Settings"),listOf("Space","Delete"))) {
+            row(h+extra/4+if(labels.first()=="Space") extra%4 else 0).apply {for(s in labels) if(!secret || s !in listOf("Clipboard","Voice","Emoji","Paste")) key(s,special=true)}
         }
     }
     fun keys(mode:String,variant:Int) {
