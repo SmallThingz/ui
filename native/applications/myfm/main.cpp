@@ -4277,6 +4277,25 @@ public:
   const auto trashFolder=plan["trashFolder"].toString();
   if(!trashFolder.isEmpty()&&(initial!=trashPath||kind!="sidebar"||trashFolder.contains('/')||trashFolder=="."||trashFolder=="..")){qApp->exit(93);return;}
   const auto tag=plan["tag"].toString(),dropProof=plan["dropProof"].toString();
+  const auto usageObservation=plan["usageObservation"].toString();const auto usageNames=plan["usageNames"].toArray();
+  if(!usageObservation.isEmpty()){
+   const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();const QFileInfo proof(usageObservation);
+   if(fixture.isEmpty()||!proof.isAbsolute()||!QDir(proof.absolutePath()).canonicalPath().startsWith(fixture+"/")||proof.exists()||proof.isSymLink()||usageNames.size()>16){qApp->exit(93);return;}
+   // Read-only observation of real usage-model geometry/selection. The
+   // private compositor sends all actual user input; never set model state.
+   auto*observer=new QTimer(this);observer->setInterval(35);connect(observer,&QTimer::timeout,this,[this,usageObservation,usageNames]{
+    auto*panel=activeUsage();auto*table=panel?qobject_cast<QTreeView*>(panel->view()):nullptr;if(!table||!table->isVisible())return;
+    auto*proxy=qobject_cast<QSortFilterProxyModel*>(table->model());auto*rows=proxy?dynamic_cast<UsageRows*>(proxy->sourceModel()):nullptr;if(!rows)return;
+    auto token=[&](const QModelIndex&i){const auto*r=rows->at(proxy->mapToSource(i).row());return r?QString::number(r->node):QString();};
+    QJsonArray selected;for(auto i:table->selectionModel()->selectedRows(0))selected.append(token(i));
+    QJsonObject points,tokens;for(const auto&value:usageNames){const auto name=value.toString();auto found=proxy->match(proxy->index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);if(found.isEmpty())continue;
+     const auto i=found.first();tokens.insert(name,token(i));const auto rect=table->visualRect(i);if(!rect.isValid()||!table->viewport()->rect().contains(rect.center()))continue;
+     const auto position=table->viewport()->mapTo(this,rect.center());points.insert(name,QJsonArray{position.x(),position.y()});}
+    const auto top=table->indexAt(QPoint(1,1));const auto scrollbar=table->verticalScrollBar();const auto scrollOrigin=scrollbar->mapTo(this,QPoint());
+    const auto data=QJsonDocument(QJsonObject{{"width",width()},{"height",height()},{"path",panel->location()},{"live",panel->liveProjection()},{"count",proxy->rowCount()},{"selected",selected},{"current",token(table->currentIndex())},{"top",token(top)},{"vertical",scrollbar->value()},{"maximum",scrollbar->maximum()},{"scrollbar",QJsonArray{scrollOrigin.x(),scrollOrigin.y(),scrollbar->width(),scrollbar->height()}},{"points",points},{"tokens",tokens}}).toJson(QJsonDocument::Compact);
+    QFile before(usageObservation);if(before.open(QIODevice::ReadOnly)&&before.readAll()==data)return;before.close();QSaveFile out(usageObservation);if(!out.open(QIODevice::WriteOnly)||out.write(data)!=data.size()||!out.commit())qApp->exit(93);
+   });observer->start();
+  }
   const auto choiceReady=plan["choiceReady"].toString();
   QPointer<PrivateDropChoiceObservation> choiceObserver;
   if(!choiceReady.isEmpty()){

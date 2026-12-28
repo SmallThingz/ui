@@ -5,6 +5,9 @@
 #include "compact_switch.hpp"
 #include "usage_session.hpp"
 #include <algorithm>
+#include <optional>
+#include <utility>
+#include <QBitArray>
 
 class UsageRows final:public QAbstractTableModel{
 public:
@@ -15,6 +18,7 @@ public:
  QVariant headerData(int c,Qt::Orientation o,int role)const override{if(o==Qt::Horizontal&&role==Qt::DisplayRole)return QStringList{"Name","Size","Share","Items","Errors"}.value(c);return {};}
  quint64 total()const{return apparentMode?apparentTotal:allocatedTotal;}
  const Row*at(int i)const{return i>=0&&i<rows.size()?&rows[i]:nullptr;}
+ QModelIndex byToken(quint64 token,int column=0)const{auto i=indices.constFind(token);return i==indices.cend()?QModelIndex():index(*i,column);}
  quint64 amount(const Row&r)const{return apparentMode?r.apparent:r.allocated;}
  QVariant data(const QModelIndex&i,int role)const override{
   if(!i.isValid())return {};const auto*r=at(i.row());if(!r)return {};const auto n=amount(*r);const int c=i.column();
@@ -53,15 +57,18 @@ public:
   auto*l=new QVBoxLayout(this);l->setContentsMargins(0,0,0,0);l->setSpacing(0);auto*bar=new QWidget;auto*controls=new QHBoxLayout(bar);controls->setContentsMargins(8,4,8,4);controls->setSpacing(5);
   pause=button("media-playback-pause","Pause scan");stop=button("media-playback-stop","Stop scan");pause->setObjectName("usagePause");stop->setObjectName("usageStop");auto*refresh=button("view-refresh","Refresh analysis");controls->addWidget(pause);controls->addWidget(stop);controls->addWidget(refresh);mode=new QComboBox;mode->setObjectName("usageScope");mode->addItems({"This filesystem","Include mounted folders"});mode->setToolTip("Filesystem scope");controls->addWidget(mode);auto*apparent=new CompactSwitch("Apparent size");apparent->setObjectName("usageApparent");controls->addWidget(apparent);controls->addStretch();summary=new QLabel("Choose a location");summary->setObjectName("usageSummary");controls->addWidget(summary);l->addWidget(bar);
   pages=new QStackedWidget;auto*empty=new QWidget;auto*el=new QVBoxLayout(empty);el->addStretch();auto*title=new QLabel("Disk usage");auto font=title->font();font.setPointSizeF(font.pointSizeF()+3);font.setBold(true);title->setFont(font);title->setAlignment(Qt::AlignHCenter);el->addWidget(title);auto*hint=new QLabel("Choose a folder or drive from Places");hint->setAlignment(Qt::AlignHCenter);el->addWidget(hint);auto*choose=new QPushButton(themed("folder-open"),"Choose Folder…");el->addWidget(choose,0,Qt::AlignHCenter);el->addStretch();pages->addWidget(empty);
-  table=new SelectionBandTree;ThinScrollStyle::install(table);table->setObjectName("usageTree");table->setRootIsDecorated(false);table->setUniformRowHeights(true);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::ExtendedSelection);table->setSortingEnabled(true);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setContextMenuPolicy(Qt::CustomContextMenu);table->setItemDelegate(new UsagePercent(table));model=new UsageRows(table);proxy=new QSortFilterProxyModel(table);proxy->setSourceModel(model);proxy->setSortRole(Qt::UserRole);proxy->setSortCaseSensitivity(Qt::CaseInsensitive);table->setModel(proxy);table->header()->setStretchLastSection(false);table->header()->setSectionResizeMode(QHeaderView::Interactive);table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);table->setColumnWidth(0,280);table->setColumnWidth(1,125);table->setColumnWidth(2,170);table->setColumnWidth(3,100);table->setColumnWidth(4,80);table->sortByColumn(1,Qt::DescendingOrder);pages->addWidget(table);l->addWidget(pages,1);
+  table=new SelectionBandTree;ThinScrollStyle::install(table);table->setObjectName("usageTree");table->setRootIsDecorated(false);table->setUniformRowHeights(true);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::ExtendedSelection);table->setSortingEnabled(true);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setContextMenuPolicy(Qt::CustomContextMenu);table->setItemDelegate(new UsagePercent(table));model=new UsageRows(table);proxy=new QSortFilterProxyModel(table);proxy->setSourceModel(model);proxy->setSortRole(Qt::UserRole);proxy->setSortCaseSensitivity(Qt::CaseInsensitive);table->setModel(proxy);table->header()->setStretchLastSection(false);table->header()->setSectionResizeMode(QHeaderView::Interactive);table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);table->setColumnWidth(0,280);table->setColumnWidth(1,125);table->setColumnWidth(2,170);table->setColumnWidth(3,100);table->setColumnWidth(4,80);table->sortByColumn(1,Qt::DescendingOrder);
+  for(auto*object:QList<QObject*>{table,table->viewport(),table->verticalScrollBar(),table->horizontalScrollBar(),table->header(),table->header()->viewport(),pause,stop,mode,refresh,apparent})object->installEventFilter(this);
+  pages->addWidget(table);l->addWidget(pages,1);
   flushTimer.setSingleShot(true);flushTimer.setInterval(45);connect(&flushTimer,&QTimer::timeout,this,[this]{flush();});
   connect(choose,&QPushButton::clicked,this,[this]{if(chooseRequested)chooseRequested();});connect(pause,&QToolButton::clicked,this,[this]{if(path.isEmpty())return;this->session->action(id,status=="scanning"?"pause":"resume");});connect(stop,&QToolButton::clicked,this,[this]{if(!path.isEmpty())this->session->action(id,"stop");});connect(refresh,&QToolButton::clicked,this,[this]{if(!path.isEmpty())subscribe(true);});connect(mode,&QComboBox::currentIndexChanged,this,[this]{if(!path.isEmpty())subscribe(false);});connect(apparent,&QCheckBox::toggled,this,[this](bool checked){model->setApparent(checked);updateSummary();});
   connect(table,&QAbstractItemView::doubleClicked,this,[this](QModelIndex i){const auto*r=model->at(proxy->mapToSource(i).row());if(r&&r->dir&&r->safe&&navigateRequested)navigateRequested(QDir(path).filePath(r->name));});connect(table,&QWidget::customContextMenuRequested,this,[this](QPoint point){context(point);});updateSummary();
  }
  ~UsagePanel()override{retire();}
  void setWindowExposed(bool exposed){windowExposed=exposed;syncProjection();}
- void retire(){if(retired)return;retired=true;projectionExposed=false;if(activeMenu)activeMenu->close();flushTimer.stop();if(session)session->detach(id);}
+ void retire(){if(retired)return;retired=true;refreshSelection.reset();rootReceipt.reset();projectionExposed=false;if(activeMenu)activeMenu->close();flushTimer.stop();if(session)session->detach(id);}
  QAbstractItemView*view()const{return table;}
+ bool liveProjection()const{return proxy->sourceModel()==model;}
  QString location()const{return path;}
  bool partitionOnly()const{return mode->currentIndex()==0;}
  QStringList selection()const{QStringList paths;for(const auto&i:table->selectionModel()->selectedRows()){auto*r=model->at(proxy->mapToSource(i).row());if(!r||!r->safe||r->excluded)return {};paths<<QDir(path).filePath(r->name);}return paths;}
@@ -70,22 +77,115 @@ public:
 protected:
  void showEvent(QShowEvent*e)override{QWidget::showEvent(e);syncProjection();}
  void hideEvent(QHideEvent*e)override{QWidget::hideEvent(e);syncProjection();}
+ bool eventFilter(QObject*object,QEvent*event)override{
+  if(refreshSelection){switch(event->type()){
+   case QEvent::MouseButtonPress:case QEvent::MouseButtonDblClick:case QEvent::Wheel:case QEvent::KeyPress:case QEvent::ShortcutOverride:case QEvent::TouchBegin:
+    // Do not let deferred worker rows override a new actual interaction.
+    // Programmatic model resets and scrollbar changes are not input events.
+    refreshSelection.reset();break;
+   default:break;
+  }}return QWidget::eventFilter(object,event);
+ }
 private:
+ struct RootReceipt{quint64 worker=0,token=0,dev=0,ino=0;bool operator==(const RootReceipt&)const=default;};
+ struct RefreshSelection{
+  RootReceipt root;QString path;quint64 request=0,current=0,anchor=0;int currentColumn=0,anchorOffset=0,vertical=0,horizontal=0;
+  QVector<quint64> selected;QBitArray found;qsizetype remaining=0;bool admitted=false,currentDone=false,scrollDone=false,deferredProjection=false;
+ };
+ std::optional<RootReceipt> rootReceipt;
+ std::optional<RefreshSelection> refreshSelection;
+ static std::optional<quint64> decimal(const QJsonObject&o,const char*name){
+  const auto v=o.value(QLatin1String(name));if(!v.isString())return {};
+  bool ok=false;auto n=v.toString().toULongLong(&ok);return ok&&QString::number(n)==v.toString()?std::optional<quint64>(n):std::nullopt;
+ }
+ static std::optional<RootReceipt> receipt(const QJsonObject&o){
+  auto worker=decimal(o,"worker_generation"),root=decimal(o,"root_token"),dev=decimal(o,"root_dev"),ino=decimal(o,"root_ino");
+  if(!worker||!*worker||!root||!*root||!dev||!ino)return {};
+  return RootReceipt{*worker,*root,*dev,*ino};
+ }
+ quint64 tokenAt(const QModelIndex&i)const{if(!liveProjection())return 0;const auto*r=model->at(proxy->mapToSource(i).row());return r?r->node:0;}
+ QModelIndex tokenIndex(quint64 token,int column=0)const{return liveProjection()?proxy->mapFromSource(model->byToken(token,column)):QModelIndex();}
+ void rememberRefresh(bool force,bool changed){
+  refreshSelection.reset();if(!force||changed||!rootReceipt||!epoch||!liveProjection())return;
+  RefreshSelection state;state.root=*rootReceipt;state.path=path;state.request=request+1;
+  auto*selection=table->selectionModel();auto current=table->currentIndex();state.current=tokenAt(current);state.currentColumn=qMax(0,current.column());
+  // Store one compact exact token per selected row, not a QModelIndex or
+  // filename, and do not expand all selected columns on a large view.
+  for(const auto&range:selection->selection())if(range.left()==0){
+   for(int row=range.top();row<=range.bottom();++row){auto token=tokenAt(proxy->index(row,0));if(token)state.selected.append(token);}
+  }
+  std::sort(state.selected.begin(),state.selected.end());state.selected.erase(std::unique(state.selected.begin(),state.selected.end()),state.selected.end());
+  state.found=QBitArray(state.selected.size());state.remaining=state.selected.size();state.currentDone=!state.current;
+  auto anchor=table->indexAt(QPoint(1,1));state.anchor=tokenAt(anchor);if(anchor.isValid())state.anchorOffset=qMax(0,-table->visualRect(anchor).top());
+  state.vertical=table->verticalScrollBar()->value();state.horizontal=table->horizontalScrollBar()->value();
+  if(state.selected.isEmpty()&&!state.current&&!state.vertical&&!state.horizontal)return;
+  refreshSelection=std::move(state);
+ }
+ QVector<quint64> arrivingSelection()const{
+  QVector<quint64> result;if(!refreshSelection||!refreshSelection->admitted||!refreshSelection->remaining||!liveProjection())return result;
+  const auto&state=*refreshSelection;
+  for(const auto&row:pending){auto i=std::lower_bound(state.selected.cbegin(),state.selected.cend(),row.node);
+   if(i!=state.selected.cend()&&*i==row.node&&!state.found.testBit(i-state.selected.cbegin()))result.append(row.node);
+  }return result;
+ }
+ void restoreRefresh(const QVector<quint64>&arrived={},bool terminal=false){
+  if(!refreshSelection||!refreshSelection->admitted)return;
+  auto&state=*refreshSelection;if(!rootReceipt||state.root!=*rootReceipt||state.path!=path||state.request!=request){refreshSelection.reset();return;}
+  // MyFM may temporarily project its last completed read-only snapshot
+  // through the same proxy while live rows accumulate independently.
+  // Never map a live QModelIndex through that previous source model.
+  if(!liveProjection()){state.deferredProjection=true;return;}
+  QVector<int> selected;auto restoreToken=[&](quint64 token,qsizetype n){
+   if(state.found.testBit(n))return;auto index=tokenIndex(token);if(!index.isValid())return;
+   state.found.setBit(n,true);--state.remaining;selected.append(index.row());
+  };
+  if(std::exchange(state.deferredProjection,false)||terminal){
+   // Catch up once when the live source reappears, or at final settlement.
+   // Exact selected identities only, not a scan of every model row.
+   for(qsizetype n=0;n<state.selected.size();++n)restoreToken(state.selected[n],n);
+  }else for(auto token:arrived){auto i=std::lower_bound(state.selected.cbegin(),state.selected.cend(),token);if(i==state.selected.cend()||*i!=token)continue;
+   restoreToken(token,i-state.selected.cbegin());}
+  if(!selected.isEmpty()){
+   std::sort(selected.begin(),selected.end());QItemSelection ranges;
+   for(qsizetype i=0;i<selected.size();){int first=selected[i],last=first;while(++i<selected.size()&&selected[i]<=last+1)last=selected[i];ranges.select(proxy->index(first,0),proxy->index(last,proxy->columnCount()-1));}
+   table->selectionModel()->select(ranges,QItemSelectionModel::Select|QItemSelectionModel::Rows);
+  }
+  if(!state.currentDone){auto current=tokenIndex(state.current,qMin(state.currentColumn,proxy->columnCount()-1));
+   if(current.isValid()){table->selectionModel()->setCurrentIndex(current,QItemSelectionModel::NoUpdate);state.currentDone=true;}
+   else if(terminal){table->selectionModel()->setCurrentIndex(QModelIndex(),QItemSelectionModel::NoUpdate);state.currentDone=true;}
+  }
+  if(state.currentDone&&projectionExposed){auto anchor=tokenIndex(state.anchor);
+   if(anchor.isValid()||terminal||!state.anchor){
+    if(anchor.isValid()){
+     const auto top=table->indexAt(QPoint(1,1));const auto offset=table->verticalScrollMode()==QAbstractItemView::ScrollPerPixel?state.anchorOffset:0;
+     if(tokenAt(top)!=state.anchor||qMax(0,-table->visualRect(anchor).top())!=offset){
+      table->scrollTo(anchor,QAbstractItemView::PositionAtTop);if(offset)table->verticalScrollBar()->setValue(table->verticalScrollBar()->value()+offset);
+     }
+    }else if(!state.scrollDone||terminal)table->verticalScrollBar()->setValue(state.vertical);
+    table->horizontalScrollBar()->setValue(state.horizontal);state.scrollDone=true;
+   }
+  }
+  // Keep the anchor through the final sort of an asynchronous refresh,
+  // unless real user input has cancelled it. Drop the large token vector
+  // once every selected identity has been found; no repeated full scan.
+  if(!state.remaining){state.selected.clear();state.found.clear();}
+  if(terminal){state.remaining=0;if(!projectionExposed)return;refreshSelection.reset();}
+ }
  void syncProjection(){
   const bool next=windowExposed&&isVisible()&&!retired;if(projectionExposed==next)return;projectionExposed=next;
   if(!next){if(activeMenu)activeMenu->close();flushTimer.stop();proxy->setDynamicSortFilter(false);return;}
   // Keep worker demand while hidden; admit queued model rows and sort once
   // when this panel becomes visible, without a per-batch hidden summary.
-  flush();if(!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);
+  flush();if(!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);restoreRefresh({},status!="scanning"&&status!="paused");
  }
  UsageSession*session;quint64 id=0,request=0,epoch=0;bool retired=false,windowExposed=true,projectionExposed=false;QString path,status="idle",message;QStackedWidget*pages;QTreeView*table;UsageRows*model;QSortFilterProxyModel*proxy;QToolButton*pause,*stop;QComboBox*mode;QLabel*summary;QTimer flushTimer;QVector<UsageRows::Row> pending;QPointer<QMenu> activeMenu;
  static QToolButton*button(const QString&icon,const QString&tooltip){auto*b=new QToolButton;b->setAutoRaise(true);b->setIcon(compactIcon(icon));b->setToolTip(tooltip);b->setIconSize({18,18});return b;}
- void subscribe(bool force,bool trim=false){if(activeMenu)activeMenu->close();flushTimer.stop();pending.clear();model->reset(trim);epoch=0;status="scanning";message.clear();updateSummary();session->subscribe(id,++request,path,!partitionOnly(),force);}
- void flush(){flushTimer.stop();if(!pending.isEmpty()){proxy->setDynamicSortFilter(false);model->apply(pending);pending.clear();if(projectionExposed&&(model->rowCount()<=12000||status!="scanning"))proxy->setDynamicSortFilter(true);}updateSummary();}
+ void subscribe(bool force,bool trim=false){if(activeMenu)activeMenu->close();rememberRefresh(force,trim);if(trim)rootReceipt.reset();flushTimer.stop();pending.clear();model->reset(trim);epoch=0;status="scanning";message.clear();updateSummary();session->subscribe(id,++request,path,!partitionOnly(),force);}
+ void flush(){flushTimer.stop();if(!pending.isEmpty()){auto arrived=arrivingSelection();proxy->setDynamicSortFilter(false);model->apply(pending);pending.clear();if(projectionExposed&&(model->rowCount()<=12000||status!="scanning"))proxy->setDynamicSortFilter(true);restoreRefresh(arrived);}updateSummary();}
  void updateSummary(){if(!projectionExposed)return;const bool scanning=status=="scanning";pause->setEnabled(scanning||status=="paused"||status=="stopped");pause->setIcon(compactIcon(scanning?"media-playback-pause":"media-playback-start"));pause->setToolTip(scanning?"Pause scan":"Resume scan");stop->setEnabled(scanning||status=="paused");auto title=status=="idle"?QStringLiteral("Choose a location"):status=="scanning"?QStringLiteral("Scanning"):status=="complete"?QStringLiteral("Complete"):status=="paused"?QStringLiteral("Paused"):status=="stopped"?QStringLiteral("Stopped"):QStringLiteral("Error");if(status=="error"&&!message.isEmpty())title+=": "+message.left(100);else if(status!="idle")title+=" · "+QLocale().formattedDataSize(model->total());summary->setText(title);summary->setToolTip(message);}
- void accept(QJsonObject o){if(retired)return;const auto type=o.value("type").toString();if(type=="worker_error"){flush();status="error";message=o.value("message").toString();updateSummary();return;}if(quint64(o.value("request").toInteger())!=request)return;const auto e=quint64(o.value("epoch").toInteger());if(type=="begin"){if(activeMenu)activeMenu->close();flushTimer.stop();pending.clear();model->reset();if(o.value("version").toInt()!=1){epoch=0;status="error";message="Unsupported usage worker protocol";updateSummary();return;}epoch=e;const auto resolved=o.value("path").toString();if(resolved.startsWith('/')&&resolved!=path){auto previous=path;path=resolved;if(locationResolved)locationResolved(previous,resolved);}status="scanning";message.clear();updateSummary();return;}if(epoch!=e)return;
-  if(type=="rows"){const auto batch=o.value("rows").toArray();if(o.value("version").toInt()!=1||batch.size()>256){status="error";message="Invalid usage row batch";updateSummary();return;}const auto previous=pending.size();for(const auto&v:batch){auto r=v.toArray();if((r.size()!=10&&r.size()!=11)||!r[1].isString()||!r[2].isBool()||!r[7].isBool()||!r[8].isBool()||!r[9].isBool()){pending.resize(previous);status="error";message="Invalid usage row";updateSummary();return;}const qint64 node=r[0].toInteger(-1),allocated=r[3].toInteger(-1),apparent=r[4].toInteger(-1),items=r[5].toInteger(-1),errors=r[6].toInteger(-1);if(node<=0||allocated<0||apparent<0||items<0||errors<0){pending.resize(previous);status="error";message="Invalid usage size or identity";updateSummary();return;}auto name=r[1].toString();const bool safe=r[8].toBool()&&!name.isEmpty()&&!name.contains('/')&&name!="."&&name!="..";pending.append({quint64(node),quint64(allocated),quint64(apparent),quint64(items),quint64(errors),std::move(name),r[2].toBool(),r[7].toBool(),safe,r[9].toBool()});}if(projectionExposed&&!flushTimer.isActive())flushTimer.start();if(pending.size()>=2048)flush();}
-  else if(type=="remove"){flush();model->remove(quint64(o.value("node").toInteger()));updateSummary();}else if(type=="state"){status=o.value("status").toString();message=o.value("message").toString();flush();if(projectionExposed&&status!="scanning"&&!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);updateSummary();}
+ void accept(QJsonObject o){if(retired)return;const auto type=o.value("type").toString();if(type=="worker_error"){refreshSelection.reset();rootReceipt.reset();flush();status="error";message=o.value("message").toString();updateSummary();return;}if(quint64(o.value("request").toInteger())!=request)return;const auto e=quint64(o.value("epoch").toInteger());if(type=="begin"){if(activeMenu)activeMenu->close();flushTimer.stop();pending.clear();model->reset();rootReceipt=receipt(o);if(o.value("version").toInt()!=1){refreshSelection.reset();rootReceipt.reset();epoch=0;status="error";message="Unsupported usage worker protocol";updateSummary();return;}epoch=e;const auto resolved=o.value("path").toString();if(refreshSelection){auto&state=*refreshSelection;if(!rootReceipt||state.root!=*rootReceipt||state.path!=resolved||state.request!=request)refreshSelection.reset();else{state.admitted=true;state.found.fill(false);state.remaining=state.selected.size();state.currentDone=!state.current;state.scrollDone=false;state.deferredProjection=false;}}if(resolved.startsWith('/')&&resolved!=path){auto previous=path;path=resolved;if(locationResolved)locationResolved(previous,resolved);}status="scanning";message.clear();updateSummary();return;}if(epoch!=e||(rootReceipt&&decimal(o,"worker_generation")!=std::optional<quint64>(rootReceipt->worker)))return;
+  if(type=="rows"){const auto batch=o.value("rows").toArray();if(o.value("version").toInt()!=1||batch.size()>256){refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage row batch";updateSummary();return;}const auto previous=pending.size();for(const auto&v:batch){auto r=v.toArray();if((r.size()!=10&&r.size()!=11)||!r[1].isString()||!r[2].isBool()||!r[7].isBool()||!r[8].isBool()||!r[9].isBool()){pending.resize(previous);refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage row";updateSummary();return;}const qint64 node=r[0].toInteger(-1),allocated=r[3].toInteger(-1),apparent=r[4].toInteger(-1),items=r[5].toInteger(-1),errors=r[6].toInteger(-1);if(node<=0||allocated<0||apparent<0||items<0||errors<0){pending.resize(previous);refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage size or identity";updateSummary();return;}auto name=r[1].toString();const bool safe=r[8].toBool()&&!name.isEmpty()&&!name.contains('/')&&name!="."&&name!="..";pending.append({quint64(node),quint64(allocated),quint64(apparent),quint64(items),quint64(errors),std::move(name),r[2].toBool(),r[7].toBool(),safe,r[9].toBool()});}if(projectionExposed&&!flushTimer.isActive())flushTimer.start();if(pending.size()>=2048)flush();}
+  else if(type=="remove"){flush();model->remove(quint64(o.value("node").toInteger()));updateSummary();}else if(type=="state"){status=o.value("status").toString();message=o.value("message").toString();flush();if(projectionExposed&&status!="scanning"&&!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);restoreRefresh({},status=="complete"||status=="error"||status=="stopped");updateSummary();}
  }
  void context(QPoint point){auto i=table->indexAt(point);
   // The blank viewport represents the current analysis, not a selected
