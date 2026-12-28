@@ -46,6 +46,12 @@ static QPalette palette(bool dark){
     }
     return p;
 }
+static void configure(ProbeBar&bar,Qt::LayoutDirection direction,bool inverted,bool custom){
+    bar.setFocusPolicy(Qt::NoFocus);bar.setLayoutDirection(direction);
+    bar.setInvertedAppearance(inverted);
+    bar.resize(bar.orientation()==Qt::Horizontal?QSize(180,custom?6:16):QSize(custom?6:16,180));
+    bar.setRange(0,1000);bar.setPageStep(100);bar.setValue(0);bar.show();
+}
 static void verifyParts(ProbeBar&bar,const QStyleOptionSlider&o){
     QRegion occupied;
     for(auto sc:{thumb,addPage,subPage}){
