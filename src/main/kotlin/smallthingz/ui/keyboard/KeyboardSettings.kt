@@ -67,12 +67,29 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             dividerTop=group.childCount>0
         })
     }
-    fun title(label:String,size:Int)=TextView(activity).apply {
-        text=label
-        textSize=size.toFloat()
-        setTextColor(if(size==15) ui.ink else ui.muted)
-        setPadding(dp(16),dp(12),dp(16),dp(8))
-        add(this)
+    fun holdDelay() {
+        val row=NativeSettingsRow(activity,ui.colors.settingsControls)
+        fun show(value:Int)=row.bind("Long press",value="$value ms")
+        val initial=prefs.getInt("holdMs",250).coerceIn(150,750)
+        show(initial)
+        add(row)
+        val slider=NativeSlider(activity,ui.colors.settingsControls).apply {
+            contentDescription="Long press delay"
+            max=24
+            progress=(initial-150)/25
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar:SeekBar,n:Int,user:Boolean) {
+                    val value=150+n*25
+                    show(value)
+                    if(user)prefs.edit().putInt("holdMs",value).apply()
+                }
+                override fun onStartTrackingTouch(bar:SeekBar){}
+                override fun onStopTrackingTouch(bar:SeekBar){}
+            })
+        }
+        group.addRow(slider,NativeGroupLayout.LayoutParams(-1,dp(48)).apply {
+            marginStart=dp(16);marginEnd=dp(16)
+        })
     }
     fun button(label:String,icon:MaterialRoundedIcon,action:()->Unit) {
         add(NativeSettingsRow(activity,ui.colors.settingsControls).apply {

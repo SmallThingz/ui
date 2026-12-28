@@ -52,8 +52,8 @@ class KeyLayout(
             side("Tools")
             repeat(3) { i ->
                 val v=Face(ui,"",flat=true)
-                if(predict) v.setOnClickListener {accept(i)}
-                if(i==0) v.typeface=ui.medium
+                v.setOnClickListener {accept(i)}
+                if(i==1) v.typeface=ui.medium
                 choices.add(v)
                 slot(v)
             }
@@ -75,7 +75,7 @@ class KeyLayout(
                 key("Delete",flat=true)
             }
             board.addView(scroll,-1,h*2+extra)
-            if(dcView && !data.linked) clips.addView(ui.key("Pair DC through Centeral",true,15){press("Centeral")},-1,h)
+            if(dcView && !data.linked) clips.addView(ui.key("Centeral offline",false,15){press("Settings")},-1,h)
             else if(items.isEmpty()) clips.addView(ui.key("No recent text",false,15){},-1,h)
             for(text in items) {
                 val line=LinearLayout(ui.ctx)
@@ -90,7 +90,7 @@ class KeyLayout(
                 if(dcView && data.newer) slot(ui.key("Newer",false,13){data.page(-1)})
                 if(dcView && data.older) slot(ui.key("Older",false,13){data.page(1)})
                 slot(ui.key("Clear",false,14){data.clear()})
-                key("Centeral",1.3f,special=true)
+                key("Settings",1.3f,special=true)
             }
         } else if(mode=="Emoji") {
             val tabs=listOf("Faces","Hands","Things","Signs")

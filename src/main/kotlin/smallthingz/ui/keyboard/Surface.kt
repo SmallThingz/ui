@@ -46,7 +46,6 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
         "Centeral" -> MaterialRoundedIcon.Devices
         "Picker" -> MaterialRoundedIcon.SelectAll
         "Paste" -> MaterialRoundedIcon.ContentCopy
-        "=\\<" -> MaterialRoundedIcon.Loop
         else -> null
     }?.let {MaterialRoundedIconDrawable(it,resources.displayMetrics.density,ui.ink)}
     private val glyph=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign=Paint.Align.CENTER }
@@ -115,6 +114,10 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
 }
 
 class Surface(val ui:Ui):LinearLayout(ui.ctx) {
+    var scrub:((Int,Boolean,Boolean)->Unit)?=null
+    var preview:((List<Pair<Double,Double>>,List<Long>)->Unit)?=null
+    val times=mutableListOf<Long>()
+    private var lastPreview=0L
     var stroke:((List<Pair<Double,Double>>)->Unit)?=null
     private val points=mutableListOf<Face>()
     private val path=Path()
@@ -155,7 +158,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         dismiss()
         points.clear()
         removeAllViews()
-        stroke=null
+        stroke=null;preview=null
         first=null
         gliding=false
     }
@@ -210,6 +213,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         var start=0f
         var consumed=false
         var picking=false
+        var words=-1
         var pressedAt=0L
         val hold=object:Runnable {
             override fun run() {
@@ -230,10 +234,19 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
                     key.isPressed=true;start=e.x;consumed=false;picking=false;pressedAt=e.eventTime
                     tick()
                     if(key.letter && prefs.getBoolean("preview",true)) popup(selectedKey,selectedKey.text.toString())
-                    if(key.label=="Delete") {action();consumed=true}
-                    if(key.hints.isNotEmpty() || key.label=="Delete") key.postDelayed(hold,352)
+                    words=-1
+                    if(key.hints.isNotEmpty() || key.label=="Delete") key.postDelayed(hold,prefs.getInt("holdMs",250).coerceIn(150,750).toLong())
                 }
                 MotionEvent.ACTION_MOVE -> when {
+                    key.label=="Delete" && scrub!=null && !consumed -> {
+                        val count=((start-e.x+context.dp(10))/context.dp(28)).toInt().coerceAtLeast(0)
+                        if(count!=words && (count>0 || words>=0)) {
+                            key.removeCallbacks(hold)
+                            words=count
+                            tick()
+                            scrub?.invoke(count,false,false)
+                        }
+                    }
                     picking -> {
                         val shift=((e.x-start)/cell).roundToInt()
                         val index=if(reverse) -shift else shift
@@ -247,7 +260,8 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
                 }
                 MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_UP -> {
                     key.removeCallbacks(hold);key.isPressed=false;dismiss()
-                    if(e.actionMasked==MotionEvent.ACTION_UP) {
+                    if(words>=0) scrub?.invoke(words,true,e.actionMasked==MotionEvent.ACTION_CANCEL)
+                    else if(e.actionMasked==MotionEvent.ACTION_UP) {
                         if(picking) alternate(alternatives[selected].toString())
                         else if(!consumed) selectedKey.performClick()
                     }
@@ -261,7 +275,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         x-row.left>=it.left && x-row.left<it.right && y-row.top>=it.top && y-row.top<it.bottom
     }
     // Interpolate between measured key centers, including the split layout.
-    private fun point(x:Float,y:Float) {
+    private fun point(x:Float,y:Float,time:Long) {
         if(trace.size>=320) return
         val row=points.minByOrNull {abs((it.parent as View).top+it.height*.5f-y)}?.parent as? View ?: return
         val keys=points.filter {it.parent==row}
@@ -270,6 +284,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         val a=mid(keys[index-1])
         val xx=(10-keys.size)*.5+index-1+(x-a)/(mid(keys[index])-a).coerceAtLeast(1.0)
         val top=points.first().parent as View
+        times.add(time)
         trace.add(xx to ((y-top.top)/top.height.toDouble()-.5))
     }
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
@@ -277,27 +292,35 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
             gliding=false
             first=if(stroke!=null && prefs.getBoolean("glide",true)) letterAt(e.x,e.y) else null
             first?.let {
-                startX=e.x;startY=e.y;trace.clear();point(e.x,e.y)
+                startX=e.x;startY=e.y;trace.clear();times.clear();lastPreview=0;point(e.x,e.y,e.eventTime)
                 path.reset();path.moveTo(e.x,e.y)
             }
         }
         if(e.pointerCount>1 && !gliding) first=null
         val initial=first
         if(initial!=null && e.actionMasked==MotionEvent.ACTION_MOVE) {
+            for(i in 0 until e.historySize) point(e.getHistoricalX(i),e.getHistoricalY(i),e.getHistoricalEventTime(i))
             val next=letterAt(e.x,e.y)
-            point(e.x,e.y)
+            point(e.x,e.y,e.eventTime)
             if(!gliding && next!=null && hypot(e.x-startX,e.y-startY)>initial.width*1.35f) {
                 gliding=true
                 val cancel=MotionEvent.obtain(e)
                 cancel.action=MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel);cancel.recycle()
             }
-            if(gliding) {path.lineTo(e.x,e.y);invalidate()}
+            if(gliding) {
+                path.lineTo(e.x,e.y)
+                if(e.eventTime-lastPreview>=48) {
+                    lastPreview=e.eventTime
+                    preview?.invoke(trace.toList(),times.toList())
+                }
+                invalidate()
+            }
         }
         if(gliding) {
             if(e.actionMasked==MotionEvent.ACTION_UP || e.actionMasked==MotionEvent.ACTION_CANCEL) {
                 gliding=false;first=null;invalidate()
-                if(e.actionMasked==MotionEvent.ACTION_UP) {point(e.x,e.y);stroke?.invoke(trace.toList())}
+                if(e.actionMasked==MotionEvent.ACTION_UP) {point(e.x,e.y,e.eventTime);stroke?.invoke(trace.toList())}
             }
             return true
         }
