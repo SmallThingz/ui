@@ -148,17 +148,35 @@ class MessageListProjection {
 
     /** An on-screen row owns the exact page and row objects used to bind it.
      * A recycled numeric ID is not a message identity. */
-    class ActionBinding internal constructor(internal val page: JSONObject, internal val row: JSONObject) {
+    class ActionBinding internal constructor(internal val page: JSONObject, internal val row: JSONObject,
+        internal val visiblePosition: Int) {
+        // Preserve the old internal constructor for already compiled users;
+        // its unknown position uses the same exact membership fallback.
+        internal constructor(page: JSONObject, row: JSONObject) : this(page, row, -1)
         override fun equals(other: Any?) = other is ActionBinding && page === other.page && row === other.row
         override fun hashCode() = 31 * System.identityHashCode(page) + System.identityHashCode(row)
     }
 
-    fun actionBinding(row: JSONObject): ActionBinding? =
-        previousPage?.takeIf { items.any { it === row } }?.let { ActionBinding(it, row) }
+    /** The adapter already owns an exact visible position and row. No list
+     * scan (or per-message index) is needed to bind an ordinary visible row. */
+    fun actionBindingAt(position: Int, row: JSONObject): ActionBinding? {
+        val page = previousPage ?: return null
+        return if (items.getOrNull(position) === row) ActionBinding(page, row, position) else null
+    }
+
+    fun actionBinding(row: JSONObject): ActionBinding? {
+        val page = previousPage ?: return null
+        val position = items.indexOfFirst { it === row }
+        return if (position >= 0) ActionBinding(page, row, position) else null
+    }
 
     fun admitsAction(binding: ActionBinding?, page: JSONObject, id: Int): Boolean =
         binding != null && binding.page === page && previousPage === page &&
-            exactActionRow(page, binding.row, id) && items.any { it === binding.row }
+            exactActionRow(page, binding.row, id) &&
+            // A same-page filter/reorder can move the exact row after binding.
+            // Normal unchanged membership is constant-time; keep precisely
+            // the prior identity search when the position no longer matches.
+            (items.getOrNull(binding.visiblePosition) === binding.row || items.any { it === binding.row })
 
     companion object {
         private fun strictId(raw: Any?): Int? = when (raw) {

@@ -174,6 +174,72 @@ class MessageListProjectionTest {
         assertTrue(update(different, 1))
         assertTrue(selection.isEmpty())
     }
+    private class CountingProjection(private val source: List<JSONObject>) : AbstractList<JSONObject>() {
+        var accesses = 0
+        override val size get() = source.size
+        override fun get(index: Int): JSONObject { accesses++; return source[index] }
+    }
+
+    @Test fun indexedVisibleBindingAndOrdinaryAdmissionDoNotScanMailbox() {
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        val entries = List(5003) { i -> row(i, "key-$i", if (i == 0) "singular-first" else "Message $i") }
+        val live = page(*entries.toTypedArray())
+        val visible = CountingProjection(entries)
+        projection.update(live, "", labels, selection, orderKey = 1, order = { visible })
+        visible.accesses = 0
+        val last = entries.last()
+        val binding = requireNotNull(projection.actionBindingAt(entries.lastIndex, last))
+        assertEquals("one indexed bind lookup", 1, visible.accesses)
+        assertTrue(projection.admitsAction(binding, live, entries.lastIndex))
+        assertEquals("one indexed action lookup", 2, visible.accesses)
+        assertNull(projection.actionBindingAt(entries.lastIndex, entries.first()))
+        assertEquals(3, visible.accesses)
+        assertNull(projection.actionBindingAt(-1, last))
+        assertNull(projection.actionBindingAt(entries.size, last))
+        assertEquals(3, visible.accesses)
+
+        // Same page, different ordering: the old exact row is still visible,
+        // and its identity/hash remain independent of its display position.
+        val reversed = CountingProjection(entries.asReversed())
+        projection.update(live, "", labels, selection, orderKey = 2, order = { reversed })
+        reversed.accesses = 0
+        assertTrue(projection.admitsAction(binding, live, entries.lastIndex))
+        assertEquals("one wrong-position lookup then the same exact identity", 2, reversed.accesses)
+        val moved = requireNotNull(projection.actionBindingAt(0,last))
+        assertEquals(binding,moved); assertEquals(binding.hashCode(),moved.hashCode())
+        assertTrue(projection.admitsAction(moved,live,entries.lastIndex))
+
+        // Filtering out a row still fails closed even when its page and native
+        // numeric id remain the same; no position is guessed for another row.
+        projection.update(live, "singular-first", labels, selection, orderKey = 3, order = { it })
+        assertEquals(1,projection.items.size)
+        assertFalse(projection.admitsAction(binding,live,entries.lastIndex))
+        assertFalse(projection.admitsAction(moved,live,entries.lastIndex))
+        assertNull(projection.actionBindingAt(0,last))
+    }
+
+    @Test fun positionalBindingKeepsExactOwnerAndNativeIdAdmission() {
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        val original = row(0,"first","First")
+        val duplicate = row(0,"duplicate","Duplicate")
+        val malformed = row(2,"bad","Malformed").put("id","2")
+        val initial = page(original,duplicate,malformed)
+        projection.update(initial,"",labels,selection,order={it})
+        val first=requireNotNull(projection.actionBindingAt(0,original))
+        val wrong=requireNotNull(projection.actionBindingAt(1,duplicate))
+        val invalid=requireNotNull(projection.actionBindingAt(2,malformed))
+        assertTrue(projection.admitsAction(first,initial,0))
+        assertFalse(projection.admitsAction(wrong,initial,0));assertFalse(projection.admitsAction(wrong,initial,1))
+        assertFalse(projection.admitsAction(invalid,initial,2))
+        val replacement=page(original)
+        projection.update(replacement,"",labels,selection,order={it})
+        assertFalse(projection.admitsAction(first,replacement,0))
+        assertFalse(projection.admitsAction(first,initial,0))
+        assertTrue(projection.admitsAction(projection.actionBindingAt(0,original),replacement,0))
+    }
+
     @Test fun sameNumericIdMustNotReplayActionAfterPageOrProjectionChange() {
         val projection = MessageListProjection()
         val selection = linkedSetOf<Int>()

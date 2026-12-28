@@ -911,7 +911,7 @@ class MainActivity : AppCompatActivity() {
                 swipeLeft = swipe(recipe.left), swipeRight = swipe(recipe.right),
             ).also { it.tag = recipe }
             val item = items[position]
-            val binding = projection.actionBinding(item)
+            val binding = projection.actionBindingAt(position, item)
             val message = NativeMessageItemView.Message(
                 item.getInt("id"), item.label("subject"), item.label("sender"), item.label("address"),
                 item.label("preview"), item.optBoolean("read"), item.optBoolean("star"),
