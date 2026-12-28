@@ -9,6 +9,7 @@ import smallthingz.ui.email.RendererLease
 import smallthingz.ui.email.ReaderLinkStyle
 import smallthingz.ui.email.ReaderLinkReceipt
 import smallthingz.ui.email.ReaderImageFallback
+import smallthingz.ui.email.ReaderImageBudget
 import smallthingz.ui.email.ReaderPane
 import smallthingz.ui.email.ReaderResponsiveReceipt
 import androidx.core.graphics.ColorUtils
@@ -325,7 +326,11 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     fun images() {
         val source = payload ?: return
-        if (!source.missing || pending?.isActive == true) return
+        if (pending?.isActive == true) return
+        if (!source.missing) {
+            if (source.limited) ui.notice("Some images were omitted by display limits")
+            return
+        }
         fetch(source, true)
     }
 
@@ -340,15 +345,28 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                     val result = JSONObject(MailEngine.request(request.toString()))
                     if (!result.has("html")) source else source.copy(
                         images = result.getString("html").takeIf { it.contains("<img ") },
-                        missing = result.optBoolean("missing", true))
+                        missing = result.optBoolean("missing", true),
+                        responseLimited = result.optBoolean("limited"))
                 }.getOrDefault(source)
             }
             if (payload !== source) return@launch
             payload = updated
-            imageAction?.isEnabled = true
-            imageAction?.isVisible = updated.missing
+            updateImageAction(ready = true)
             if (updated.images != null && updated.images !== source.images) navigate(true)
-            if (enabled && updated.missing) ui.notice("Some images were unavailable")
+            if (enabled && (updated.missing || updated.limited)) ui.notice(when {
+                updated.missing && updated.limited -> "Some images were unavailable or omitted by display limits"
+                updated.limited -> "Some images were omitted by display limits"
+                else -> "Some images were unavailable"
+            })
+        }
+    }
+
+    private fun updateImageAction(ready: Boolean = pending?.isActive != true) {
+        val source = payload
+        imageAction?.apply {
+            title = if (source?.limited == true && !source.missing) "Images limited" else "Load images"
+            isVisible = !showPlain && source != null && (source.missing || source.limited)
+            isEnabled = ready
         }
     }
 
@@ -426,8 +444,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                 retireResponsiveRequest()
             }
             updateFormatAction()
-            images.isVisible = !showPlain && payload?.missing == true
-            images.isEnabled = pending?.isActive != true
+            updateImageAction()
             scheduleResponsiveLook()
             return
         }
@@ -651,27 +668,20 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 }
 
-private const val IMAGE = "<!--bm-image:"
+private const val IMAGE = ReaderImageBudget.MARKER
 
 private data class Payload(val body: String, val start: Int, val rich: Boolean,
-                           val markers: String, val images: String? = null, val missing: Boolean = markers.isNotEmpty()) {
+                           val markers: String, val images: String? = null, val missing: Boolean = markers.isNotEmpty(),
+                           val markerLimited: Boolean = false, val responseLimited: Boolean = false) {
+    val limited get() = markerLimited || responseLimited
     companion object {
         fun prepare(body: String, rich: Boolean, hasHeaderPrefix: Boolean): Payload {
             val separator = if (rich) "</p>" else "\n\n"
             val boundary = if (hasHeaderPrefix) body.indexOf(separator) else -1
             val start = if (boundary < 0) 0 else boundary + separator.length
-            val markers = if (!rich) "" else buildString {
-                var at = start
-                repeat(32) {
-                    val next = body.indexOf(IMAGE, at)
-                    if (next < 0) return@buildString
-                    val end = body.indexOf("-->", next + IMAGE.length)
-                    if (end < 0) return@buildString
-                    at = end + 3
-                    append(body, next, at).append('\n')
-                }
-            }
-            return Payload(body, start, rich, markers)
+            val selection = if (rich) ReaderImageBudget.select(body, start)
+                else ReaderImageBudget.Selection("", false)
+            return Payload(body, start, rich, selection.markers, markerLimited = selection.limited)
         }
     }
 }
