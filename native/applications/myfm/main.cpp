@@ -3240,7 +3240,8 @@ public:
   if(batchActive){showOperationError("Another file operation is still running. See Tasks.");return false;}
   batchActive=true;
   auto*p=new QProcess(this);
-  const bool controlled=op!="archive-clipboard-copy"&&op!="trash-clipboard-copy"&&op!="trash-clipboard-move";
+  // Trash transfer worker supports safe item-boundary controls, just like batch-task.
+  const bool controlled=op!="archive-clipboard-copy";
   const auto task=operationTasks.begin(operationTitle(op),dest.startsWith('/')?dest:QString(),paths.size(),"items",p,controlled);
   const bool archiveCopy=op=="archive-clipboard-copy";
   auto archiveCancelRequested=std::make_shared<bool>(false);
@@ -3391,7 +3392,7 @@ public:
    if(payload.size()>32*1024*1024){batchActive=false;operationTasks.finish(task,false,"Trash confirmation is too large");showOperationError("Trash confirmation is too large; select a smaller group");p->deleteLater();return false;}
    p->start(core,{op=="trash-restore-checked"?QStringLiteral("trash-restore-task"):QStringLiteral("trash-delete-task")});if(p->write(payload)!=payload.size()){p->closeWriteChannel();}
   }else{
-   QStringList args=op=="archive-clipboard-copy"?QStringList{"archive-transfer-paste",dest}:trashTransfer?QStringList{"trash-transfer-paste",op=="trash-clipboard-move"?"move":"copy",dest}:QStringList{"batch-task",op,dest};args+=paths;p->start(core,args);
+   QStringList args=op=="archive-clipboard-copy"?QStringList{"archive-transfer-paste",dest}:trashTransfer?QStringList{"trash-transfer-paste-task",op=="trash-clipboard-move"?"move":"copy",dest}:QStringList{"batch-task",op,dest};args+=paths;p->start(core,args);
   }
   return true;
  }
@@ -4865,6 +4866,45 @@ public:
   if(!until([&]{return operationTasks.rows().size()==before+1&&!operationTasks.active();})||
      operationTasks.rows().last().state!=OperationTasks::State::Completed||!QFileInfo(output).isFile())return 576;
   fprintf(stderr,"LOCAL_ARCHIVE_RECEIPT_UI_PASS actual context action rejects replacement and admits fresh extraction\n");return 0;
+ }
+ int trashTransferControlsFixture(){
+  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto fixture=QDir(qEnvironmentVariable("MYFM_TRASH_CONTROL_UI_FIXTURE")).canonicalPath();
+  const auto dest=QDir(fixture).filePath("dest"),mode=qEnvironmentVariable("MYFM_TRASH_CONTROL_UI_MODE");
+  if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QCoreApplication::arguments().value(1)!=dest||
+     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||qApp->platformName()!="offscreen"||
+     (mode!="pause"&&mode!="cancel"&&mode!="move"))return 581;
+  auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<7000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
+  auto signal=[&](const QString&name){QFile out(QDir(fixture).filePath(name));return out.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&out.write("1",1)==1;};
+  const auto exists=[&](const QString&name){return QFileInfo::exists(QDir(fixture).filePath(name));};
+  QFile input(QDir(fixture).filePath("selection.json"));if(!input.open(QIODevice::ReadOnly))return 582;
+  const auto rows=QJsonDocument::fromJson(input.readAll()).array();if(rows.size()!=3)return 582;
+  if(!until([&]{return path==dest&&stableRows();}))return 583;
+  setTrashClipboard(rows,mode=="move");
+  const auto before=operationTasks.rows().size();operation("paste");
+  if(operationTasks.rows().size()!=before+1)return 584;
+  const auto id=operationTasks.rows().last().id;
+  const auto current=[&]{return operationTasks.row(id);};const auto*started=current();
+  if(!started||!started->canPause||!started->canCancel)return 585;
+  if(mode!="move"){
+   if(!until([&]{return exists("worker-held");}))return 586;
+   if(mode=="pause")operationTasks.pause(id);else operationTasks.cancel(id);
+   if(!current()||current()->state!=(mode=="pause"?OperationTasks::State::Pausing:OperationTasks::State::Cancelling)||!signal("control-sent"))return 587;
+   if(mode=="pause"){
+    if(!until([&]{return current()&&current()->state==OperationTasks::State::Paused;}))return 588;
+    if(current()->done!=1||!exists("dest/first")||exists("dest/second")||exists("dest/third"))return 589;
+    operationTasks.resume(id);if(!current()||current()->state!=OperationTasks::State::Running)return 590;
+   }
+  }
+  if(!until([&]{return current()&&OperationTasks::finished(current()->state)&&!batchActive;}))return 591;
+  const auto*t=current();const bool cancelled=mode=="cancel";
+  if(t->state!=(cancelled?OperationTasks::State::Cancelled:OperationTasks::State::Completed)||t->done!=(cancelled?1:3)||t->canPause||t->canCancel)return 592;
+  if(mode=="move"){
+   auto*m=QApplication::clipboard()->mimeData();if(m&&m->hasFormat(trashClipboardMime))return 593;
+  }else{
+   auto*m=QApplication::clipboard()->mimeData();if(!m||QJsonDocument::fromJson(m->data(trashClipboardMime)).array()!=rows)return 593;
+  }
+  fprintf(stderr,"TRASH_CONTROL_UI_PASS %s actual Paste task registry and worker control\n",qPrintable(mode));return 0;
  }
  int archiveSelectedVersionFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
@@ -6588,6 +6628,7 @@ if(app.arguments().contains("--archive-extract-ui-test")){
 if(app.arguments().contains("--visible-batch-row-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.visibleBatchRowFixture());});
 if(app.arguments().contains("--archive-copy-cancel-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archiveCopyCancelFixture());});
 if(app.arguments().contains("--local-archive-receipt-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.localArchiveReceiptFixture());});
+if(app.arguments().contains("--trash-transfer-controls-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.trashTransferControlsFixture());});
 if(app.arguments().contains("--archive-selected-version-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archiveSelectedVersionFixture());});
 if(app.arguments().contains("--archive-partial-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archivePartialFixture());});
 if(app.arguments().contains("--mtp-fail-nav-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpFailedNavigationFixture());});
