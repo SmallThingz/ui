@@ -3252,23 +3252,29 @@ public:
  bool undoBusy=false;void undoLast(){
   if(mtpBusy||batchActive||undoBusy||undoMoves.isEmpty())return;
   const auto undoIndex=undoMoves.size()-1;auto u=undoMoves.at(undoIndex);QByteArray crossRecord;QJsonObject crossObject;
+  // value() must not materialize a missing kind key in the exact legacy receipt.
+  const bool nestedCross=u.nestedTrash.value("kind").toString()=="nested-cross-trash";
+  if(nestedCross){crossRecord=QJsonDocument(u.nestedTrash).toJson(QJsonDocument::Compact)+'\n';
+   if(crossRecord.size()>1024*1024){showOperationError(tr("Cross-mount Trash undo receipt is too large"));return;}
+  }
   if(!u.crossTrash.isEmpty()){
    crossObject=QJsonDocument::fromJson(u.crossTrash).object();crossRecord=u.crossTrash+'\n';
    if(crossRecord.size()>1024*1024){showOperationError(tr("Cross-mount Trash undo receipt is too large"));return;}
   }
   undoBusy=true;auto*p=new QProcess(this);const auto task=operationTasks.begin("Undo file operation",u.from);
-  connect(p,&QProcess::finished,this,[this,p,u,undoIndex,task,crossObject](int code,QProcess::ExitStatus st){
+  connect(p,&QProcess::finished,this,[this,p,u,undoIndex,task,crossObject,nestedCross](int code,QProcess::ExitStatus st){
    undoBusy=false;auto error=QString::fromUtf8(p->readAllStandardError());bool ok=!code&&st==QProcess::NormalExit;
    QJsonObject nestedUpdate;
    if(ok&&!u.nestedTrash.isEmpty()){
     const auto raw=p->readAllStandardOutput().trimmed();
-    if(raw.startsWith("nested-root-update "))nestedUpdate=QJsonDocument::fromJson(raw.mid(19)).object();
+    if(raw.size()<=1024*1024&&raw.startsWith("nested-root-update "))nestedUpdate=QJsonDocument::fromJson(raw.mid(19)).object();
     const auto relative=u.nestedTrash["relative"].toString();const auto slash=relative.lastIndexOf('/');
     if(nestedUpdate["relativeParent"].toString()!=(slash<0?QString():relative.left(slash))||
        nestedUpdate["stored"].toString()!=u.nestedTrash["stored"].toString()||nestedUpdate["oldRoot"].toString()!=u.nestedTrash["root"].toString()||
-       nestedUpdate["oldParent"].toString()!=u.nestedTrash["parent"].toString()||nestedUpdate["root"].toString().isEmpty()||nestedUpdate["parent"].toString().isEmpty()){
+       nestedUpdate["oldParent"].toString()!=u.nestedTrash["parent"].toString()||nestedUpdate["root"].toString().isEmpty()||nestedUpdate["parent"].toString().isEmpty()||
+       (nestedCross&&(nestedUpdate["from"].toString()!=u.from||nestedUpdate["identity"].toString().isEmpty()))){
       ok=false;error=tr("Undo completed without a verified Trash receipt; refresh before retrying");
-    }
+    }else if(nestedCross&&!nestedUpdate["warning"].toString().isEmpty())error=nestedUpdate["warning"].toString();
    }
    QJsonObject crossUpdate;
    if(ok&&!u.crossTrash.isEmpty()){
@@ -3281,20 +3287,20 @@ public:
     }else if(!crossUpdate["warning"].toString().isEmpty())error=crossUpdate["warning"].toString();
    }
    operationTasks.finish(task,ok,error);if(ok){undoMoves.removeAt(undoIndex);if(!nestedUpdate.isEmpty()){advanceNestedUndo(undoMoves,nestedUpdate);advanceNestedBrowse(nestedUpdate);}
-    if(!crossUpdate.isEmpty()){
+    if(!crossUpdate.isEmpty()||nestedCross){
      invalidate(u.from);invalidate(QFileInfo(u.from).absolutePath());
      for(const auto&cached:directoryCache.keys())if(cached.startsWith(u.from+"/"))invalidate(cached);
      queueTrashIcon();if(activeUsage())queueUsageDeviceRefresh();
     }
     if(usageSession){usageSession->invalidate(u.from,true);usageSession->invalidate(u.to,true);}if(!activeUsage())refresh();
-    if(!crossUpdate.isEmpty()&&!error.isEmpty())showOperationError(error);
+    if((!crossUpdate.isEmpty()||nestedCross)&&!error.isEmpty())showOperationError(error);
    }else showOperationError(error);
    p->deleteLater();
   });
   connect(p,&QProcess::errorOccurred,this,[this,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){undoBusy=false;operationTasks.finish(task,false,p->errorString());showOperationError(p->errorString());p->deleteLater();}});
   if(!crossRecord.isEmpty()){
    connect(p,&QProcess::started,this,[p,crossRecord]{p->write(crossRecord);p->closeWriteChannel();});
-   p->start(core,QStringList{"undo-trash-cross-mount"});return;
+   p->start(core,QStringList{nestedCross?"undo-trash-nested-cross":"undo-trash-cross-mount"});return;
   }
   p->start(core,!u.nestedTrash.isEmpty()?QStringList{"undo-trash-nested",QString::fromUtf8(QJsonDocument(u.nestedTrash).toJson(QJsonDocument::Compact))}:u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity});
  }
@@ -3350,6 +3356,17 @@ public:
     if(o["version"].toInt()==1&&o["kind"].toString()=="cross-trash-root"&&source.startsWith('/')&&stored.startsWith('/')&&
        !identity.isEmpty()&&!o["fromParent"].toString().isEmpty()&&o["tree"].toString().size()==64&&o["metadata"].isObject()&&o["trashDirs"].isObject())
      recorded->append({source,stored,identity,false,false,{},{},payload});
+    return;
+   }
+   if(raw.startsWith("undo-trash-nested-cross ")){
+    if(raw.size()>1024*1024)return;
+    const auto o=QJsonDocument::fromJson(raw.mid(24)).object();
+    const auto from=o["from"].toString(),stored=o["stored"].toString(),relative=o["relative"].toString(),identity=o["identity"].toString();
+    if(o.size()==12&&o["version"].toInt()==1&&o["kind"].toString()=="nested-cross-trash"&&from.startsWith('/')&&stored.startsWith('/')&&
+       !relative.isEmpty()&&!relative.startsWith('/')&&!identity.isEmpty()&&!o["fromParent"].toString().isEmpty()&&
+       !o["root"].toString().isEmpty()&&!o["parent"].toString().isEmpty()&&!o["info"].toString().isEmpty()&&
+       o["infoDigest"].toString().size()==64&&o["tree"].toString().size()==64)
+     recorded->append({from,QDir(stored).filePath(relative),identity,false,false,{},o});
     return;
    }
    if(raw.startsWith("undo-trash-nested ")){
