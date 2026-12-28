@@ -795,14 +795,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        app.smallthingz.bettermail.mcp.McpTools.foreground = java.lang.ref.WeakReference(this)
+        app.smallthingz.mcp.provider.McpUi.attach(this)
         web?.let { reader -> reader.post { reader.scheduleResponsiveLook() } }
     }
 
     override fun onPause() {
         web?.retireView()
-        if (app.smallthingz.bettermail.mcp.McpTools.foreground.get() === this)
-            app.smallthingz.bettermail.mcp.McpTools.foreground.clear()
+        app.smallthingz.mcp.provider.McpUi.detach(this)
         super.onPause()
     }
 
