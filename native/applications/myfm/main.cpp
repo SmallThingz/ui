@@ -2747,7 +2747,8 @@ class Window:public QMainWindow{
   if(receipt&&!admitArchiveAction(*receipt))return;
   const auto original=QFileInfo(outer).absolutePath();
   if(trashSource&&(expected.isEmpty()||trashActionIdentity(outer)!=expected)){showOperationError("Archive changed since action was offered; source retained");return;}
-  QStringList args{"archive-extract-here",source,dest,trashSource?"trash":"keep"};if(trashSource)args<<expected;else if(receipt)args<<receipt->identity;
+  if(!trashSource&&!expected.isEmpty()&&archiveStamp(outer)!=expected){showOperationError("Archive changed since action was offered; refresh and try again");return;}
+  QStringList args{"archive-extract-here",source,dest,trashSource?"trash":"keep"};if(trashSource||!expected.isEmpty())args<<expected;else if(receipt)args<<receipt->identity;
   // Publication precedes optional checked Trash. A terminal failure or
   // cancellation may therefore have committed files or changed the source
   // directory. Reconcile conservatively without granting success to a
@@ -3216,7 +3217,7 @@ public:
     if(shuttingDown||generation!=contextGeneration||path!=contextPath||file.path!=clicked||!file.runnable())return;
     *admitted=file;run->setVisible(true);terminal->setVisible(file.terminalAvailable);
    });probe->setFuture(inspection);
-  }if(!clicked.isEmpty()&&archiveFile(clicked)){add(&menu,"Browse Archive","package-x-generic","",[this,clicked]{browseArchive(clicked);});add(&menu,"Extract Archive","package-x-generic","",[this,clicked]{extractArchive(archiveRoot(clicked));},MenuTransferAccess::Idle);const auto expected=trashActionIdentity(clicked);add(&menu,"Extract and Trash","user-trash","",[this,clicked,expected]{extractArchive(archiveRoot(clicked),true,false,expected);},MenuTransferAccess::Idle)->setEnabled(!mtpBusy&&!expected.isEmpty());}}if(folder){add(&menu,"Open in New Tab","tab-new","",[this,target]{addTab(target);});if(local)add(&menu,"Open in New Window","window-new","",[this,target]{openWindow(target);});}menu.addSeparator();}
+  }if(!clicked.isEmpty()&&archiveFile(clicked)){add(&menu,"Browse Archive","package-x-generic","",[this,clicked]{browseArchive(clicked);});const auto extractExpected=archiveStamp(clicked);add(&menu,"Extract Archive","package-x-generic","",[this,clicked,extractExpected]{if(!extractExpected.isEmpty())extractArchive(archiveRoot(clicked),false,false,extractExpected);},MenuTransferAccess::Idle)->setEnabled(!mtpBusy&&!extractExpected.isEmpty());const auto expected=trashActionIdentity(clicked);add(&menu,"Extract and Trash","user-trash","",[this,clicked,expected]{extractArchive(archiveRoot(clicked),true,false,expected);},MenuTransferAccess::Idle)->setEnabled(!mtpBusy&&!expected.isEmpty());}}if(folder){add(&menu,"Open in New Tab","tab-new","",[this,target]{addTab(target);});if(local)add(&menu,"Open in New Window","window-new","",[this,target]{openWindow(target);});}menu.addSeparator();}
  if(local&&!item){auto*create=menu.addMenu(menuIcon("list-add",QStyle::SP_FileDialogNewFolder),"Create New");create->setEnabled(!mtpBusy);add(create,"Folder","folder-new","Ctrl+Shift+N",[this]{operation("mkdir");},MenuTransferAccess::Idle);add(create,"Text File","document-new","",[this]{const auto parent=path;const auto requestGeneration=generation,tab=activeTabIdentity();bool ok=false;auto n=askFileName(this,"New file","File name",QStringLiteral("New File.txt"),QStringLiteral("Create"),&ok);if(!ok)return;if(mtpBusy){showOperationError("Finish the device transfer before changing files");return;}if(n.isEmpty()||n.contains('/')||n=="."||n==".."||n.contains(QChar(0))){showOperationError("Invalid filename");return;}if(!stableRows()||path!=parent||generation!=requestGeneration||activeTabIdentity()!=tab)return;job({"new-file",QDir(parent).filePath(n)},[this](auto){refresh();});},MenuTransferAccess::Idle);}
  if(item){if(local)add(&menu,"Cut","edit-cut","Ctrl+X",[this]{operation("cut");});add(&menu,"Copy","edit-copy","Ctrl+C",[this]{operation("copy");});}if(contextPasteAvailable(path,QApplication::clipboard()->mimeData()))add(&menu,"Paste","edit-paste","Ctrl+V",[this]{operation("paste");},MenuTransferAccess::Idle);if(local&&item)add(&menu,"Rename","edit-rename","F2",[this]{operation("rename");},MenuTransferAccess::Idle);
  if(!item){menu.addSeparator();auto*sort=menu.addMenu(menuIcon("view-sort-ascending"),"Sort By");const QStringList sortIcons{"sort-name","view-statistics","view-calendar-day"};for(auto pair:QList<QPair<QString,int>>{{"Name",0},{"Size",1},{"Modified",2}})add(sort,pair.first,sortIcons.at(pair.second),"",[this,pair]{model.changeSortPreference(pair.second,Qt::AscendingOrder);});}
@@ -4832,6 +4833,38 @@ public:
   }
   qunsetenv("MYFM_ARCHIVE_CANCEL_MODE");
   fprintf(stderr,"ARCHIVE_COPY_CANCEL PASS exact clean/partial/late task states, undo receipt, inactive destination invalidation, no Pause\n");return 0;
+ }
+ int localArchiveReceiptFixture(){
+  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto fixture=QDir(qEnvironmentVariable("MYFM_LOCAL_ARCHIVE_RECEIPT_FIXTURE")).canonicalPath();
+  if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QCoreApplication::arguments().value(1)!=fixture||
+     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||qApp->platformName()!="offscreen")return 571;
+  const auto source=QDir(fixture).filePath("selected.zip"),replacement=QDir(fixture).filePath("replacement.zip"),held=QDir(fixture).filePath("held.zip"),output=QDir(fixture).filePath("proof.txt");
+  if(!QFileInfo(source).isFile()||!QFileInfo(replacement).isFile()||QFileInfo::exists(held)||QFileInfo::exists(output))return 572;
+  auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
+  auto find=[&]{auto rows=view->model()->match(view->model()->index(0,0),Qt::DisplayRole,QStringLiteral("selected.zip"),1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
+  if(!until([&]{return path==fixture&&stableRows()&&find().isValid();}))return 573;
+  // Isolate the action's own receipt from directory-watcher invalidation.
+  watcher.blockSignals(true);const auto before=operationTasks.rows().size();
+  auto invoke=[&](bool replace){
+   bool fired=false,replaced=!replace;auto i=find();if(!i.isValid())return false;
+   view->scrollTo(i);auto point=view->visualRect(i).center();
+   QTimer::singleShot(0,this,[&]{auto*m=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!m)return;
+    if(m->objectName()!="fileContextMenu"){m->close();return;}
+    for(auto*a:m->actions())if(a->text()=="Extract Archive"&&a->isEnabled()){
+     if(replace)replaced=QFile::rename(source,held)&&QFile::rename(replacement,source);
+     if(replaced){fired=true;a->trigger();}break;
+    }
+    m->close();
+   });
+   contextMenu(view,point);return fired&&replaced;
+  };
+  if(!invoke(true)||operationTasks.rows().size()!=before||QFileInfo::exists(output)||!status->text().contains("Archive changed since action was offered"))return 574;
+  watcher.blockSignals(false);refresh(true);
+  if(!until([&]{return path==fixture&&stableRows()&&find().isValid();})||!invoke(false))return 575;
+  if(!until([&]{return operationTasks.rows().size()==before+1&&!operationTasks.active();})||
+     operationTasks.rows().last().state!=OperationTasks::State::Completed||!QFileInfo(output).isFile())return 576;
+  fprintf(stderr,"LOCAL_ARCHIVE_RECEIPT_UI_PASS actual context action rejects replacement and admits fresh extraction\n");return 0;
  }
  int archiveSelectedVersionFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
@@ -6554,6 +6587,7 @@ if(app.arguments().contains("--archive-extract-ui-test")){
 }
 if(app.arguments().contains("--visible-batch-row-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.visibleBatchRowFixture());});
 if(app.arguments().contains("--archive-copy-cancel-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archiveCopyCancelFixture());});
+if(app.arguments().contains("--local-archive-receipt-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.localArchiveReceiptFixture());});
 if(app.arguments().contains("--archive-selected-version-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archiveSelectedVersionFixture());});
 if(app.arguments().contains("--archive-partial-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.archivePartialFixture());});
 if(app.arguments().contains("--mtp-fail-nav-ui-test"))QTimer::singleShot(0,&w,[&]{app.exit(w.mtpFailedNavigationFixture());});
