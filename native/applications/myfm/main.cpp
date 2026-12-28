@@ -18,6 +18,7 @@
 #include "sharp_style.hpp"
 #include "context_anchor_menu.hpp"
 #include "trash_refresh_selection.hpp"
+#include "trash_transfer_receipt.hpp"
 #include "thin_scroll.hpp"
 #include "visual_admission.hpp"
 #include "chrome_metrics.hpp"
@@ -1132,7 +1133,7 @@ class Window:public QMainWindow{
  struct TrashBrowseRoot{QString stored,identity,label,infoIdentity;};QHash<QString,TrashBrowseRoot> trashBrowseRoots;
  QByteArray trashListingReceipts;quint64 trashReceiptGeneration=0;QString trashReceiptPath;
  struct TrashBrowseTarget{TrashBrowseRoot root;QString token,relative;QStringList parts;};
- struct DeferredTrashPreview{TrashBrowseRoot root;QString relative,name,source;bool symlink=false;quint64 generation=0;};std::optional<DeferredTrashPreview> deferredTrashPreview;
+ struct DeferredTrashPreview{TrashBrowseRoot root;QString relative,name,source,leaf;bool symlink=false;quint64 generation=0;};std::optional<DeferredTrashPreview> deferredTrashPreview;
  QTreeWidget *side=nullptr;QSet<QString> pendingSidebarMounts;DeviceDelegate*sidebarDelegate=nullptr;QTreeWidgetItem*devicesGroup=nullptr;QToolBar*navigationToolbar=nullptr;QWidget*tabStrip=nullptr;QToolButton*newTabButton=nullptr;QToolButton*navigationMenu=nullptr;OperationTaskPanel*operationTaskPanel=nullptr;QAction*emptyTrashAction=nullptr;QAction*diskUsageAction=nullptr;std::optional<ChromeMetrics> chromeMetrics;bool chromeUpdatePosted=false;
  QLineEdit *address=nullptr; QStackedWidget *location; QWidget *crumbs=nullptr; QHBoxLayout *crumbLayout; QAction *backAction,*forwardAction,*hiddenAction=nullptr; QTabBar *tabs=nullptr; struct NavigationIntent{QString path;bool record=false;int cursor=-1;};
  struct MtpNavigation{QString uri,error,token,routeToken,departed,departedToken;int historyCursor=-1;QList<QByteArray>batches;QByteArray finalData;qsizetype previewBytes=0;quint32 previewCount=0;quint64 receipt=0,owner=0;bool loading=true,presented=false,started=false,issued=false;};
@@ -1348,7 +1349,7 @@ class Window:public QMainWindow{
   if(trashIconDirty){trashIconDirty=false;updateTrashIcon();}
   if(view)view->viewport()->update();
   if(!deferredError.isEmpty()){const auto error=std::exchange(deferredError,QString());showOperationError(error);}
-  if(deferredTrashPreview){auto request=std::move(*deferredTrashPreview);deferredTrashPreview.reset();if(stableRows()&&path==request.source&&generation==request.generation)requestTrashPreview(request.root,request.relative,request.name,request.symlink);}
+  if(deferredTrashPreview){auto request=std::move(*deferredTrashPreview);deferredTrashPreview.reset();if(stableRows()&&path==request.source&&generation==request.generation)requestTrashPreview(request.root,request.relative,request.name,request.symlink,request.leaf);}
  }
  void openWindow(const QString&target){if(!target.isEmpty()&&!target.startsWith("mtp:/"))QProcess::startDetached(QCoreApplication::applicationFilePath(),{target});}
  void loadPropertiesAssociation(const QString&target,QPointer<FilePropertiesDialog> guard){
@@ -1504,16 +1505,10 @@ class Window:public QMainWindow{
   else notifyVirtualProgress({QPointer<FilePropertiesDialog>(d)},trash,virtualSummaries[p].progress);
  }
  QString selectedTrashLeafReceipt(int row)const{
-  if(trashReceiptGeneration!=generation||trashReceiptPath!=path||!trashBrowsePath(path)||!model.safe(row)||!model.dir(row)||model.symlink(row))return {};
-  const auto id=model.object(row);if(!id)return {};
-  const auto offset=qsizetype(id-1);if(offset>trashListingReceipts.size()-2)return {};
-  const auto n=qFromLittleEndian<quint16>(trashListingReceipts.constData()+offset);
-  if(!n||n>256||n>trashListingReceipts.size()-offset-2)return {};
-  const auto value=trashListingReceipts.mid(offset+2,n);
-  for(const auto ch:value)if(ch!=':'&&ch!='-'&&(ch<'0'||ch>'9'))return {};
-  if(value.count(':')!=5)return {};
-  return QString::fromLatin1(value);
+  if(trashReceiptGeneration!=generation||trashReceiptPath!=path||!trashBrowsePath(path)||!model.safe(row))return {};
+  return myfm_trash::packedReceipt(trashListingReceipts,model.object(row),model.fileSize(row),model.dir(row),model.symlink(row));
  }
+
  // Read-only Properties uses the current persistent MTP session, not
  // another USB worker. A single native walk yields between directories;
  // same-receipt observers share progress, pending selections are bounded.
@@ -2172,7 +2167,7 @@ class Window:public QMainWindow{
  }
  QString trashLabel(const QString&uri)const{auto target=trashTarget(uri);return target?(target->parts.isEmpty()?target->root.label:target->parts.last()):QStringLiteral("Trash");}
  QString trashRootRoute(const TrashBrowseRoot&root){
-  if(root.stored.isEmpty()||root.identity.isEmpty())return {};auto token=QString::fromLatin1(QCryptographicHash::hash(root.stored.toUtf8()+QByteArray(1,'\0')+root.identity.toUtf8()+QByteArray(1,'\0')+root.infoIdentity.toUtf8(),QCryptographicHash::Sha256).toHex().left(32));trashBrowseRoots.insert(token,root);return trashBrowsePrefix+token;
+  if(root.stored.isEmpty()||root.identity.isEmpty()||root.infoIdentity.isEmpty())return {};auto token=QString::fromLatin1(QCryptographicHash::hash(root.stored.toUtf8()+QByteArray(1,'\0')+root.identity.toUtf8()+QByteArray(1,'\0')+root.infoIdentity.toUtf8(),QCryptographicHash::Sha256).toHex().left(32));trashBrowseRoots.insert(token,root);return trashBrowsePrefix+token;
  }
  void failTrashNavigation(quint64 id,const QString&uri,const QString&error){
   if(id!=generation)return;const bool lost=error.contains(QStringLiteral("Trash item no longer exists or changed"));auto target=trashTarget(uri);if(lost&&target)trashBrowseRoots.remove(target->token);
@@ -2465,15 +2460,14 @@ class Window:public QMainWindow{
  }
  list->setSortingEnabled(true);list->sortByColumn(qMax(0,sortColumn),sortOrder);if(retained)retained->restore(list);const auto departed=path;const bool sourceChanged=path!=p||restoringTab;const int oldPos=pos;const auto oldCount=history.size();if(path!=p)list->selectionModel()->clear();path=p;pending=p;endDirectoryWatch();clearNavigationIntent();view=list;views->setCurrentWidget(list);commitHistory(p,record,cursor);queueTrashIcon();updateLocation(p,sourceChanged||pos!=oldPos||history.size()!=oldCount);restoreHistoryView(cursor,departed);status->setText(QString("%1 items in Trash").arg(trashModel.rowCount()));refreshDeferredDirectory();},false,[=,this]{navigationFailed(id);});return;}auto id=++generation;trashListingReceipts.clear();trashReceiptGeneration=0;trashReceiptPath.clear();pending=p;model.setMutationAllowed(p==path&&p!=unavailableDirectory&&p!=staleDirectoryIdentity);debounce.stop();cancelScan();status->setText(p==path?"Refreshing…":"Loading…");if(p.startsWith("mtp:/")&&mtp){enterMtp(p,record,force,cursor,departedMtpToken,admittedMtpRouteToken);return;}if(!force&&directoryCache.contains(p)){auto data=directoryCache.value(p);cacheLru.removeAll(p);cacheLru.append(p);model.load(data,[=,this](bool ok){if(id==generation){if(ok)commitDirectory(p,record,cursor);else{invalidate(p);navigationFailed(id,"Invalid cached directory data");}}});return;}const auto listingStamp=archivePath(p)?archiveStamp(archiveOuter(p)):QString();
  if(archivePath(p)&&listingStamp.isEmpty()){navigationFailed(id,"Archive no longer exists");return;}
- QStringList scanArgs{"scan",p};if(archivePath(p))scanArgs<<listingStamp;if(trashBrowsePath(p)){auto target=trashTarget(p);if(!target){failTrashNavigation(id,p,"Trash item no longer exists or changed");return;}scanArgs={"trash-browse",target->root.stored,target->root.identity,target->relative};if(!target->root.infoIdentity.isEmpty()){scanArgs[0]="trash-browse-receipts";scanArgs<<target->root.infoIdentity;}}
+ QStringList scanArgs{"scan",p};if(archivePath(p))scanArgs<<listingStamp;if(trashBrowsePath(p)){auto target=trashTarget(p);if(!target){failTrashNavigation(id,p,"Trash item no longer exists or changed");return;}scanArgs={"trash-browse",target->root.stored,target->root.identity,target->relative};if(!target->root.infoIdentity.isEmpty()){scanArgs[0]="trash-browse-transfer-receipts";scanArgs<<target->root.infoIdentity;}}
  auto*proc=new QProcess(this);proc->setObjectName("directoryScanWorker");scan=proc;connect(proc,&QProcess::finished,this,[=,this](int code,QProcess::ExitStatus st){auto data=proc->readAllStandardOutput();auto err=proc->readAllStandardError();if(scan==proc)scan=nullptr;proc->deleteLater();if(id!=generation)return;if(code||st!=QProcess::NormalExit){if(trashBrowsePath(p))failTrashNavigation(id,p,QString::fromUtf8(err).trimmed());else navigationFailed(id,QString::fromUtf8(err));return;}QByteArray receiptSidecar;
- if(scanArgs.value(0)=="trash-browse-receipts"){
-  if(data.size()<12||!data.startsWith("MTR1")){failTrashNavigation(id,p,"Invalid Trash receipt listing");return;}
-  const auto length=qFromLittleEndian<quint32>(data.constData()+4);
-  if(length>8u*1024u*1024u||quint64(length)>quint64(data.size()-12)){failTrashNavigation(id,p,"Invalid Trash receipt listing");return;}
-  receiptSidecar=data.mid(8,length);data.remove(0,8+qsizetype(length));
+ if(scanArgs.value(0)=="trash-browse-transfer-receipts"){
+  const auto length=myfm_trash::packedListingLength(data);
+  if(!length){failTrashNavigation(id,p,"Invalid Trash receipt listing");return;}
+  receiptSidecar=data.mid(8,*length);data.remove(0,8+*length);
  }
- rememberDirectory(p,data);model.load(std::move(data),[=,this](bool ok){if(id!=generation)return;if(!ok){invalidate(p);if(trashBrowsePath(p))failTrashNavigation(id,p,"Invalid Trash directory data");else navigationFailed(id,"Invalid directory data");return;}if(archivePath(p)){archiveListingPath=p;archiveListingIdentity=listingStamp;}if(scanArgs.value(0)=="trash-browse-receipts"){trashListingReceipts=receiptSidecar;trashReceiptGeneration=id;trashReceiptPath=p;}else{trashListingReceipts.clear();trashReceiptGeneration=0;trashReceiptPath.clear();}commitDirectory(p,record,cursor);});});connect(proc,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(scan==proc)scan=nullptr;proc->deleteLater();if(id!=generation)return;if(trashBrowsePath(p))failTrashNavigation(id,p,proc->errorString());else navigationFailed(id,proc->errorString());}});proc->start(core,scanArgs);}
+ rememberDirectory(p,data);model.load(std::move(data),[=,this](bool ok){if(id!=generation)return;if(!ok){invalidate(p);if(trashBrowsePath(p))failTrashNavigation(id,p,"Invalid Trash directory data");else navigationFailed(id,"Invalid directory data");return;}if(archivePath(p)){archiveListingPath=p;archiveListingIdentity=listingStamp;}if(scanArgs.value(0)=="trash-browse-transfer-receipts"){trashListingReceipts=receiptSidecar;trashReceiptGeneration=id;trashReceiptPath=p;}else{trashListingReceipts.clear();trashReceiptGeneration=0;trashReceiptPath.clear();}commitDirectory(p,record,cursor);});});connect(proc,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(scan==proc)scan=nullptr;proc->deleteLater();if(id!=generation)return;if(trashBrowsePath(p))failTrashNavigation(id,p,proc->errorString());else navigationFailed(id,proc->errorString());}});proc->start(core,scanArgs);}
  QString selected()const{if(!stableRows())return {};if(auto*u=activeUsage())return u->selection().value(0);auto i=view->currentIndex();if(path==trashPath)return i.isValid()?trashModel.index(i.row(),0).data(Qt::UserRole).toString():QString();return i.isValid()&&model.safe(i.row())?(trashBrowsePath(path)?trashBrowseChild(path,model.file(i.row())):archivePath(path)?archiveChild(path,model.file(i.row())):QDir(path).filePath(model.file(i.row()))):QString();}
  void completeMtpReadRetry(){
   invalidateMtpClipboard();
@@ -2641,15 +2635,15 @@ class Window:public QMainWindow{
   }
   auto*buttons=new QDialogButtonBox(QDialogButtonBox::Close,d);connect(buttons,&QDialogButtonBox::rejected,d,&QDialog::close);l->addWidget(buttons);fitNaturalDialog(d,this,contentView?58:0,contentView?17:0);d->show();
  }
- void requestTrashPreview(const TrashBrowseRoot&root,const QString&relative,const QString&name,bool symlink){
-  if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,path,symlink,generation};return;}
-  if(symlink){renderTrashPreview(name,true);return;}if(root.stored.isEmpty()||root.identity.isEmpty())return;
+ void requestTrashPreview(const TrashBrowseRoot&root,const QString&relative,const QString&name,bool symlink,const QString&leaf){
+  if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,path,leaf,symlink,generation};return;}
+  if(root.stored.isEmpty()||root.identity.isEmpty()||root.infoIdentity.isEmpty()||leaf.isEmpty()){showOperationError("No exact Trash preview receipt; refresh and select the item again");return;}if(symlink){renderTrashPreview(name,true);return;}
   const auto source=path;const auto id=generation;auto valid=[this,source,id]{return stableRows()&&path==source&&generation==id;};
-  job({"trash-browse-preview",root.stored,root.identity,relative,"prefix"},[=,this](QByteArray raw){
-   if(!valid()||raw.size()<8)return;if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,source,symlink,id};return;}const auto total=qFromLittleEndian<quint64>(raw.constData());auto bytes=raw.mid(8);if(quint64(bytes.size())>total)return;
+  job({"trash-browse-preview-checked",root.stored,root.identity,relative,"prefix",leaf,root.infoIdentity},[=,this](QByteArray raw){
+   if(!valid()||raw.size()<8)return;if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,source,leaf,symlink,id};return;}const auto total=qFromLittleEndian<quint64>(raw.constData());auto bytes=raw.mid(8);if(quint64(bytes.size())>total)return;
    const auto mime=QMimeDatabase().mimeTypeForData(bytes).name();
    if(mime.startsWith("image/")&&mime!="image/svg+xml"&&total<=32*1024*1024&&quint64(bytes.size())<total){
-    job({"trash-browse-preview",root.stored,root.identity,relative,"full"},[=,this](QByteArray full){if(!valid()||full.size()<8)return;if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,source,symlink,id};return;}const auto size=qFromLittleEndian<quint64>(full.constData());auto data=full.mid(8);if(quint64(data.size())<=size)renderTrashPreview(name,false,std::move(data),size);});return;
+    job({"trash-browse-preview-checked",root.stored,root.identity,relative,"full",leaf,root.infoIdentity},[=,this](QByteArray full){if(!valid()||full.size()<8)return;if(!visualExposed){deferredTrashPreview=DeferredTrashPreview{root,relative,name,source,leaf,symlink,id};return;}const auto size=qFromLittleEndian<quint64>(full.constData());auto data=full.mid(8);if(quint64(data.size())<=size)renderTrashPreview(name,false,std::move(data),size);});return;
    }
    renderTrashPreview(name,false,std::move(bytes),total);
   });
@@ -2657,9 +2651,9 @@ class Window:public QMainWindow{
  void previewTrash(const QModelIndex&i){
   if(!i.isValid()||i.model()!=&trashModel)return;const auto item=trashModel.index(i.row(),0);TrashBrowseRoot root{item.data(TrashPathRole).toString(),item.data(TrashIdentityRole).toString(),item.data().toString(),item.data(TrashInfoIdentityRole).toString()};
   if(item.data(TrashFolderRole).toBool()){auto uri=trashRootRoute(root);if(!uri.isEmpty())navigate(uri);return;}
-  requestTrashPreview(root,{},root.label,item.data(TrashSymlinkRole).toBool());
+  requestTrashPreview(root,{},root.label,item.data(TrashSymlinkRole).toBool(),root.identity);
  }
- void activate(QModelIndex i){if(!stableRows()||!i.isValid())return;if(path==trashPath){previewTrash(i);return;}if(trashBrowsePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row()),child=trashBrowseChild(path,name);if(model.dir(i.row())&&!model.symlink(i.row()))navigate(child);else if(auto target=trashTarget(child))requestTrashPreview(target->root,target->relative,name,model.symlink(i.row()));return;}if(path.startsWith("mtp:/")){if(!mtpListed()||!model.safe(i.row())||!model.object(i.row()))return;if(model.dir(i.row())){navigate(namedMtpChild(i.row()));}else previewMtpFile(i.row());return;}
+ void activate(QModelIndex i){if(!stableRows()||!i.isValid())return;if(path==trashPath){previewTrash(i);return;}if(trashBrowsePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row()),child=trashBrowseChild(path,name);if(model.dir(i.row())&&!model.symlink(i.row()))navigate(child);else if(auto target=trashTarget(child))requestTrashPreview(target->root,target->relative,name,model.symlink(i.row()),selectedTrashLeafReceipt(i.row()));return;}if(path.startsWith("mtp:/")){if(!mtpListed()||!model.safe(i.row())||!model.object(i.row()))return;if(model.dir(i.row())){navigate(namedMtpChild(i.row()));}else previewMtpFile(i.row());return;}
  if(archivePath(path)){if(!model.safe(i.row()))return;const auto name=model.file(i.row());const auto child=archiveChild(path,name);if(model.dir(i.row()))navigate(child);else if(archiveFile(name))navigate(child+"!/");else {const auto receipt=archiveActionReceipt();if(!receipt){showOperationError("Archive selection changed; refresh and try again");return;}if(!admitArchiveAction(*receipt))return;auto dest=temporaryArchiveFile(name);if(!dest.isEmpty())job({"archive-member",child,dest,receipt->identity},[this,dest](auto){openLocalFiles({dest},false);});}return;}if(!model.safe(i.row())){status->setText("Filename cannot be represented safely");return;}auto p=QDir(path).filePath(model.file(i.row()));if(model.dir(i.row()))navigate(p);else if(archiveFile(p))browseArchive(p);else activateLocalFile(p);}
  void bulkRename(QString previewProgram={}){
   auto paths=selection();if(paths.size()<2)return;
@@ -3039,6 +3033,13 @@ class Window:public QMainWindow{
   }
   return urls;
  }
+ bool appendTrashTransferReceipt(QStringList&args,const QModelIndex&i){
+  if(path==trashPath){auto item=trashModel.index(i.row(),0);const auto stored=item.data(TrashPathRole).toString(),identity=item.data(TrashIdentityRole).toString(),info=item.data(TrashInfoIdentityRole).toString();if(stored.isEmpty()||identity.isEmpty()||info.isEmpty())return false;args<<stored<<identity<<QString()<<identity<<info;return true;}
+  if(!trashBrowsePath(path)||!model.safe(i.row()))return false;
+  const auto target=trashTarget(trashBrowseChild(path,model.file(i.row())));const auto leaf=selectedTrashLeafReceipt(i.row());
+  if(!target||leaf.isEmpty()||target->root.infoIdentity.isEmpty())return false;
+  args<<target->root.stored<<target->root.identity<<target->relative<<leaf<<target->root.infoIdentity;return true;
+ }
  void startTrashDrag(){
   if(!stableRows()||!view||(path!=trashPath&&!trashBrowsePath(path)))return;
   const QPointer<Window> owner(this);const QPointer<FileGrid> gridSource(view==grid?grid:nullptr);
@@ -3047,11 +3048,10 @@ class Window:public QMainWindow{
   const auto gesture=gridSource?gridSource->dragGesture():listSource->dragGesture();
   if(!(gridSource?gridSource->heldDrag(gesture):listSource->heldDrag(gesture)))return;
   const auto tab=activeTabIdentity(),requestGeneration=generation;const auto origin=path;
-  QStringList args{"trash-transfer-describe"};QSet<int> seen;
+  QStringList args{"trash-transfer-describe-checked"};QSet<int> seen;
   for(const auto&i:view->selectionModel()->selectedIndexes()){
    if(i.column()!=0||seen.contains(i.row()))continue;seen.insert(i.row());
-   if(path==trashPath){auto item=trashModel.index(i.row(),0);auto stored=item.data(TrashPathRole).toString(),identity=item.data(TrashIdentityRole).toString();if(stored.isEmpty()||identity.isEmpty()){showOperationError("Invalid Trash selection");return;}args<<stored<<identity<<QString();}
-   else{if(!model.safe(i.row())){showOperationError("Invalid Trash filename");return;}auto target=trashTarget(trashBrowseChild(path,model.file(i.row())));if(!target){showOperationError("Trash item no longer exists or changed");return;}args<<target->root.stored<<target->root.identity<<target->relative;}
+   if(!appendTrashTransferReceipt(args,i)){showOperationError("No exact Trash selection receipt; refresh and select the item again");return;}
    if(seen.size()>64){showOperationError("Select at most 64 Trash items per drag");return;}
   }
   if(args.size()==1)return;const auto count=seen.size();
@@ -3064,11 +3064,10 @@ class Window:public QMainWindow{
   });
  }
  void copyTrashSelection(bool moving){
-  if(!stableRows()||!view)return;QStringList args{"trash-transfer-describe"};
+  if(!stableRows()||!view)return;QStringList args{"trash-transfer-describe-checked"};
   auto indexes=view->selectionModel()->selectedIndexes();if(indexes.isEmpty()&&view->currentIndex().isValid())indexes<<view->currentIndex();
   QSet<int> seen;for(const auto&i:indexes){if(i.column()!=0||seen.contains(i.row()))continue;seen.insert(i.row());
-   if(path==trashPath){auto item=trashModel.index(i.row(),0);auto stored=item.data(TrashPathRole).toString(),identity=item.data(TrashIdentityRole).toString();if(stored.isEmpty()||identity.isEmpty()){showOperationError("Invalid Trash selection");return;}args<<stored<<identity<<QString();}
-   else if(trashBrowsePath(path)){if(!model.safe(i.row())){showOperationError("Invalid Trash filename");return;}auto target=trashTarget(trashBrowseChild(path,model.file(i.row())));if(!target){showOperationError("Trash item no longer exists or changed");return;}args<<target->root.stored<<target->root.identity<<target->relative;}
+   if(!appendTrashTransferReceipt(args,i)){showOperationError("No exact Trash selection receipt; refresh and select the item again");return;}
   }
   if(args.size()==1)return;
   const auto request=++clipboardGeneration;
