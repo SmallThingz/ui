@@ -141,8 +141,8 @@ struct VirtualDropPin {
         p->dev=QString::number(qulonglong(st.st_dev));p->ino=QString::number(qulonglong(st.st_ino));p->mode=QString::number(qulonglong(st.st_mode));p->mount=mountId(p->fd);
         return p->current()?p:std::shared_ptr<VirtualDropPin>{};
     }
-    // Same-mount whole or nested checked Move; cross-mount remains Copy
-    // only. Device IDs alone cannot distinguish bind mounts.
+    // Whole-item checked Move can use the durable cross-mount worker.
+    // Descendant Move still requires the same actual mount.
     bool canMoveTrash(const QJsonArray&rows)const{
 #if defined(STATX_MNT_ID)
         struct statx parent{};
@@ -171,7 +171,7 @@ struct VirtualDropPin {
             if(!source||source->identity!=row["leaf"].toString())return false;
             struct statx member{};const auto native=QFile::encodeName(memberPath);
             if(::statx(AT_FDCWD,native.constData(),AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&member)!=0||
-               !(member.stx_mask&STATX_MNT_ID)||member.stx_mnt_id!=parent.stx_mnt_id)return false;
+               !(member.stx_mask&STATX_MNT_ID)||(!relative.isEmpty()&&member.stx_mnt_id!=parent.stx_mnt_id))return false;
             const auto dest=QFile::encodeName(QDir(path).filePath(name));struct stat target{};
             if(::lstat(dest.constData(),&target)==0||errno!=ENOENT)return false;
         }
