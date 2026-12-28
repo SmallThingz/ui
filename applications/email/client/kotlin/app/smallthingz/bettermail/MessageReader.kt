@@ -480,10 +480,13 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         reply.bindAction(density, page.optBoolean("reply"), colors.primary, colors.primary) {
             activePage()?.let(ui::reply)
         }
-        if (previous === page || (previous != null && previous.opt("rich") === page.opt("rich") &&
+        val retainsBody = previous === page || (previous != null && previous.opt("rich") === page.opt("rich") &&
                 previous.opt("body") === page.opt("body") && previous.originalSourceId() == page.originalSourceId() &&
                 previous.opt("folder") == page.opt("folder") &&
-                previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))) {
+                previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))
+        if (retainsBody) {
+            // The body receipt does not establish equality of the native header metadata.
+            bindHeader(page, row, newDocument = false)
             if (previous !== page) {
                 formatPending?.cancel(); formatPending = null
                 forwardPending?.cancel(); forwardPending = null
@@ -496,20 +499,38 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }
         reset()
         updateFormatAction()
+        bindHeader(page, row, newDocument = true)
+        val rich = page.label("rich")
+        renderBody(rich.ifEmpty { page.label("body") }, rich.isNotEmpty(), true)
+        scheduleResponsiveLook()
+    }
+
+    private data class HeaderPresentation(val subject: String, val sender: String, val address: String,
+        val recipient: String, val date: String?)
+    private var headerPresentation: HeaderPresentation? = null
+
+    private fun bindHeader(page: JSONObject, row: JSONObject, newDocument: Boolean) {
         val from = page.people("from").firstOrNull()
         val email = from?.label("address").orEmpty().ifBlank { row.label("address") }.trim()
         val name = from?.label("name").orEmpty().ifBlank { row.label("sender") }.trim()
             .ifBlank { email.ifBlank { "Unknown sender" } }
-        recipient.text = page.recipientSummary(ui.model.activeUser)
-        subject.maxLines = 3
-        subject.text = row.label("subject").ifBlank { "(No subject)" }
-        senderHeading.bindSender(name, if (name.equals(email, true)) "" else email)
-        date.isVisible = !row.isNull("date")
-        date.text = if (date.isVisible) timestamp(row.getLong("date")) else ""
-        metadata.contentDescription = listOf(recipient.text, date.text, "Message details").filter { it.isNotEmpty() }.joinToString(", ")
-        val rich = page.label("rich")
-        renderBody(rich.ifEmpty { page.label("body") }, rich.isNotEmpty(), true)
-        scheduleResponsiveLook()
+        val next = HeaderPresentation(row.label("subject").ifBlank { "(No subject)" }, name,
+            if (name.equals(email, true)) "" else email, page.recipientSummary(ui.model.activeUser),
+            if (!row.isNull("date")) timestamp(row.getLong("date")) else null)
+        val previous = headerPresentation
+        if (newDocument) subject.maxLines = 3
+        if (previous?.subject != next.subject) subject.text = next.subject
+        if (previous == null || previous.sender != next.sender || previous.address != next.address)
+            senderHeading.bindSender(next.sender, next.address)
+        if (previous?.recipient != next.recipient) recipient.text = next.recipient
+        if (previous == null || previous.date != next.date) {
+            date.isVisible = next.date != null
+            date.text = next.date.orEmpty()
+        }
+        if (previous == null || previous.recipient != next.recipient || previous.date != next.date)
+            metadata.contentDescription = listOf(next.recipient, next.date.orEmpty(), "Message details")
+                .filter { it.isNotEmpty() }.joinToString(", ")
+        headerPresentation = next
     }
 
     private fun pane(): ReaderPane? = if (width <= dp(32)) null else ReaderPane(
