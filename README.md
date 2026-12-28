@@ -1,5 +1,17 @@
 # SmallThingz UI
 
+## Contributing from any app
+
+**Every app that uses SmallThingz UI can contribute directly to this repository.**
+Anyone working on a consuming app with repository write access can push UI
+changes straight to `main`. No app-specific branch or pull request is required.
+
+1. Start from the latest `main` in [SmallThingz/ui](https://github.com/SmallThingz/ui).
+2. Make and test the UI changes here. Keep app logic in the consuming app.
+3. Push directly to `main`. Merge any outstanding UI branches into `main` so
+   all apps can use the same code.
+4. If the app uses a submodule, update its pin to the tested commit on `main`.
+
 ## Desktop
 
 Run `./qt/preview` with CMake, a C++17 compiler and Qt 6 Widgets.
