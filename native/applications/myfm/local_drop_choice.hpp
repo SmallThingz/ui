@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QUrl>
 #include <optional>
+#include <memory>
 #include <cerrno>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -100,4 +101,69 @@ struct LocalDropSelection {
         return {{"op",op},{"destination",QJsonObject{{"path",destination},{"dev",destinationDev},
             {"ino",destinationIno},{"mode",destinationMode}}},{"sources",rows}};
     }
+};
+
+// Keep the exact directory inode alive until the receiving worker exits.
+// Its independently opened destination is checked against this receipt,
+// so neither path replacement nor inode reuse after consent can redirect
+// an archive/Trash copy.
+struct VirtualDropPin {
+    QString path,dev,ino,mode,mount;
+    int fd=-1;
+    VirtualDropPin()=default;
+    VirtualDropPin(const VirtualDropPin&)=delete;
+    VirtualDropPin&operator=(const VirtualDropPin&)=delete;
+    ~VirtualDropPin(){if(fd>=0)::close(fd);}
+    bool matches(const struct stat&st)const{
+        return S_ISDIR(st.st_mode)&&dev==QString::number(qulonglong(st.st_dev))&&
+            ino==QString::number(qulonglong(st.st_ino))&&mode==QString::number(qulonglong(st.st_mode));
+    }
+    static QString mountId(int handle){
+        QFile f("/proc/self/fdinfo/"+QString::number(handle));if(!f.open(QIODevice::ReadOnly))return {};
+        // procfs reports a zero file size even when fdinfo has data.
+        for(const auto&line:f.readAll().split('\n'))if(line.startsWith("mnt_id:")){
+            bool ok=false;const auto id=line.mid(7).trimmed().toULongLong(&ok);return ok?QString::number(id):QString();}
+        return {};
+    }
+    bool current()const{
+        struct stat held{},named{};const auto native=QFile::encodeName(path);
+        if(fd<0||mount.isEmpty()||::fstat(fd,&held)!=0||!matches(held)||mountId(fd)!=mount||
+           QFileInfo(path).canonicalFilePath()!=path||::faccessat(AT_FDCWD,native.constData(),W_OK|X_OK,AT_EACCESS)!=0)return false;
+        const int check=::open(native.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(check<0)return false;
+        const bool same=::fstat(check,&named)==0&&matches(named)&&mountId(check)==mount;::close(check);return same;
+    }
+    static std::shared_ptr<VirtualDropPin> capture(const QString&dest){
+        const auto path=QFileInfo(dest).canonicalFilePath();const auto native=QFile::encodeName(path);
+        if(!path.startsWith('/')||QFile::decodeName(native)!=path)return {};
+        auto p=std::make_shared<VirtualDropPin>();p->path=path;
+        p->fd=::open(native.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        struct stat st{};if(p->fd<0||::fstat(p->fd,&st)!=0)return {};
+        p->dev=QString::number(qulonglong(st.st_dev));p->ino=QString::number(qulonglong(st.st_ino));p->mode=QString::number(qulonglong(st.st_mode));p->mount=mountId(p->fd);
+        return p->current()?p:std::shared_ptr<VirtualDropPin>{};
+    }
+    // Move is currently implemented only for entire Trash items on the
+    // same mounted filesystem. Device IDs alone cannot detect bind mounts.
+    bool canMoveTrash(const QJsonArray&rows)const{
+#if defined(STATX_MNT_ID)
+        struct statx parent{};
+        if(!current()||::statx(fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&parent)!=0||!(parent.stx_mask&STATX_MNT_ID))return false;
+        QSet<QString> names;
+        for(const auto&value:rows){
+            const auto row=value.toObject();const auto stored=row["stored"].toString(),name=row["name"].toString();
+            if(!row["relative"].isString()||!row["relative"].toString().isEmpty()||name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains(QChar(0))||names.contains(name))return false;
+            names.insert(name);
+            const auto source=LocalDropEntry::read(stored);
+            if(!source||source->identity!=row["root"].toString()||source->identity!=row["leaf"].toString())return false;
+            struct statx member{};const auto native=QFile::encodeName(stored);
+            if(::statx(AT_FDCWD,native.constData(),AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&member)!=0||
+               !(member.stx_mask&STATX_MNT_ID)||member.stx_mnt_id!=parent.stx_mnt_id)return false;
+            const auto dest=QFile::encodeName(QDir(path).filePath(name));struct stat target{};
+            if(::lstat(dest.constData(),&target)==0||errno!=ENOENT)return false;
+        }
+        return !rows.isEmpty();
+#else
+        Q_UNUSED(rows);return false;
+#endif
+    }
+    QJsonObject receipt()const{return {{"path",path},{"dev",dev},{"ino",ino},{"mode",mode},{"mount",mount}};}
 };
