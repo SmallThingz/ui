@@ -125,6 +125,10 @@ open class NativeTopBarAction(
     internal fun bindSurfacePreset(preset: NativeSurfacePreset?) { surface?.setSurfacePreset(preset) }
     fun setSurfacePaletteImmediately(fill: Int, border: Int) { surface?.setPaletteImmediately(fill, border) }
     fun setDescription(value: String) = leaf.setDescription(value)
+    /** A retained button may change operations independently of its label or theme.
+     * Bind a stable semantic key whenever that operation changes; unchanged keys preserve input.
+     */
+    fun setActionOwnerKey(value: Any) = leaf.setActionOwnerKey(value)
     fun cancelInput() = leaf.cancelInput()
     fun invalidateTextSurfaceInk() = leaf.invalidate()
     fun bindAccessibility(cursor: PlainTextAccessibilityWindowScope,
@@ -174,7 +178,7 @@ private class NativeTopBarActionLeaf(
     private val foreground: (View, Int) -> Int,
     private val paintIcon: (Canvas, Rect, Int) -> Unit,
 ) : ViewGroup(context), NativeClickPhaseHost, NativePointerLayerShape, NativeMergedRowAccessibilityHost {
-    private val identity = Any()
+    private var identity: Any = Any()
     private var click: (() -> Unit)? = null
     private val iconBounds = Rect()
     private val colorMotion = ViewColorTransition(this, intArrayOf(initialTint), ::invalidate)
@@ -226,7 +230,7 @@ private class NativeTopBarActionLeaf(
         val targetTint = if (enabled) tint else srgbColorWithAlpha(tint, actionStyle.disabledAlpha)
         if (firstBind) colorMotion.snap(targetTint) else colorMotion.retarget(targetTint)
         indication.updateColor(indicationColor)
-        controller.bind(NativeClickBinding(identity, enabled, onClick = { performClick() }))
+        bindInput()
         updateGeometry(width, height)
         invalidate()
     }
@@ -236,6 +240,16 @@ private class NativeTopBarActionLeaf(
         updateGeometry(width, height)
     }
     fun setDescription(value: String) { descriptionView.contentDescription = value }
+    fun setActionOwnerKey(value: Any) {
+        if (identity == value) return
+        identity = value
+        bindInput()
+        // The semantic operation changed, not the physically focused View.
+        if (isFocused) controller.focusChanged(true)
+    }
+    private fun bindInput() {
+        controller.bind(if (click == null) null else NativeClickBinding(identity, isEnabled, onClick = { performClick() }))
+    }
     fun cancelInput() = controller.cancel()
     fun bindAccessibility(cursor: PlainTextAccessibilityWindowScope,
         geometry: NativePlainTextViewGeometry, sourceNode: (View) -> NativeSourceAccessibilityNode): AutoCloseable =
@@ -283,7 +297,7 @@ private class NativeTopBarActionLeaf(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         controller.attached()
-        controller.bind(if (click == null) null else NativeClickBinding(identity, isEnabled, onClick = { performClick() }))
+        bindInput()
         controller.focusChanged(isFocused)
     }
     override fun onDetachedFromWindow() { controller.detached(); super.onDetachedFromWindow() }

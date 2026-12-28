@@ -257,6 +257,8 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
 
     private fun bindClear() {
         val empty = query.isEmpty()
+        // Clear and done are different actions even when the same view remains visible.
+        clear.setActionOwnerKey(empty)
         val visible = !isIconified && (!empty || !hasBackAction)
         if (!visible) clear.cancelInput()
         clear.visibility = if (visible) View.VISIBLE else View.GONE
