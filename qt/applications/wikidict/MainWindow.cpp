@@ -369,7 +369,7 @@ void MainWindow::search(bool more) {
         }
         more_ = response["has_more"].toBool();
         auto total = response["total_matches"].toInteger();
-        count_->setText(total ? tr("%L1 matches").arg(total) : tr("No matches"));
+        count_->setText(total == 1 ? tr("1 match") : total ? tr("%L1 matches").arg(total) : tr("No matches"));
     } catch (const std::exception &e) { count_->setText(QString::fromUtf8(e.what())); }
 }
 
@@ -532,7 +532,12 @@ void MainWindow::render() {
     reader_->setHtml(html);
     const int arrowSize = reader_->fontMetrics().height() * 2 / 3;
     auto arrow = [&](const char *url, QStyle::StandardPixmap icon) {
-        const auto pixmap = reader_->style()->standardIcon(icon).pixmap(arrowSize, arrowSize);
+        auto pixmap = reader_->style()->standardIcon(icon).pixmap(arrowSize, arrowSize);
+        {
+            QPainter tint(&pixmap);
+            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            tint.fillRect(QRectF(QPointF(), pixmap.deviceIndependentSize()), reader_->palette().color(QPalette::Link));
+        }
         reader_->document()->addResource(QTextDocument::ImageResource, QUrl(url), pixmap);
     };
     arrow("wiki:expanded", QStyle::SP_ArrowDown);

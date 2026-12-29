@@ -14,7 +14,7 @@ class QLineEdit;
 class QNetworkReply;
 class QProgressBar;
 class QPushButton;
-class QTemporaryFile;
+class QTemporaryDir;
 class QThread;
 class QTreeWidget;
 class QTreeView;
@@ -42,9 +42,16 @@ private:
     void stopCatalogRefresh();
     void fetchNextCatalog();
     void downloadSelected();
+    void selectSections(const LibraryStorage::CatalogItem &item, const QByteArray &header);
+    void downloadNext(const LibraryStorage::CatalogItem &item, QList<LibraryStorage::SectionPart> parts,
+                      qint64 received, qint64 total);
+    void downloadFull(const LibraryStorage::CatalogItem &item);
+    void fetchFile(const QUrl &url, const QString &name, const LibraryStorage::SectionPart &part,
+                   qint64 base, qint64 total, std::function<void(const QString &)> done);
     void addSource();
     void removeSource();
-    void startImport(const QString &file, const QByteArray &hash = {}, qint64 bytes = -1, const QString &sourceName = {}, bool packed = false);
+    void startImport(const QString &file, const QByteArray &hash = {}, qint64 bytes = -1,
+                     const QString &sourceName = {}, bool packed = false, bool sections = false);
     void finishOperation(const QString &message, bool error = false);
     void setBusy(bool busy, const QString &label = {});
     void runWorker(std::function<void()> task, std::function<void(const QString &)> finished, bool reconcileInstalled = true);
@@ -64,7 +71,7 @@ private:
     QThread *worker_ = nullptr;
     QNetworkAccessManager *network_ = nullptr;
     QPointer<QNetworkReply> reply_;
-    std::unique_ptr<QTemporaryFile> download_;
+    std::unique_ptr<QTemporaryDir> download_;
     QList<LibraryStorage::Dictionary> dictionaries_;
     QList<LibraryStorage::CatalogItem> catalog_;
     QStringList pendingSources_;
