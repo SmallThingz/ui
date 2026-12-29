@@ -29,27 +29,53 @@ internal fun Line.linkedText(follow: (String) -> Unit): CharSequence {
 internal class Pronunciation(private val context: Context) : AutoCloseable {
     private var engine: TextToSpeech? = null
     private var ready = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var serial = 0L
     private var request: (() -> Unit)? = null
-    fun speak(word: String, code: String, unavailable: () -> Unit) {
+    private var complete: ((Boolean) -> Unit)? = null
+    private val timeout = Runnable { finish(false) }
+    private fun finish(success: Boolean) {
+        main.removeCallbacks(timeout)
+        request = null
+        val callback = complete
+        complete = null
+        callback?.invoke(success)
+    }
+    private val listener = object : android.speech.tts.UtteranceProgressListener() {
+        private fun result(id: String?, ok: Boolean) {
+            main.post { if (id == serial.toString()) finish(ok) }
+        }
+        override fun onStart(id: String?) = result(id, true)
+        override fun onDone(id: String?) = result(id, true)
+        override fun onError(id: String?) = result(id, false)
+    }
+    fun speak(word: String, code: String, done: (Boolean) -> Unit) {
+        stop()
+        complete = done
+        main.postDelayed(timeout, 15000)
         val locale = Locale.forLanguageTag(code.replace('_', '-'))
-        if (locale.language.isBlank()) return unavailable()
         fun play() {
-            val tts = engine ?: return
+            val tts = engine ?: return finish(false)
             if (tts.setLanguage(locale) < 0 ||
-                tts.speak(word, TextToSpeech.QUEUE_FLUSH, null, "word") == TextToSpeech.ERROR) unavailable()
+                tts.speak(word, TextToSpeech.QUEUE_FLUSH, null, serial.toString()) == TextToSpeech.ERROR) finish(false)
         }
         if (ready) return play()
         request = ::play
         if (engine == null) engine = TextToSpeech(context) { status ->
-            ready = status == TextToSpeech.SUCCESS
-            if (ready) request?.invoke() else {
-                if (request != null) unavailable()
-                close()
+            main.post {
+                if (engine == null) return@post
+                ready = status == TextToSpeech.SUCCESS
+                if (ready) {
+                    engine?.setOnUtteranceProgressListener(listener)
+                    request?.invoke()
+                } else {
+                    finish(false)
+                    close()
+                }
             }
-            request = null
         }
     }
-    fun stop() { request = null; engine?.stop() }
+    fun stop() { serial++; finish(true); engine?.stop() }
     override fun close() {
         stop()
         engine?.shutdown()

@@ -10,7 +10,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.activity.ComponentActivity
-import androidx.activity.addCallback
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -58,17 +57,24 @@ internal class ReaderHost(
     private var scroll: ScrollView? = null
     private val ui get() = requireNotNull(controls)
     private val gap = (activity.resources.displayMetrics.density * 12).toInt()
-    private val back = activity.onBackPressedDispatcher.addCallback(activity, false) {
+    private var surface: View? = null
+    private var returning = false
+    private val back = NativeBackPreview(false, target = { surface }, prepare = {
+        surface?.run { animate().cancel(); alpha = 1f; translationX = 0f }
+    }) {
+        returning = true
         when {
             adding -> { adding = false; draw() }
             filtering -> { filtering = false; filter = ""; draw() }
             page == Page.Search -> go(beforeSearch)
+            page == Page.Library && home() != Page.Library -> go(Page.Settings)
             page == Page.Word -> articleBack()
             else -> go(home())
         }
     }
 
     init {
+        activity.onBackPressedDispatcher.addCallback(activity, back)
         activity.lifecycle.addObserver(this)
         scope.launch {
             var started = false
@@ -222,7 +228,15 @@ internal class ReaderHost(
             root.addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             root.addView(dock, MATCH_PARENT, dockHeight)
         }
+        val transition = surface != null && !keepScroll
+        surface = root
         ui.install(root)
+        if (transition) {
+            root.translationX = if (returning) -gap.toFloat() else gap.toFloat()
+            root.alpha = .5f
+            root.animate().translationX(0f).alpha(1f).setDuration(180).start()
+        }
+        returning = false
         when (page) {
             Page.Library -> libraryPage()
             Page.Settings -> settings()
@@ -349,8 +363,8 @@ internal class ReaderHost(
     }
 
     private fun searchField(hint: String, value: String) = ui.field(hint).apply {
-        bindAppearance(ui.colors.pageControls.copy(raised = ui.colors.surfaceContainerHighest),
-            NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false, filled = true))
+        applyPalette(ui.colors.pageControls.copy(raised = ui.colors.surfaceContainerHighest))
+        applyStyle(NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false, filled = true))
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         val glyph = smallthingz.ui.icons.MaterialRoundedIconDrawable(Icon.Search, ui.theme.textDensity.density, ui.colors.muted)
         setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
@@ -462,10 +476,25 @@ internal class ReaderHost(
         val unavailable = ui.text("No voice for this language", muted = true).apply { visibility = View.GONE }
         body.line(row().apply {
             addView(ui.action(Icon.ArrowBack, "Back", click = ::articleBack))
-            flex(ui.selectableText(activity, hit.title, Role.HEADLINE_MEDIUM))
-            if (code.isNotBlank() && code != "und") addView(ui.action(Icon.GraphicEq, "Pronounce") {
-                unavailable.visibility = View.GONE
-                voice.speak(hit.title, code) { unavailable.visibility = View.VISIBLE }
+            flex(ui.selectableText(activity, hit.title, Role.HEADLINE_SMALL))
+            if (code.isNotBlank() && code != "und") addView(FrameLayout(activity).apply {
+                val spinner = ui.spinner(scope).apply {
+                    visibility = View.GONE
+                    contentDescription = "Preparing pronunciation"
+                }
+                lateinit var speaker: View
+                speaker = ui.action(Icon.VolumeUp, "Pronounce") {
+                    unavailable.visibility = View.GONE
+                    speaker.visibility = View.INVISIBLE
+                    spinner.visibility = View.VISIBLE
+                    voice.speak(hit.title, code) { ok ->
+                        spinner.visibility = View.GONE
+                        speaker.visibility = View.VISIBLE
+                        if (!ok) unavailable.visibility = View.VISIBLE
+                    }
+                }
+                addView(speaker)
+                addView(spinner, FrameLayout.LayoutParams(gap * 2, gap * 2, Gravity.CENTER))
             })
             val saved = learning.isBookmarked(entry)
             addView(ui.action(if (saved) Icon.Check else Icon.Save, if (saved) "Unsave" else "Save") {
@@ -485,70 +514,84 @@ internal class ReaderHost(
             body.line(picture, gap)
             imageJob = scope.launch { picture.illustrate(hit) }
         }
+        val spacing = gap / 3
         entry.sections.forEachIndexed { index, section ->
-            body.line(row().apply {
-                flex(ui.text(section.title, Role.TITLE_LARGE, singleLine = false))
+            val examples = mutableListOf<NativeExpansionView>()
+            val heading = row().apply {
+                flex(ui.text(section.title, Role.TITLE_MEDIUM, singleLine = false))
                 if (index == 0) addView(language(hit.language))
-            }, gap)
-            val extras = mutableListOf<Line>()
+            }
+            body.line(heading, gap / 2)
             var sense = 0
-            fun details() {
-                extras.groupBy { it.tag }.forEach { (tag, lines) ->
-                    val (label, folded) = when (tag) {
-                        3 -> "Examples" to prefs.collapseDetails
-                        4 -> "Etymology" to prefs.collapseEtymology
-                        5 -> "Pronunciation" to prefs.collapsePronunciation
-                        6 -> "Headword forms" to prefs.collapseHeadwords
-                        7 -> "Synonyms" to prefs.collapseSynonyms
-                        8 -> "Antonyms" to prefs.collapseAntonyms
-                        9 -> "Usage notes" to prefs.collapseUsage
-                        10 -> "Related terms" to prefs.collapseRelated
-                        11 -> "Derived terms" to prefs.collapseRelated
-                        12 -> "Translations" to prefs.collapseTranslations
-                        13 -> "Inflected forms" to prefs.collapseHeadwords
-                        14 -> "References" to prefs.collapseReferences
-                        else -> error("Unknown section type")
-                    }
-                    disclosure(label, folded, lines)
+            val lines = section.lines
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i++]
+                if (line.tag == 3) {
+                    val first = i - 1
+                    while (i < lines.size && lines[i].tag == 3) i++
+                    val group = lines.subList(first, i)
+                    val block = detailBlock(group, !prefs.collapseDetails)
+                    examples.add(block)
+                    body.line(block)
+                } else if (line.tag <= 2) {
+                    val text = ui.selectableText(activity, line.linkedText(::follow), Role.BODY_MEDIUM)
+                    if (line.tag == 2) body.line(row().apply {
+                        gravity = Gravity.TOP
+                        addView(ui.text("${++sense}.  ", Role.TITLE_SMALL))
+                        flex(text)
+                    }, spacing)
+                    else body.line(text, spacing)
                 }
-                extras.clear()
             }
-            for (line in section.lines) {
-                if (line.tag > 2) {
-                    extras.add(line)
-                    continue
+            if (examples.isNotEmpty()) heading.foldingAction("${section.title} examples", !prefs.collapseDetails, examples)
+            for ((tag, group) in lines.filter { it.tag >= 4 }.groupBy { it.tag }) {
+                val (label, folded) = when (tag) {
+                    4 -> "Etymology" to prefs.collapseEtymology
+                    5 -> "Pronunciation" to prefs.collapsePronunciation
+                    6 -> "Headword forms" to prefs.collapseHeadwords
+                    7 -> "Synonyms" to prefs.collapseSynonyms
+                    8 -> "Antonyms" to prefs.collapseAntonyms
+                    9 -> "Usage notes" to prefs.collapseUsage
+                    10 -> "Related terms" to prefs.collapseRelated
+                    11 -> "Derived terms" to prefs.collapseRelated
+                    12 -> "Translations" to prefs.collapseTranslations
+                    13 -> "Inflected forms" to prefs.collapseHeadwords
+                    14 -> "References" to prefs.collapseReferences
+                    else -> error("Unknown section type")
                 }
-                details()
-                val text = ui.selectableText(activity, line.linkedText(::follow))
-                if (line.tag == 2) body.line(row().apply {
-                    gravity = Gravity.TOP
-                    addView(ui.text("${++sense}.  ", Role.TITLE_MEDIUM))
-                    flex(text)
-                }, gap)
-                else body.line(text, gap)
+                val block = detailBlock(group, !folded)
+                body.line(row().apply {
+                    flex(ui.text(label, Role.TITLE_SMALL))
+                    foldingAction(label, !folded, listOf(block))
+                })
+                body.line(block)
             }
-            details()
         }
     }
 
-    private fun disclosure(title: String, folded: Boolean, lines: List<Line>) {
-        val block = column().apply {
-            visibility = View.GONE
-            setPaddingRelative(gap, 0, gap, gap)
+    private fun detailBlock(lines: List<Line>, expanded: Boolean) = ui.expansion(scope, expanded) {
+        column().apply {
+            setPaddingRelative(gap * 2, 0, gap / 2, gap / 3)
+            for (item in lines)
+                line(ui.selectableText(activity, item.linkedText(::follow), Role.BODY_MEDIUM, muted = item.tag == 3), gap / 4)
         }
+    }
+
+    private fun LinearLayout.foldingAction(label: String, initial: Boolean, blocks: List<NativeExpansionView>) {
+        var expanded = initial
         lateinit var arrow: View
         fun toggle() {
-            if (block.childCount == 0) for (line in lines)
-                block.line(ui.selectableText(activity, line.linkedText(::follow), Role.BODY_MEDIUM), gap / 2)
-            val expand = block.visibility == View.GONE
-            block.visibility = if (expand) View.VISIBLE else View.GONE
-            arrow.rotation = if (expand) 180f else 0f
-            arrow.stateDescription = if (expand) "Expanded" else "Collapsed"
+            expanded = !expanded
+            blocks.forEach { it.visible(expanded) }
+            arrow.animate().rotation(if (expanded) 180f else 0f).setDuration(180).start()
+            arrow.stateDescription = if (expanded) "Expanded" else "Collapsed"
         }
-        arrow = ui.action(Icon.ArrowDropDown, title, click = ::toggle)
-        body.line(ui.row(title, accessory = arrow, click = ::toggle))
-        body.line(block)
-        if (!folded) toggle()
+        arrow = ui.action(Icon.ArrowDropDown, label, click = ::toggle)
+        arrow.rotation = if (initial) 180f else 0f
+        arrow.stateDescription = if (initial) "Expanded" else "Collapsed"
+        addView(arrow, LinearLayout.LayoutParams(gap * 4, gap * 3))
+        setOnClickListener { toggle() }
     }
 
     private fun saved(history: Boolean) {

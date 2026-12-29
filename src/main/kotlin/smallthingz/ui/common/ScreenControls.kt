@@ -129,14 +129,21 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         return control.view
     }
 
-    fun expandableToggle(scope: CoroutineScope, label: String, checked: Boolean, change: (Boolean) -> Unit,
-                         content: () -> View): View {
-        val reveal = own(NativeExpansionView(activity, checked, scope + AndroidUiFrameClock(Choreographer.getInstance()), alignBottom = true) {
+    fun expansion(scope: CoroutineScope, visible: Boolean, alignBottom: Boolean = false, content: () -> View) =
+        own(NativeExpansionView(activity, visible, scope + AndroidUiFrameClock(Choreographer.getInstance()), alignBottom) {
             object : NativeExpansionContent {
                 override val view = content()
                 override fun close() = Unit
             }
         })
+
+    fun spinner(scope: CoroutineScope) = NativeCircularProgress(activity, colors.primary,
+        AndroidUiFrameClock(Choreographer.getInstance()), scope,
+        { smallthingz.ui.interaction.view.readCachedAnimatorDurationScale(activity) })
+
+    fun expandableToggle(scope: CoroutineScope, label: String, checked: Boolean, change: (Boolean) -> Unit,
+                         content: () -> View): View {
+        val reveal = expansion(scope, checked, true, content)
         val switchRow = toggle(label, checked) { value -> change(value); reveal.visible(value) }
         return object : NativeExpandableSettingsSectionLayout(activity) {
             init { installExpansion(switchRow, reveal) }

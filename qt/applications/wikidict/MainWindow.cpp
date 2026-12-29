@@ -142,13 +142,33 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
         auto *speak = new IconButton(tr("Pronounce"), "audio-volume-high", QStyle::SP_MediaVolume);
         speak->setIconSize(bar->iconSize());
         page_->header()->addWidget(speak);
-        connect(speak, &QToolButton::clicked, this, [this, executable, program] {
+        auto *voice = new QProcess(speak);
+        auto *busy = new QTimer(speak);
+        connect(busy, &QTimer::timeout, speak, [speak, angle = 0]() mutable {
+            QPixmap frame(speak->iconSize());
+            frame.fill(Qt::transparent);
+            QPainter paint(&frame);
+            paint.setRenderHint(QPainter::Antialiasing);
+            paint.setPen(QPen(speak->palette().color(QPalette::ButtonText), 2));
+            paint.drawArc(frame.rect().adjusted(2, 2, -2, -2), angle, 250 * 16);
+            angle -= 24 * 16;
+            paint.end();
+            speak->setIcon(QIcon(frame));
+        });
+        connect(voice, &QProcess::stateChanged, speak, [busy, speak, icon = speak->icon()](QProcess::ProcessState state) {
+            if (state == QProcess::Starting) busy->start(45);
+            if (state == QProcess::NotRunning) { busy->stop(); speak->setIcon(icon); }
+        });
+        connect(voice, &QProcess::errorOccurred, this, [this] { statusBar()->showMessage(tr("Voice unavailable"), 3000); });
+        connect(speak, &QToolButton::clicked, this, [this, executable, program, voice] {
+            if (voice->state() != QProcess::NotRunning) return;
             if (current_.title.isEmpty()) return;
             const auto code = currentEntry_["language_code"].toString();
             QStringList args;
             if (!code.isEmpty() && code != "und") args << (program == "spd-say" ? "-l" : "-v") << code;
             args << "--" << current_.title;
-            if (!QProcess::startDetached(executable, args)) statusBar()->showMessage(tr("Voice unavailable"), 3000);
+            if (program == "spd-say") args.prepend("-w");
+            voice->start(executable, args);
         });
         break;
     }
@@ -456,7 +476,7 @@ void MainWindow::resetFolding() {
 void MainWindow::render() {
     if (currentEntry_.isEmpty()) return;
     const auto y = reader_->verticalScrollBar()->value();
-    QString html;
+    QString html = "<style>p {margin:3px 0} h1,h3,h4 {margin:6px 0 2px}</style>";
     if (!thumbnail_.isNull()) {
         const auto width = std::min(180, reader_->viewport()->width() / 3);
         auto size = thumbnail_.size().scaled(width, 160, Qt::KeepAspectRatio);
@@ -472,31 +492,26 @@ void MainWindow::render() {
                 name.toHtmlEscaped() + "</a></" + element + ">";
         return visible;
     };
-    bool parentVisible = true;
     int index = 0;
     for (const QJsonValue section : currentEntry_["sections"].toArray()) {
         const auto id = QString::number(index++);
         const bool child = section["level"].toInt() == 4;
-        if (child && !parentVisible) continue;
+
         const auto blocks = section["blocks"].toArray();
         const int tag = blocks.isEmpty() ? 0 : blocks.first()["tag"].toInt();
-        const bool visible = toggle(id, section["title"].toString(), !child || expanded.contains(tag),
-                                    child ? "h4" : "h3");
-        if (!child) parentVisible = visible;
-        if (!visible) continue;
+        const bool examples = !child && std::any_of(blocks.begin(), blocks.end(), [](const QJsonValue &block) {
+            return block["kind"] == "example";
+        });
+        const auto title = section["title"].toString();
+        if (child && !toggle(id, title, expanded.contains(tag), "h4")) continue;
+        if (!child && !examples) html += "<h3>" + title.toHtmlEscaped() + "</h3>";
+        const bool showExamples = examples && toggle(id, title, expanded.contains(3), "h3");
         int number = 0;
         for (qsizetype i = 0; i < blocks.size(); ++i) {
             const auto block = blocks[i].toObject();
             const auto kind = block["kind"].toString();
             if (kind == "example") {
-                const auto first = i;
-                while (i + 1 < blocks.size() && blocks.at(i + 1)["kind"] == "example") ++i;
-                html += "<div style='margin-left:16px'>";
-                if (toggle(id + "." + QString::number(first), tr("Examples"), expanded.contains(3), "p")) {
-                    for (auto j = first; j <= i; ++j)
-                        html += "<p><i>" + markup(blocks.at(j).toObject()) + "</i></p>";
-                }
-                html += "</div>";
+                if (showExamples) html += "<p style='margin-left:16px'><i>" + markup(block) + "</i></p>";
             } else if (kind == "definition") {
                 const auto n = block["number"].toString();
                 ++number;

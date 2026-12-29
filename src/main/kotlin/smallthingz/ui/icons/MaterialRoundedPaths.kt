@@ -67,6 +67,16 @@ internal object MaterialRoundedPaths {
         MaterialRoundedIcon.Save -> NativePathIconMask(savePath0)
         MaterialRoundedIcon.FormatListBulleted -> NativePathIconMask(libraryPath0)
         MaterialRoundedIcon.AudioFile -> NativePathIconMask(audioFilePath0)
+        MaterialRoundedIcon.VolumeUp -> NativePathIconMask(Path().apply {
+            moveTo(3f, 9f); lineTo(7f, 9f); lineTo(12f, 4f); lineTo(12f, 20f)
+            lineTo(7f, 15f); lineTo(3f, 15f); close()
+            for (r in listOf(5f, 9f)) {
+                arcTo(12f-r, 12f-r, 12f+r, 12f+r, -60f, 120f, true)
+                val b = r - 2f
+                arcTo(12f-b, 12f-b, 12f+b, 12f+b, 60f, -120f, false)
+                close()
+            }
+        })
         MaterialRoundedIcon.GraphicEq -> NativePathIconMask(capturePath0)
         MaterialRoundedIcon.Loop -> NativePathIconMask(loopingPath0)
         MaterialRoundedIcon.RestartAlt -> NativePathIconMask(resetPath0, resetPath1)
