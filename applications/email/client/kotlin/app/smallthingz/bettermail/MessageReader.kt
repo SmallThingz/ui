@@ -44,7 +44,6 @@ import smallthingz.ui.controls.ControlStyle
 import androidx.core.view.isVisible
 import org.json.JSONObject
 import smallthingz.ui.components.NativeText
-import smallthingz.ui.email.mailSelection
 import smallthingz.ui.components.NativeTextStyle
 
 /** Keep Chromium at viewport size. The native header travels with the same scroll offset. */
@@ -212,7 +211,6 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val text = NativeText(ui, colors.pageControls, messageTextStyle()).apply {
         setTextColor(colors.onSurface)
         setTextIsSelectable(true)
-        highlightColor = colors.mailSelection
         breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
         setPadding(dp(16), 0, dp(16), dp(24))
     }
@@ -725,7 +723,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
           <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">
           <style>body{background:${color(colors.surface)};color:${color(readerInk(colors.onSurface, colors.surface))};font:16px/1.5 sans-serif;
           margin:0 16px 24px;padding-top:${inset}px;overflow-wrap:anywhere}${ReaderLinkStyle.css(link)}
-          ::selection{background-color:${color(colors.mailSelection)};color:${color(colors.onSurface)}}
+          ::selection{background-color:${color(colors.pageControls.textSelection)};color:${color(colors.onSurface)}}
           img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}
           td,th{padding:5px 9px}td:not([align]),th:not([align]){text-align:start}
           @media(max-width:400px){td,th{padding:5px 4px}}

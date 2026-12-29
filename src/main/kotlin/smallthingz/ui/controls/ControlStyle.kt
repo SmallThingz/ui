@@ -31,7 +31,9 @@ data class ControlPalette(
     val surface: Int, val raised: Int, val content: Int, val muted: Int,
     val accent: Int, val onAccent: Int, val selection: Int, val outline: Int,
     internal val surfacePreset: smallthingz.ui.components.NativeSurfacePreset? = null,
-)
+) {
+    val textSelection: Int get() = textSelectionColor(content, surface, selection)
+}
 
 /** Paint for actual Android Views, without a second UI tree or a global theme registry. */
 class ControlStyle(context: Context, val palette: ControlPalette) {
@@ -211,9 +213,13 @@ class ControlStyle(context: Context, val palette: ControlPalette) {
         val strokes=ColorStateList(states,intArrayOf(palette.outline,palette.accent,palette.outline))
         val inks=foregroundStates(normal=palette.content,selected=palette.content)
         val hints=foregroundStates(normal=palette.muted,selected=palette.muted)
-        val highlight=ColorStateList.valueOf(withAlpha(palette.accent,64))
+        val highlight=ColorStateList.valueOf(textSelectionColor(palette.content, palette.raised, palette.selection))
         val surface=surface(input,INPUT,fills,strokes,inks,ColorStateList.valueOf(0),radius,hints,highlight) {ink,hint,accent->
-            input.setTextColor(ink);input.setHintTextColor(hint);input.highlightColor=accent
+            input.setTextColor(ink)
+            input.setHintTextColor(hint)
+            // Both endpoints can be readable while their animated midpoint is not.
+            input.highlightColor = if (textSurfaceForeground(textSurfaceRange(accent), ink) == ink) accent
+                else textSelectionColor(ink, Color.TRANSPARENT, accent)
         }
         if(input.background !== surface.background)input.background=surface.background
         applied(input, INPUT, false, false, radius,surface)

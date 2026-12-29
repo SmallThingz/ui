@@ -42,7 +42,7 @@ class EmailComposerFields(
     fun bindTheme(theme: ControlTheme) {
         val colors = theme.colors
         recipe.bindImmediately(view, colors)
-        subject.applyPalette(colors.settingsControls.copy(selection = colors.mailSelection), colors.error)
+        subject.applyPalette(colors.settingsControls, colors.error)
     }
 
     private fun createSubject(
@@ -60,7 +60,7 @@ class EmailComposerFields(
             text
         }
         return NativeLabeledTextField(
-            context, theme.colors.settingsControls.copy(selection = theme.colors.mailSelection), label, field.copy(
+            context, theme.colors.settingsControls, label, field.copy(
                 errorColor = theme.colors.error,
                 minimumWidthDp = 0f,
                 outlineWidthDp = 0f,

@@ -102,7 +102,7 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             isSaveEnabled=false
             setHintTextColor(ui.muted)
             setTextColor(ui.ink)
-            highlightColor=tint(ui.ink,.22f)
+            highlightColor=ui.colors.settingsControls.textSelection
             background=null
             setPadding(dp(16),dp(12),dp(16),dp(12))
             textSize=16f

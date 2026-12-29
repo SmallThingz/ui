@@ -154,7 +154,7 @@ public:
             mailCard->setAutoFillBackground(true);mailCard->setBackgroundRole(QPalette::Window);
             auto *card=new QVBoxLayout(mailCard);card->setContentsMargins(12,10,12,10);
             card->setSpacing(4);
-            auto *mail=plain(tr("BetterMail"),mailCard);mail->setFont(title);card->addWidget(mail);
+            auto *mail=plain(tr("MyMail"),mailCard);mail->setFont(title);card->addWidget(mail);
             mailText_=plain({},mailCard);mailText_->setObjectName("central-mail-status");card->addWidget(mailText_);
             layout->addWidget(mailCard);layout->addStretch(1);
         } else {
@@ -164,7 +164,7 @@ public:
             layout->addWidget(reviewText_);
             addSlot(*layout, confirm_, "central-confirm");
             addSlot(*layout, cancel_, "central-cancel");
-            auto *mail = plain(tr("BetterMail"), this); mail->setFont(title); layout->addWidget(mail);
+            auto *mail = plain(tr("MyMail"), this); mail->setFont(title); layout->addWidget(mail);
             mailText_ = plain({}, this); mailText_->setObjectName("central-mail-status"); layout->addWidget(mailText_);
             addSlot(*layout, mail_, "central-mail");
         }
@@ -384,7 +384,7 @@ private:
         reviewText_->setText(message); reviewText_->setVisible(!message.isEmpty());
         setSlot(confirm_, s.review && s.review->kind == ReviewKind::Unlink ? tr("Confirm unlink") : tr("Codes match"), confirm, live && s.review.has_value());
         setSlot(cancel_, tr("Cancel review"), cancel, live && s.review.has_value());
-        setSlot(mail_, s.mailEnabled ? tr("Pause BetterMail sync") : tr("Enable BetterMail sync"),
+        setSlot(mail_, s.mailEnabled ? tr("Pause MyMail sync") : tr("Enable MyMail sync"),
                 idle && s.canChangeMail && !s.devices.isEmpty() ? std::optional<Action>(action(Intent::SetMailSync)) : std::nullopt);
     }
     void clearAvailable() {

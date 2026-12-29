@@ -45,7 +45,7 @@ internal fun MainActivity.connections() {
             ConnectionRow(label, detail) {
                 MailSheet(this@connections)
                     .setTitle("Revoke access?")
-                    .setMessage("$label will lose its approved BetterMail access.")
+                    .setMessage("$label will lose its approved MyMail access.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Revoke") { _, _ ->
                         lifecycleScope.launch {

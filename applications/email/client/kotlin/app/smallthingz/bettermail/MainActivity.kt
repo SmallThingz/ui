@@ -1,7 +1,6 @@
 package app.smallthingz.bettermail
 
 import smallthingz.ui.email.NativeMailToolbar
-import smallthingz.ui.email.mailSelection
 import smallthingz.ui.email.MailChoiceDropdown
 import smallthingz.ui.common.DropdownContent
 import smallthingz.ui.components.NativeDropdownChoicePresentation
@@ -75,7 +74,7 @@ class MainActivity : AppCompatActivity() {
     private val appearance get() = windowTheme.uiAppearance
     internal fun dp(n: Int) = (n * windowTheme.textDensity.density + .5f).toInt()
     internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    internal fun field(label: String, multiline: Boolean = false) = NativeTextField(this, palette.settingsControls.copy(selection = palette.mailSelection),
+    internal fun field(label: String, multiline: Boolean = false) = NativeTextField(this, palette.settingsControls,
         NativeTextFieldStyle(horizontalPaddingDp = 12f, textStyle = NativeTextStyle(16f), outlined = false)).apply {
         hint = label
         setSingleLine(!multiline)
@@ -232,7 +231,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private val exportEncryptedFile = exportPicker(true)
-    internal fun exportCredentials() = exportCredentialsFile.launch("bettermail-credentials.json")
+    internal fun exportCredentials() = exportCredentialsFile.launch("mymail-credentials.json")
     internal fun importCredentials() = importCredentialsFile.launch(arrayOf("*/*"))
     private enum class CredentialFileField { PASSPHRASE }
     internal fun encryptedCredentials(restore: Uri? = null) {
@@ -244,7 +243,7 @@ class MainActivity : AppCompatActivity() {
             onBack = { settings() }, action = "Continue", submit = {
                 if (password.isNotEmpty()) {
                     credentialFilePassword = password
-                    if (restore == null) exportEncryptedFile.launch("bettermail-credentials.bmcr")
+                    if (restore == null) exportEncryptedFile.launch("mymail-credentials.bmcr")
                     else credentialPickerResult(restore, false, true)
                     mailbox()
                 }
@@ -746,7 +745,7 @@ class MainActivity : AppCompatActivity() {
         toolbar.setHeadingView(if (reading) reader().senderHeading else null)
         if (drafts.localOnly === page) toolbar.setHeading(if (unified) "Unified Drafts" else "Drafts")
         else if (unified) toolbar.setHeading("Unified " + (folder?.label("name") ?: "Inbox"))
-        else toolbar.setHeading(folder?.label("name") ?: "BetterMail", model.activeUser.takeIf { folder != null })
+        else toolbar.setHeading(folder?.label("name") ?: "MyMail", model.activeUser.takeIf { folder != null })
         var actionId = 100
         toolbar.navigationIcon = null
         val primaryActions = mutableListOf<Int>()

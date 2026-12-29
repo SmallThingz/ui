@@ -37,7 +37,7 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
     }
 
     private var ui = context.reverbUiEnvironment()
-    private val editorPalette get() = ui.colors.pageControls.copy(selection = ui.colors.mailSelection)
+    private val editorPalette get() = ui.colors.pageControls
     private val editor = NativeTextField(context, editorPalette, editorStyle())
     private val leadingGlyph = ContextCompat.getDrawable(
         context, androidx.appcompat.R.drawable.abc_ic_search_api_material,

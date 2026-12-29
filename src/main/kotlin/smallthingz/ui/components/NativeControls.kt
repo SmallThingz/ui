@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.text.InputType
@@ -19,6 +20,7 @@ import android.widget.TextView
 import smallthingz.ui.controls.ControlPalette
 import smallthingz.ui.controls.ControlStyle
 import smallthingz.ui.controls.StateColorSurface
+import smallthingz.ui.controls.textSelectionColor
 import smallthingz.ui.animation.view.ViewColorTransition
 import smallthingz.ui.text.NativeTypography
 import smallthingz.ui.text.NativeTypographyRole
@@ -190,7 +192,9 @@ open class NativeText protected constructor(
     private var extraLineSpacingPx: Float? = null
     private var inkMotion:ViewColorTransition?=null
     private var inkTargets:ColorStateList?=null
+    private var selectionReady = false
     init {
+        selectionReady = true
         refreshMetrics()
         if (initializeOwnInk) applyColor()
     }
@@ -261,21 +265,38 @@ open class NativeText protected constructor(
         val current=inkMotion
         if(current==null) {
             if(!isAttachedToWindow)super.setTextColor(target)
-            inkMotion=ViewColorTransition(this,intArrayOf(currentTextColor),{super.setTextColor(checkNotNull(inkMotion).color(0))})
+            inkMotion=ViewColorTransition(this,intArrayOf(currentTextColor),{super.setTextColor(checkNotNull(inkMotion).color(0));refreshHighlight()})
         }
         checkNotNull(inkMotion).retarget(target)
+        refreshHighlight()
+    }
+    private fun refreshHighlight() {
+        if (!selectionReady || !isTextSelectable) return
+        val surface = (background as? ColorDrawable)?.color ?: componentPalette.surface
+        highlightColor = textSelectionColor(currentTextColor, surface, componentPalette.selection)
+    }
+    override fun setTextIsSelectable(selectable: Boolean) {
+        super.setTextIsSelectable(selectable)
+        refreshHighlight()
+    }
+    override fun setBackgroundColor(color: Int) {
+        super.setBackgroundColor(color)
+        refreshHighlight()
     }
     override fun setTextColor(color:Int) {
         inkMotion?.close();inkMotion=null;inkTargets=null
         super.setTextColor(color)
+        refreshHighlight()
     }
     override fun setTextColor(colors:ColorStateList?) {
         inkMotion?.close();inkMotion=null;inkTargets=null
         super.setTextColor(colors)
+        refreshHighlight()
     }
     override fun drawableStateChanged() {
         super.drawableStateChanged()
         inkTargets?.let {inkMotion?.retarget(it.getColorForState(drawableState,it.defaultColor))}
+        refreshHighlight()
     }
 
     internal companion object {
@@ -301,6 +322,13 @@ open class NativeTextField(
     private var componentStyle = style
     private val componentMetrics = ComponentMetrics()
     private var originalCompoundDrawablePadding: Int? = null
+    private var highlightTint = palette.selection
+    internal var selectionContainer: Int = Color.TRANSPARENT
+        set(value) {
+            if (field == value) return
+            field = value
+            refreshHighlight()
+        }
     private var colorSurface:StateColorSurface?=null
     private var chromeMotion:ViewColorTransition?=null
     // Superclass constructors can call the public mode setters before these fields initialize.
@@ -547,6 +575,27 @@ open class NativeTextField(
             if (original != null && compoundDrawablePadding != original) compoundDrawablePadding = original
         }
     }
+    private fun refreshHighlight() {
+        if (!modeObservationReady) return
+        val surface = (background as? ColorDrawable)?.color ?: when {
+            componentStyle.outlined || componentStyle.filled -> componentPalette.raised
+            selectionContainer ushr 24 != 0 -> androidx.core.graphics.ColorUtils.compositeColors(selectionContainer, componentPalette.surface)
+            else -> componentPalette.surface
+        }
+        highlightColor = textSelectionColor(currentTextColor, surface, highlightTint)
+    }
+    override fun setBackgroundColor(color: Int) {
+        super.setBackgroundColor(color)
+        refreshHighlight()
+    }
+    override fun setTextColor(color: Int) {
+        super.setTextColor(color)
+        refreshHighlight()
+    }
+    override fun setTextColor(colors: ColorStateList?) {
+        super.setTextColor(colors)
+        refreshHighlight()
+    }
     private fun applyPaint() {
         val palette = componentPalette
         val style = componentStyle
@@ -563,12 +612,17 @@ open class NativeTextField(
         val radius=style.radiusDp*resources.displayMetrics.density
         val stroke=context.componentDp(1f).coerceAtLeast(1).toFloat()
         val retained=colorSurface ?: StateColorSurface(this,fills,strokes,ink,none,radius,stroke,hint,selection,palette.surface,
-            publishInk={text,placeholder,highlight->setTextColor(text);applyComponentHintColors(ColorStateList.valueOf(placeholder));highlightColor=highlight})
+            publishInk = { text, placeholder, highlight ->
+                highlightTint = highlight
+                setTextColor(text)
+                applyComponentHintColors(ColorStateList.valueOf(placeholder))
+            })
         colorSurface=retained
         retained.setSurfacePreset(palette.surfacePreset)
         retained.bind(fills,strokes,ink,none,radius,stroke,hint,selection,palette.surface)
         val next=if(hasSurface)retained.background else null
         if(background !== next)background=next
+        refreshHighlight()
         val chrome=chromeMotion
         if(chrome==null) {
             tintEditorChrome(palette.accent)

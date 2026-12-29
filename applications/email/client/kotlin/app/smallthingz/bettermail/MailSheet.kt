@@ -67,7 +67,7 @@ internal class MailSheet(private val owner: MainActivity) {
         val density = theme.textDensity
         val fonts = theme.sharedFontResolver
         val style = appearance.actionSheetStyle(density, fonts, colors)
-        val heading = title.ifBlank { message.takeIf { it.length <= 64 && it.endsWith('?') } ?: "BetterMail" }
+        val heading = title.ifBlank { message.takeIf { it.length <= 64 && it.endsWith('?') } ?: "MyMail" }
         val host = NativeActionSheet.create(owner.window.decorView, style, heading, {
             dismiss()
             onCancel?.invoke(this)

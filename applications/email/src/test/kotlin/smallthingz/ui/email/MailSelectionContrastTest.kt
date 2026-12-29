@@ -73,10 +73,10 @@ class MailSelectionContrastTest {
         try {
             for (dark in listOf(true, false)) {
                 val colors = NativeColorScheme.fallback(dark)
-                val field = NativeTextField(controller.get(), colors.settingsControls.copy(selection = colors.mailSelection))
+                val field = NativeTextField(controller.get(), colors.settingsControls)
                 field.setText("Selected body text")
                 field.selectAll()
-                assertEquals(colors.mailSelection, field.highlightColor)
+                assertEquals(colors.settingsControls.textSelection, field.highlightColor)
                 assertTrue(ColorUtils.calculateContrast(field.currentTextColor, field.highlightColor) >= 4.5)
             }
         } finally { controller.pause().stop().destroy() }
@@ -99,11 +99,11 @@ class MailSelectionContrastTest {
                 assertSame(editor, field.editor)
                 assertEquals(1, editor.selectionStart)
                 assertEquals(5, editor.selectionEnd)
-                assertEquals(colors.mailSelection, editor.highlightColor)
+                assertEquals(colors.settingsControls.textSelection, editor.highlightColor)
                 assertTrue(ColorUtils.calculateContrast(editor.currentTextColor, editor.highlightColor) >= 4.5)
             }
             val other = NativeJoinedFieldRecipe.Default.createField(activity, dark, "Default")
-            assertEquals(dark.settingsControls.selection, other.editor.highlightColor)
+            assertEquals(dark.settingsControls.textSelection, other.editor.highlightColor)
         } finally { controller.pause().stop().destroy() }
     }
 
@@ -120,7 +120,7 @@ class MailSelectionContrastTest {
             search.rebindEnvironment()
             assertEquals(0, field.selectionStart)
             assertEquals(field.length(), field.selectionEnd)
-            assertEquals(activity.nativeColorScheme().mailSelection, field.highlightColor)
+            assertEquals(activity.nativeColorScheme().pageControls.textSelection, field.highlightColor)
             assertTrue(ColorUtils.calculateContrast(field.currentTextColor, field.highlightColor) >= 4.5)
         } finally { controller.pause().stop().destroy() }
     }

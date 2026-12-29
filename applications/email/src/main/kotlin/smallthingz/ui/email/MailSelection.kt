@@ -4,7 +4,7 @@ import android.graphics.Color
 import androidx.core.graphics.ColorUtils
 import smallthingz.ui.components.NativeColorScheme
 
-// Text selection paints behind the existing ink. A full accent expects onPrimary instead.
+// Checked mail rows keep the same ink during press feedback. Editors use ControlPalette.textSelection.
 val NativeColorScheme.mailSelection: Int
     get() {
         val dark = Color.luminance(surface) < Color.luminance(onSurface)

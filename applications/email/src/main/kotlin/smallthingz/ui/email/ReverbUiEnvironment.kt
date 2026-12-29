@@ -20,7 +20,6 @@ val mailAppearance = NativeUiAppearance.Default.copy(
         val colors = NativeDefaultColorScheme.resolve(dark, sdk, read)
         if (dark) colors.copy(surfacePreset = darkSurfaces) else colors
     },
-    joinedFields = NativeUiAppearance.Default.joinedFields.copy(selectionColor = { it.mailSelection }),
 )
 
 /** Immutable appearance and current metrics for one app-themed window's retained native content. */

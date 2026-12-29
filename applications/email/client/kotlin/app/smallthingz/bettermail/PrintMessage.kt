@@ -58,7 +58,7 @@ internal fun MainActivity.printMessage(page: JSONObject, admitted: () -> Boolean
             }
             if (!eligible()) return@launch
             // Keep private subjects out of spooler job names and default PDF filenames.
-            handedOff = session.print(manager, "BetterMail")
+            handedOff = session.print(manager, "MyMail")
             if (!handedOff) notice("Printing unavailable")
         } catch (cancelled: CancellationException) {
             throw cancelled

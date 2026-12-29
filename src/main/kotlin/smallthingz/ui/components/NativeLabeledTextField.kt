@@ -600,6 +600,7 @@ open class NativeLabeledTextField(
     private fun applyPaint() {
         val palette = componentPalette
         val enabled = isEnabled && editor.isEnabled
+        editor.selectionContainer = componentStyle.containerColor
         editor.applyPalette(if (validationError != null && enabled) palette.copy(accent = fieldErrorColor) else palette)
         editor.setHintTextColor(Color.TRANSPARENT)
         placeholderView.applyPalette(palette)

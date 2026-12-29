@@ -3,10 +3,12 @@ package smallthingz.ui.components
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.util.TypedValue
 import android.widget.EditText
 import smallthingz.ui.R
+import smallthingz.ui.controls.textSelectionColor
 import smallthingz.ui.text.NativeEditorTextMetrics
 import smallthingz.ui.text.Paragraph
 import smallthingz.ui.text.TextStyle
@@ -43,7 +45,7 @@ abstract class NativeCaretEditText private constructor(
     }
 
     protected fun bindCaret(thicknessPx: Float, color: Int, highlight: Int, handleTint: Int? = null) {
-        highlightColor = highlight
+        highlightColor = textSelectionColor(currentTextColor, (background as? ColorDrawable)?.color ?: 0, highlight)
         if (Build.VERSION.SDK_INT >= 29) {
             cursor.bind(thicknessPx, color)
             if (handleTint != null) {
