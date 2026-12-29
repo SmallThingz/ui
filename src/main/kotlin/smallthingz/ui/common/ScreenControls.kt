@@ -96,7 +96,7 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
             bindToolbarAction(density, colors, true, tone, click)
             if (selected) {
                 val indicator = GradientDrawable().apply {
-                    setColor(colors.primaryContainer)
+                    setColor(this@ScreenControls.colors.primaryContainer)
                     cornerRadius = 16f * density
                 }
                 background = LayerDrawable(arrayOf(indicator)).apply {
