@@ -38,5 +38,19 @@ class ScreenList(private val ui: ScreenControls, private val header: View, inset
         if (count > previous) rows.notifyItemRangeInserted(previous + 1, count - previous)
         if (count < previous) rows.notifyItemRangeRemoved(count + 1, previous - count)
     }
+    fun onNearEnd(remaining: Int, load: () -> Unit) {
+        view.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val last = (view.layoutManager as LinearLayoutManager).findLastVisibleItemPosition()
+                if (last >= 0 && last + remaining >= count) load()
+            }
+        })
+    }
+    fun appended(size: Int) {
+        require(size >= count)
+        val previous = count
+        count = size
+        rows.notifyItemRangeInserted(previous + 1, size - previous)
+    }
     fun clear() = submit(emptyList<Unit>()) {}
 }

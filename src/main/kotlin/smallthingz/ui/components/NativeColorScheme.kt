@@ -122,6 +122,8 @@ data class NativeColorScheme(
     val field: Int get() = foregroundFill
     val raised: Int get() = foregroundFill
     val ink: Int get() = onSurface
+    val readingInk: Int get() = if (Color(background).luminance() < .5f) Color.White.toArgb() else ink
+    val exampleInk: Int get() = Color(muted).copy(alpha = .85f).compositeOver(Color(background)).toArgb()
     val muted: Int get() = onSurfaceVariant
     /** Shared dark presets use white; other palettes follow current ink. Explicit theme overrides win. */
     val acknowledgedStatusTint: Int get() = acknowledgedStatusTintOverride

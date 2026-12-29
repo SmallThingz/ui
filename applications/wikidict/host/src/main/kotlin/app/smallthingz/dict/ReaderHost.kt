@@ -35,10 +35,7 @@ internal class ReaderHost(
     private val learning get() = startup.stores!!.learning
     private val scope get() = activity.lifecycleScope
     private var page = Page.Library
-    private var previous = Page.Browse
-    private var beforeSearch = Page.Browse
     private var current: Entry? = null
-    private val trail = ArrayDeque<WordHit>()
     private val voice = Pronunciation(activity.applicationContext)
     private var imageJob: Job? = null
     private var selection: String? = null
@@ -58,19 +55,93 @@ internal class ReaderHost(
     private val ui get() = requireNotNull(controls)
     private val gap = (activity.resources.displayMetrics.density * 12).toInt()
     private var surface: View? = null
-    private var returning = false
-    private val back = NativeBackPreview(false, target = { surface }, prepare = {
-        surface?.run { animate().cancel(); alpha = 1f; translationX = 0f }
-    }) {
-        returning = true
-        when {
-            adding -> { adding = false; draw() }
-            filtering -> { filtering = false; filter = ""; draw() }
-            page == Page.Search -> go(beforeSearch)
-            page == Page.Library && home() != Page.Library -> go(Page.Settings)
-            page == Page.Word -> articleBack()
-            else -> go(home())
+    private class Scene(val page: Page, val root: View, val controls: ScreenControls,
+                        val body: LinearLayout, val list: ScreenList?, val scroll: ScrollView?,
+                        val entry: Entry?, val mode: NativeThemeMode, val query: String, val filter: String, val filtering: Boolean)
+    private val history = ArrayDeque<Scene>()
+    private val container get() = activity.findViewById<FrameLayout>(android.R.id.content)
+    private var direction = 1f
+    private val panels by lazy {
+        NativePageTransition.Panels(container, Gravity.RIGHT, renderOffset = { view, offset ->
+            if (page == Page.Search) view.alpha = 1f - offset / container.width.coerceAtLeast(1)
+            else view.translationX = offset * direction
+        })
+    }
+    private val settlement = NativePageTransition.PredictiveSettlement.REMAINING_PROGRESS
+    private var previewing = false
+    private val motion = object : NativeBackPreview.Motion {
+        override fun begin(edge: Int) {
+            if (adding || filtering) return
+            panels.cancel()
+            val prior = history.lastOrNull() ?: return
+            val front = surface ?: return
+            direction = if (edge == androidx.activity.BackEventCompat.EDGE_RIGHT) -1f else 1f
+            attachBehind(prior)
+            previewing = panels.preview(prior.root, front, NativePageTransition.Direction.BACK) { restore(prior) }
         }
+        override fun seek(progress: Float) {
+            if (previewing) panels.seekPreview(progress)
+        }
+        override fun finish(committed: Boolean) {
+            if (!previewing || committed) return
+            previewing = false
+            val prior = history.lastOrNull() ?: return
+            panels.cancelPreview(settlement) { container.removeView(prior.root) }
+        }
+    }
+    private val back = NativeBackPreview(false, { surface }, { surface }, motion) { navigateBack() }
+
+    private fun attachBehind(scene: Scene) {
+        surface?.run { animate().cancel(); alpha = 1f; translationX = 0f }
+        scene.root.visibility = View.VISIBLE
+        if (scene.root.parent == null) container.addView(scene.root, 0)
+        scene.root.requestApplyInsets()
+    }
+
+    private fun navigateBack() {
+        if (adding || filtering) {
+            adding = false
+            filtering = false
+            filter = ""
+            draw(true)
+            return
+        }
+        if (previewing) {
+            previewing = false
+            panels.commitPreview(settlement)
+            return
+        }
+        panels.cancel()
+        val prior = history.lastOrNull() ?: return
+        direction = 1f
+        attachBehind(prior)
+        panels.show(prior.root, requireNotNull(surface), NativePageTransition.Direction.BACK) { restore(prior) }
+    }
+
+    private fun restore(scene: Scene) {
+        if (history.lastOrNull() !== scene) return
+        history.removeLast()
+        stopWork()
+        voice.stop()
+        container.removeView(surface)
+        controls?.close()
+        controls = scene.controls
+        surface = scene.root
+        page = scene.page
+        body = scene.body
+        list = scene.list
+        scroll = scene.scroll
+        current = scene.entry
+        query = scene.query
+        filter = scene.filter
+        filtering = scene.filtering
+        back.isEnabled = history.isNotEmpty() || filtering
+        if (mode != scene.mode || page == Page.Library || page == Page.History || page == Page.Saved) draw(true)
+    }
+
+    private fun clearHistory() {
+        history.forEach { it.controls.close() }
+        history.clear()
     }
 
     init {
@@ -109,9 +180,10 @@ internal class ReaderHost(
                         val added = library.dictionaries.size > installed
                         val changed = installed != library.dictionaries.size
                         installed = library.dictionaries.size
+                        if (changed) clearHistory()
                         if (added && page == Page.Library) {
                             query = ""
-                            go(home())
+                            go(home(), reset = true)
                             lookupSelection()
                         } else if (changed || page == Page.Library && !adding) draw(true)
                     }
@@ -121,7 +193,13 @@ internal class ReaderHost(
     }
 
     override fun onStop(owner: LifecycleOwner) { voice.stop() }
-    override fun onDestroy(owner: LifecycleOwner) { voice.close(); controls?.close() }
+    override fun onDestroy(owner: LifecycleOwner) {
+        back.retirePreview()
+        panels.close()
+        clearHistory()
+        voice.close()
+        controls?.close()
+    }
     private fun home() = if (library.dictionaries.isEmpty()) Page.Library else Page.Browse
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -131,28 +209,50 @@ internal class ReaderHost(
     private fun header(label: String) = body.line(ui.text(label, Role.TITLE_LARGE), gap)
     private fun language(name: String) = ui.text(name, Role.BODY_MEDIUM, muted = true)
     private fun note(label: String) = body.line(ui.text(label.lineSequence().first(), Role.BODY_MEDIUM, muted = true), gap)
-    private fun go(next: Page) {
+    private fun go(next: Page, entry: Entry? = null, reset: Boolean = false) {
+        back.retirePreview()
+        panels.cancel()
+        val old = surface
+        if (old != null && !reset && (next != page || next == Page.Word)) {
+            if (next != Page.Word && next != Page.Search) {
+                val previous = history.indexOfLast { it.page == next }
+                if (previous >= 0) {
+                    while (history.lastIndex > previous) history.removeLast().controls.close()
+                    navigateBack()
+                    return
+                }
+            }
+            history.addLast(Scene(page, old, ui, body, list, scroll, current, mode, query, filter, filtering))
+            controls = null
+        }
+        current = entry
         adding = false
         filtering = false
         filter = ""
-        if (next == Page.Search && page != Page.Search) beforeSearch = page
         if (page == Page.Search && next != Page.Search) {
             activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
         }
         if (next == Page.Learn) pool = emptyList()
         voice.stop()
+        val inline = next == Page.Search || next == page && next != Page.Word
         page = next
-        draw()
+        draw(animate = !inline)
         if (next == Page.Library && library.dictionaries.isNotEmpty() && library.catalog.isEmpty()
             && library.busy == null && library.sources.isNotEmpty()) library.refreshCatalogs()
     }
 
-    private fun draw(keepScroll: Boolean = false) {
+    private fun stopWork() {
         pending?.cancel()
         imageJob?.cancel()
         transferJob?.cancel()
         resultsJob?.cancel()
+    }
+
+    private fun draw(keepScroll: Boolean = false, animate: Boolean = !keepScroll) {
+        back.retirePreview()
+        panels.cancel()
+        stopWork()
         val y = if (keepScroll) scroll?.scrollY ?: 0 else 0
         controls?.close()
         mode = NativeThemeMode.valueOf(learning.data.settings.darkMode.uppercase())
@@ -171,7 +271,7 @@ internal class ReaderHost(
         val panel = if (page == Page.Library) ScreenPullRefresh(content, ui, scope,
             { !adding && library.busy == null && library.sources.isNotEmpty() },
             { library.refreshCatalogs() }) else content
-        back.isEnabled = page != home() || adding || filtering
+        back.isEnabled = history.isNotEmpty() || adding || filtering
         val density = ui.theme.textDensity.density
         val barHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
         val raised = page != Page.Search && home() == Page.Browse
@@ -223,26 +323,25 @@ internal class ReaderHost(
                 anchor = position
                 dock.animate().translationY(if (hidden) dockHeight.toFloat() else 0f).setDuration(160).start()
             }
-            root.addView(frame, MATCH_PARENT, MATCH_PARENT)
+            root.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         } else {
             root.addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             root.addView(dock, MATCH_PARENT, dockHeight)
         }
-        val transition = surface != null && !keepScroll
+        val transition = surface != null && animate
         surface = root
         ui.install(root)
         if (transition) {
-            root.translationX = if (returning) -gap.toFloat() else gap.toFloat()
+            root.translationX = gap.toFloat()
             root.alpha = .5f
             root.animate().translationX(0f).alpha(1f).setDuration(180).start()
         }
-        returning = false
         when (page) {
             Page.Library -> libraryPage()
             Page.Settings -> settings()
             Page.Browse -> search(null)
             Page.Search -> search(actions)
-            Page.Word -> article(requireNotNull(current))
+            Page.Word -> article(root, requireNotNull(current))
             Page.Saved, Page.History -> saved(page == Page.History)
             Page.Learn -> practice()
         }
@@ -377,17 +476,39 @@ internal class ReaderHost(
     private fun search(actions: LinearLayout?) {
         val empty = ui.text("No matches", muted = true).apply { visibility = View.GONE }
         body.line(empty, gap)
-        fun refresh() {
-            resultsJob?.cancel()
-            resultsJob = scope.launch {
+        val screen = requireNotNull(list)
+        var cursor: Iterator<List<WordHit>>? = null
+        val hits = ArrayList<WordHit>()
+        val batchSize = 80
+        var loading: Job? = null
+        fun load() {
+            if (screen !== list || loading?.isActive == true) return
+            val source = cursor ?: return
+            loading = scope.launch {
                 try {
-                    val hits = library.search(if (actions == null) "" else query)
-                    empty.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
-                    list?.submit(hits) { hit -> bind(hit.title, value = hit.language, onClick = { open { hit } }) }
+                    val batch = withContext(Dispatchers.IO) {
+                        if (source.hasNext()) source.next() else emptyList()
+                    }
+                    if (batch.size < batchSize) cursor = null
+                    empty.visibility = if (hits.isEmpty() && batch.isEmpty()) View.VISIBLE else View.GONE
+                    if (batch.isNotEmpty()) {
+                        hits.addAll(batch)
+                        screen.appended(hits.size)
+                    }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { note("Search failed") }
+                catch (_: Exception) { cursor = null; if (screen === list) note("Search failed") }
             }
         }
+        fun refresh() {
+            loading?.cancel()
+            loading = null
+            hits.clear()
+            screen.submit(hits) { hit -> bind(hit.title, value = hit.language, onClick = { open { hit } }) }
+            screen.view.scrollToPosition(0)
+            cursor = library.matching(if (actions == null) "" else query).chunked(batchSize).iterator()
+            load()
+        }
+        screen.onNearEnd(20, ::load)
         refresh()
         if (actions == null) return
         val input = searchField("Search words", query)
@@ -410,11 +531,6 @@ internal class ReaderHost(
                     .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
             }
         }
-    }
-
-    private fun articleBack() {
-        if (trail.isEmpty()) go(previous)
-        else open(restore = true) { trail.removeLast() }
     }
 
     fun define(word: String) {
@@ -444,7 +560,7 @@ internal class ReaderHost(
         }
     }
 
-    private fun open(restore: Boolean = false, resolve: suspend () -> WordHit?) {
+    private fun open(resolve: suspend () -> WordHit?) {
         pending?.cancel()
         pending = scope.launch {
             try {
@@ -454,28 +570,22 @@ internal class ReaderHost(
                     return@launch
                 }
                 val entry = library.read(hit)
-                if (page != Page.Word) {
-                    if (page == Page.Search && beforeSearch == Page.Word) beforeSearch = home()
-                    previous = page
-                    trail.clear()
-                } else if (!restore) {
-                    if (current?.key == entry.key) return@launch
-                    current?.let { trail.addLast(it.origin) }
-                }
-                current = entry
+                if (page == Page.Word && current?.key == entry.key) return@launch
                 learning.record(entry)
-                go(Page.Word)
+                go(Page.Word, entry)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { note("Unable to open word") }
         }
     }
 
-    private fun article(entry: Entry) {
+    private fun article(root: LinearLayout, entry: Entry) {
         val hit = entry.origin
         val code = library.dictionaries.firstOrNull { it.id == hit.dictionary }?.code.orEmpty()
         val unavailable = ui.text("No voice for this language", muted = true).apply { visibility = View.GONE }
-        body.line(row().apply {
-            addView(ui.action(Icon.ArrowBack, "Back", click = ::articleBack))
+        val header = column().apply { setPadding(gap, 0, gap, 0) }
+        root.addView(header, 0, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        header.line(row().apply {
+            addView(ui.action(Icon.ArrowBack, "Back", click = ::navigateBack))
             flex(ui.selectableText(activity, hit.title, Role.HEADLINE_SMALL))
             if (code.isNotBlank() && code != "und") addView(FrameLayout(activity).apply {
                 val spinner = ui.spinner(scope).apply {
@@ -502,7 +612,7 @@ internal class ReaderHost(
                 draw(true)
             })
         }, gap)
-        body.line(unavailable)
+        header.line(unavailable)
         val prefs = learning.data.settings
         if (prefs.onlineImages) {
             val picture = android.widget.ImageView(activity).apply {
@@ -535,7 +645,9 @@ internal class ReaderHost(
                     examples.add(block)
                     body.line(block)
                 } else if (line.tag <= 2) {
-                    val text = ui.selectableText(activity, line.linkedText(::follow), Role.BODY_MEDIUM)
+                    val text = ui.selectableText(activity, line.linkedText(::follow), Role.BODY_MEDIUM).apply {
+                        setTextColor(ui.colors.readingInk)
+                    }
                     if (line.tag == 2) body.line(row().apply {
                         gravity = Gravity.TOP
                         addView(ui.text("${++sense}.  ", Role.TITLE_SMALL))
@@ -574,7 +686,9 @@ internal class ReaderHost(
         column().apply {
             setPaddingRelative(gap * 2, 0, gap / 2, gap / 3)
             for (item in lines)
-                line(ui.selectableText(activity, item.linkedText(::follow), Role.BODY_MEDIUM, muted = item.tag == 3), gap / 4)
+                line(ui.selectableText(activity, item.linkedText(::follow), Role.BODY_MEDIUM).apply {
+                    if (item.tag == 3) setTextColor(ui.colors.exampleInk)
+                }, gap / 4)
         }
     }
 

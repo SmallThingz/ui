@@ -28,6 +28,9 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
     val colors = theme.palette
     val appearance = theme.uiAppearance
     private val density = theme.textDensity.density
+    private val animationScale = object : smallthingz.ui.MotionDurationScale {
+        override val scaleFactor get() = smallthingz.ui.interaction.view.readCachedAnimatorDurationScale(activity)
+    }
     private val resources = ArrayDeque<AutoCloseable>()
     private fun <T : AutoCloseable> own(control: T) = control.also { resources.addFirst(it) }
     private val content get() = activity.findViewById<FrameLayout>(android.R.id.content)
@@ -130,7 +133,7 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
     }
 
     fun expansion(scope: CoroutineScope, visible: Boolean, alignBottom: Boolean = false, content: () -> View) =
-        own(NativeExpansionView(activity, visible, scope + AndroidUiFrameClock(Choreographer.getInstance()), alignBottom) {
+        own(NativeExpansionView(activity, visible, scope + AndroidUiFrameClock(Choreographer.getInstance()) + animationScale, alignBottom) {
             object : NativeExpansionContent {
                 override val view = content()
                 override fun close() = Unit
@@ -165,7 +168,7 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         lateinit var menu: NativePopupMenu<MaterialRoundedIcon>
         val frames = AndroidUiFrameClock(Choreographer.getInstance())
         menu = NativePopupMenu(anchor, theme.textDensity, appearance.typography, theme.sharedFontResolver,
-            colors, NativeVerticalScrollState(), frames, scope + frames, icons,
+            colors, NativeVerticalScrollState(), frames, scope + frames + animationScale, icons,
             recipe = appearance.modals.anchoredPanel,
             onDismissRequest = { menu.expanded(false) },
             onTerminal = { if (popup === menu) popup = null; menu.close() })
