@@ -42,6 +42,9 @@ private:
     void stopCatalogRefresh();
     void fetchNextCatalog();
     void downloadSelected();
+    void manageSections();
+    bool startDownload(const QString &label);
+    void fetchSectionIndex(const LibraryStorage::CatalogItem &item);
     void selectSections(const LibraryStorage::CatalogItem &item, const QByteArray &header);
     void downloadNext(const LibraryStorage::CatalogItem &item, QList<LibraryStorage::SectionPart> parts,
                       qint64 received, qint64 total);
@@ -72,6 +75,8 @@ private:
     QNetworkAccessManager *network_ = nullptr;
     QPointer<QNetworkReply> reply_;
     std::unique_ptr<QTemporaryDir> download_;
+    std::optional<LibraryStorage::Dictionary> editing_;
+    LibraryStorage::SectionSelection selection_;
     QList<LibraryStorage::Dictionary> dictionaries_;
     QList<LibraryStorage::CatalogItem> catalog_;
     QStringList pendingSources_;
@@ -86,6 +91,7 @@ private:
     QProgressBar *progress_ = nullptr;
     QAction *chooseButton_ = nullptr;
     QAction *importButton_ = nullptr;
+    QPushButton *sectionsButton_ = nullptr;
     QPushButton *removeButton_ = nullptr;
     QPushButton *downloadButton_ = nullptr;
     QPushButton *refreshButton_ = nullptr;

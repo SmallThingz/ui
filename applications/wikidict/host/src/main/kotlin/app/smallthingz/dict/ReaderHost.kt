@@ -45,6 +45,8 @@ internal class ReaderHost(
     private var filter = ""
     private var address = ""
     private lateinit var downloadItem: CatalogItem
+    private var editing: DictionaryInfo? = null
+    private var installedSections: InstalledSections? = null
     private var downloadPlan: SectionDownload? = null
     private val downloadTags = mutableSetOf<Int>()
     private var adding = false
@@ -175,7 +177,7 @@ internal class ReaderHost(
         }
         scope.launch {
             var started = false
-            var installed = 0
+            var installed = emptyList<DictionaryInfo>()
             startup.changes.collectLatest {
                 if (startup.stores == null) {
                     val screen = ScreenControls(activity, mode)
@@ -198,20 +200,21 @@ internal class ReaderHost(
                 library.changes.collectLatest {
                     if (!started && (library.revision > 0 || library.initializationError != null)) {
                         started = true
-                        installed = library.dictionaries.size
+                        installed = library.dictionaries
                         go(home())
                         lookupSelection()
-                        if (installed == 0 && library.sources.isNotEmpty()) library.refreshCatalogs()
+                        if (installed.isEmpty() && library.sources.isNotEmpty()) library.refreshCatalogs()
                     } else if (started) {
-                        val added = library.dictionaries.size > installed
-                        val changed = installed != library.dictionaries.size
-                        installed = library.dictionaries.size
+                        val added = library.dictionaries.size > installed.size
+                        val changed = installed != library.dictionaries
+                        installed = library.dictionaries
                         if (changed) clearHistory()
-                        if (added && page == Page.Library) {
+                        if (added && (page == Page.Library || page == Page.Sections)) {
                             query = ""
                             go(home(), reset = true)
                             lookupSelection()
-                        } else if (changed || page == Page.Library && !adding) draw(true)
+                        } else if (changed && page == Page.Sections) go(Page.Library, reset = true)
+                        else if (changed || page == Page.Library && !adding) draw(true)
                     }
                 }
             }
@@ -471,8 +474,13 @@ internal class ReaderHost(
         if (library.dictionaries.isNotEmpty()) header("Installed")
         library.dictionaries.forEach { d ->
             body.line(ui.row(d.language, "${d.count} words · ${Formatter.formatShortFileSize(activity, d.bytes)}",
-                ui.action(Icon.Delete, "Remove ${d.language}", idle) {
-                    confirm("Remove ${d.language}?") { library.remove(d.id) }
+                row().apply {
+                    if (library.canManage(d.id)) addView(ui.action(Icon.Settings, "Manage sections for ${d.language}", idle) {
+                        openSections(CatalogItem("", d.language), d)
+                    })
+                    addView(ui.action(Icon.Delete, "Remove ${d.language}", idle) {
+                        confirm("Remove ${d.language}?") { library.remove(d.id) }
+                    })
                 }) { go(Page.Search) })
         }
         if (adding) return
@@ -492,12 +500,7 @@ internal class ReaderHost(
                     bind(item.label, size)
                     setAccessory(ui.action(if (present) Icon.Check else Icon.Download,
                         if (present) "Installed ${item.label}" else "Download ${item.label}", idle && !present) {
-                        if (item.sectionHash == null) library.download(item) else {
-                            downloadItem = item
-                            downloadPlan = null
-                            downloadTags.clear()
-                            go(Page.Sections)
-                        }
+                        if (item.sectionHash == null) library.download(item) else openSections(item)
                     })
                 }
             }
@@ -517,7 +520,18 @@ internal class ReaderHost(
         show()
     }
 
+    private fun openSections(item: CatalogItem, dictionary: DictionaryInfo? = null) {
+        editing = dictionary
+        installedSections = null
+        downloadItem = item
+        downloadPlan = null
+        downloadTags.clear()
+        go(Page.Sections)
+    }
+
     private fun sections(actions: LinearLayout) {
+        val dictionary = editing
+        val installed = installedSections
         val item = downloadItem
         header(item.label)
         actions.setPadding(gap, 0, gap, 0)
@@ -528,12 +542,20 @@ internal class ReaderHost(
             actions.flex(loading)
             val spinner = ui.spinner(scope)
             actions.addView(spinner, gap * 2, gap * 2)
+            val catalog = library.catalog
             pending = scope.launch {
                 try {
-                    val loaded = withContext(Dispatchers.IO) { SectionDownload.load(item) }
+                    val initial = if (dictionary != null && installed == null) withContext(Dispatchers.IO) {
+                        library.installedSections(dictionary, catalog)
+                    } else null
+                    val loaded = initial?.plan ?: withContext(Dispatchers.IO) { SectionDownload.load(item) }
                     if (page != Page.Sections || downloadItem !== item) return@launch
                     downloadPlan = loaded
-                    loaded.parts.filter { it.tag != 0 }.mapTo(downloadTags) { it.tag }
+                    downloadItem = loaded.item
+                    if (initial != null) {
+                        installedSections = initial
+                        downloadTags.addAll(initial.tags)
+                    } else if (dictionary == null) loaded.parts.drop(1).mapTo(downloadTags) { it.tag }
                     draw()
                 } catch (e: CancellationException) {
                     throw e
@@ -541,7 +563,11 @@ internal class ReaderHost(
                     loading.setText("Sections unavailable")
                     actions.removeView(spinner)
                     actions.addView(ui.action(Icon.RestartAlt, "Retry") { draw() })
-                    body.line(ui.group(ui.row("All sections", Formatter.formatShortFileSize(activity, item.packed),
+                    if (installed != null) actions.addView(ui.action(Icon.Settings, "Installed sections") {
+                        downloadPlan = installed.plan
+                        draw()
+                    })
+                    if (dictionary == null) body.line(ui.group(ui.row("All sections", Formatter.formatShortFileSize(activity, item.packed),
                         ui.action(Icon.Download, "Download all sections") {
                             navigateBack()
                             library.download(item)
@@ -554,13 +580,32 @@ internal class ReaderHost(
             "Antonyms", "Usage notes", "Related terms", "Derived terms", "Translations",
             "Inflected forms", "References", "Links")
         fun bytes(size: Long) = Formatter.formatShortFileSize(activity, size)
-        val total = ui.text(bytes(plan.bytes(downloadTags)), Role.TITLE_MEDIUM)
+        fun summary() = when {
+            installed?.tags == downloadTags -> "Installed"
+            installed != null && installed.additions(downloadTags).isEmpty() -> "On device"
+            else -> bytes(plan.bytes(downloadTags, installed))
+        }
+        val total = ui.text(summary(), Role.TITLE_MEDIUM)
         actions.flex(total)
-        actions.addView(ui.action(Icon.Download, "Download selected sections") {
+        val apply = ui.action(if (installed == null) Icon.Download else Icon.Check,
+            if (installed == null) "Download selected sections" else "Apply sections") {
+            val tags = downloadTags.toSet()
             navigateBack()
-            library.download(plan, downloadTags.toSet())
-        })
-        body.line(ui.group(ui.row("Definitions", bytes(plan.parts.first().size))), gap)
+            library.download(plan, tags, installed)
+        }
+        fun update() {
+            total.setText(summary())
+            apply.visibility = if (downloadTags == installed?.tags) View.INVISIBLE else View.VISIBLE
+        }
+        actions.addView(apply)
+        update()
+        body.line(ui.group(ui.row("Definitions", if (installed != null) "Installed" else bytes(plan.parts.first().size))), gap)
+        if (plan.header == null && item.sectionHash != null && item.sha256 != dictionary?.id?.substringBefore('-')) {
+            body.line(ui.group(ui.row("Available sections", accessory = ui.action(Icon.Add, "Find available sections") {
+                downloadPlan = null
+                draw()
+            })), gap)
+        }
         val optional = plan.parts.drop(1)
         if (optional.isEmpty()) return
         fun preset() = if (downloadTags.isEmpty()) "All sections" else "Definitions only"
@@ -573,9 +618,10 @@ internal class ReaderHost(
             addView(master)
         }, gap)
         body.line(ui.group(*optional.map { part ->
-            ui.toggle("${labels[part.tag - 3]}  ${bytes(part.size)}", part.tag in downloadTags) { enabled ->
+            val detail = if (installed != null && part.tag in installed.tags) "Installed" else bytes(part.size)
+            ui.toggle("${labels[part.tag - 3]}  $detail", part.tag in downloadTags) { enabled ->
                 if (enabled) downloadTags.add(part.tag) else downloadTags.remove(part.tag)
-                total.setText(bytes(plan.bytes(downloadTags)))
+                update()
                 master.bind(preset(), true, ui.colors.buttonPalette)
             }
         }.toTypedArray()))

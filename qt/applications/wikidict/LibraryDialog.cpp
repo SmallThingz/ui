@@ -139,6 +139,10 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     removeButton_->setObjectName(QStringLiteral("removeDictionary"));
     installedActions->addWidget(installedSummary_, 1);
 
+    sectionsButton_ = button(tr("Manage sections"), icon("document-properties", QStyle::SP_FileDialogDetailedView));
+    sectionsButton_->setObjectName("manageSections");
+    sectionsButton_->hide();
+    installedActions->addWidget(sectionsButton_);
     installedActions->addWidget(removeButton_);
     layout->addLayout(installedActions);
     installed_ = dictionaryList(this, {QStringLiteral("On this device"), QStringLiteral("Words"), QStringLiteral("Size")});
@@ -233,13 +237,17 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     connect(available_, &QTreeView::doubleClicked, this, [this] {
         if (downloadButton_->isEnabled()) downloadSelected();
     });
+    connect(sectionsButton_, &QPushButton::clicked, this, &LibraryDialog::manageSections);
+    connect(installed_, &QTreeWidget::itemDoubleClicked, this, &LibraryDialog::manageSections);
     connect(removeButton_, &QPushButton::clicked, this, &LibraryDialog::removeSelected);
     connect(downloadButton_, &QPushButton::clicked, this, &LibraryDialog::downloadSelected);
     connect(refreshButton_, &QPushButton::clicked, this, &LibraryDialog::refreshCatalogs);
     connect(cancelButton_, &QPushButton::clicked, this, &LibraryDialog::cancelOperation);
     connect(filter_, &QLineEdit::textChanged, this, &LibraryDialog::refreshCatalogView);
     connect(installed_, &QTreeWidget::itemSelectionChanged, this, [this] {
-        removeButton_->setEnabled(!busy_ && selectedDictionary(installed_));
+        const auto *item = selectedDictionary(installed_);
+        removeButton_->setEnabled(!busy_ && item);
+        sectionsButton_->setEnabled((!busy_ || catalogRefresh_) && item && item->data(0, Qt::UserRole + 1).toBool());
     });
     connect(available_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] {
         const auto item = available_->currentIndex();
@@ -276,7 +284,9 @@ void LibraryDialog::setBusy(bool busy, const QString &label) {
     removeSourceButton_->setVisible(!sources_.isEmpty());
     removeSourceButton_->setEnabled(!busy);
     refreshButton_->setEnabled(!busy);
-    removeButton_->setEnabled(!busy && selectedDictionary(installed_));
+    const auto *installed = selectedDictionary(installed_);
+    removeButton_->setEnabled(!busy && installed);
+    sectionsButton_->setEnabled((!busy || catalogRefresh_) && installed && installed->data(0, Qt::UserRole + 1).toBool());
     const auto item = available_->currentIndex();
     downloadButton_->setEnabled(!busy && item.isValid() && !item.data(Qt::UserRole + 1).toBool());
     progress_->setVisible(busy);
@@ -294,6 +304,8 @@ void LibraryDialog::finishOperation(const QString &message, bool error) {
     catalogRefresh_ = false;
     setBusy(false);
     download_.reset();
+    editing_.reset();
+    selection_ = {};
     const bool nativeValidation = nativeValidationFailure_;
     nativeValidationFailure_ = false;
     if (!nativeValidation) status_->setProperty("validationDiagnostic", QString());
@@ -387,6 +399,7 @@ void LibraryDialog::refreshInstalled(std::function<void(const QString &)> finish
                         LibraryStorage::formatBytes(dictionary.bytes)});
                 if (dictionary.words >= 0) hasWordCounts = true;
                 item->setData(0, Qt::UserRole, i);
+                item->setData(0, Qt::UserRole + 1, dictionary.kind == "language");
                 item->setToolTip(0, dictionary.path);
                 total += dictionary.bytes;
             }
@@ -401,6 +414,8 @@ void LibraryDialog::refreshInstalled(std::function<void(const QString &)> finish
         installed_->setVisible(!dictionaries_.isEmpty());
         installedSummary_->setVisible(!dictionaries_.isEmpty());
         removeButton_->setVisible(!dictionaries_.isEmpty());
+        sectionsButton_->setVisible(!dictionaries_.isEmpty());
+        if (!dictionaries_.isEmpty()) installed_->setCurrentItem(installed_->topLevelItem(0));
         installed_->setColumnHidden(1, !hasWordCounts);
         refreshCatalogView();
         if (finished) finished(error);
@@ -449,7 +464,7 @@ void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qin
     const auto progress = progressCallback();
     runWorker([this, root, file, hash, bytes, prepared, progress, sourceName, packed, sections] {
         if (sections) {
-            *prepared = LibraryStorage::prepareSections(root, file, hash, cancelled_, progress, sourceName);
+            *prepared = LibraryStorage::prepareSections(root, file, hash, cancelled_, progress, sourceName, selection_, editing_);
             return;
         }
         QTemporaryFile raw(QDir(root).filePath(".unpacked-XXXXXX"));
@@ -459,11 +474,15 @@ void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qin
             raw.close();
         }
         *prepared = LibraryStorage::prepareImport(root, packed ? raw.fileName() : file, hash, bytes, cancelled_, progress, sourceName);
+        if (selection_.mask >= 0) {
+            (*prepared)->dictionary.catalogueHash = hash;
+            (*prepared)->dictionary.sections = selection_;
+        }
     }, [this, prepared, root](const QString &error) {
         if (!error.isEmpty()) { finishOperation(error, error != QStringLiteral("Cancelled")); return; }
         if (cancelled_.load()) { finishOperation(QStringLiteral("Cancelled")); return; }
         const auto &dictionary = (*prepared)->dictionary;
-        if (LibraryStorage::containsDictionary(root, dictionary)) {
+        if (!(*prepared)->replacing && LibraryStorage::containsDictionary(root, dictionary)) {
             QMessageBox confirmation(QMessageBox::Question, QStringLiteral("Replace dictionary?"),
                 QStringLiteral("Replace the installed %1 dictionary?").arg(dictionary.heading),
                 QMessageBox::Yes | QMessageBox::No, this);
@@ -610,12 +629,46 @@ void LibraryDialog::downloadSelected() {
     const auto selected = available_->currentIndex();
     if (!selected.isValid() || busy_ || selected.data(Qt::UserRole + 1).toBool()) return;
     const auto item = catalog_.at(selected.data(Qt::UserRole).toInt());
-    if (!QDir().mkpath(root_)) { finishOperation(tr("Cannot create dictionary folder"), true); return; }
-    download_ = std::make_unique<QTemporaryDir>(QDir(root_).filePath(".download-XXXXXX"));
-    if (!download_->isValid()) { finishOperation(tr("Cannot create download folder"), true); return; }
-    setBusy(true, item.label);
+    if (!startDownload(item.label)) return;
     if (item.sectionHash.isEmpty()) return downloadFull(item);
+    fetchSectionIndex(item);
+}
 
+bool LibraryDialog::startDownload(const QString &label) {
+    if (!QDir().mkpath(root_)) { finishOperation(tr("Cannot create dictionary folder"), true); return false; }
+    download_ = std::make_unique<QTemporaryDir>(QDir(root_).filePath(".download-XXXXXX"));
+    if (!download_->isValid()) { finishOperation(tr("Cannot create download folder"), true); return false; }
+    setBusy(true, label);
+    return true;
+}
+
+void LibraryDialog::manageSections() {
+    if (!sectionsButton_->isEnabled()) return;
+    stopCatalogRefresh();
+    const auto *row = selectedDictionary(installed_);
+    if (!row || !startDownload(tr("Checking sections"))) return;
+    editing_ = dictionaries_.at(row->data(0, Qt::UserRole).toInt());
+    runWorker([this, progress = progressCallback()] {
+        LibraryStorage::inspectSections(*editing_, download_->path(), cancelled_, progress);
+    }, [this](const QString &error) {
+        if (!error.isEmpty() || cancelled_.load()) return finishOperation(error, !cancelled_.load());
+        LibraryStorage::CatalogItem item;
+        item.sha256 = editing_->catalogueHash;
+        for (const auto &candidate : std::as_const(catalog_))
+            if (candidate.sha256 == item.sha256 && !candidate.sectionHash.isEmpty()) {
+                item = candidate;
+                break;
+            }
+        item.label = editing_->heading;
+        const auto &header = editing_->sections.header;
+        const bool verified = !item.sectionHash.isEmpty() &&
+            QCryptographicHash::hash(header, QCryptographicHash::Sha256).toHex() == item.sectionHash;
+        if (!verified && !item.sectionHash.isEmpty() && !editing_->sections.mask) return fetchSectionIndex(item);
+        selectSections(item, verified ? header : QByteArray());
+    });
+}
+
+void LibraryDialog::fetchSectionIndex(const LibraryStorage::CatalogItem &item) {
     fetchFile(item.sectionUrl(), "index", {0, item.sectionOffset, LibraryStorage::SectionHeaderBytes, {}},
               0, 0, [this, item](const QString &path) {
         QFile file(path);
@@ -628,9 +681,22 @@ void LibraryDialog::downloadSelected() {
 
 void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, const QByteArray &header) {
     QList<LibraryStorage::SectionPart> parts;
-    try { parts = LibraryStorage::parseSections(item, header); }
-    catch (const std::exception &e) { return finishOperation(exceptionText(e), true); }
-    if (parts.size() == 1) return downloadFull(item);
+    const int oldMask = editing_ ? editing_->sections.mask : 0;
+    if (header.isEmpty() && editing_) {
+        parts.append({0, 0, 0, {}});
+        for (int tag = 3; tag <= 15; ++tag)
+            if (oldMask & (1 << tag)) parts.append({tag, 0, 0, {}});
+        selection_.header = editing_->sections.header;
+    } else {
+        try { parts = LibraryStorage::parseSections(item, header); }
+        catch (const std::exception &e) { return finishOperation(exceptionText(e), true); }
+        selection_.header = header;
+    }
+    if (parts.size() == 1) {
+        if (editing_) return finishOperation(tr("No optional sections available"), true);
+        selection_.mask = 0;
+        return downloadFull(item);
+    }
 
     QDialog dialog(this);
     dialog.setWindowTitle(item.label);
@@ -644,11 +710,13 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     list->setSelectionMode(QAbstractItemView::NoSelection);
     list->header()->setStretchLastSection(false);
     list->setMinimumSize(320, 200);
+    list->setColumnHidden(1, header.isEmpty());
     layout->addWidget(list);
     for (const auto &part : parts) {
         auto *row = new QTreeWidgetItem(list, {part.tag ? titles.at(part.tag - 3) : tr("Definitions"),
                                               LibraryStorage::formatBytes(part.size)});
-        row->setCheckState(0, Qt::Checked);
+        const bool installed = !part.tag || (oldMask & (1 << part.tag));
+        row->setCheckState(0, !editing_ || installed ? Qt::Checked : Qt::Unchecked);
         if (!part.tag) row->setFlags(Qt::NoItemFlags);
     }
     dialog.resize(360, std::min(510, 145 + int(parts.size()) * list->sizeHintForRow(0)));
@@ -656,7 +724,14 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     auto *size = new QLabel(&dialog);
     actions->addWidget(size, 1);
     auto *cancel = new smallthingz::IconButton(tr("Cancel"), "dialog-cancel", QStyle::SP_DialogCancelButton, &dialog);
-    auto *download = new smallthingz::IconButton(tr("Download"), "download", QStyle::SP_DialogSaveButton, &dialog);
+    auto *download = editing_
+        ? new smallthingz::IconButton(tr("Apply"), "dialog-ok-apply", QStyle::SP_DialogApplyButton, &dialog)
+        : new smallthingz::IconButton(tr("Download"), "download", QStyle::SP_DialogSaveButton, &dialog);
+    if (editing_ && header.isEmpty() && !item.sectionHash.isEmpty() && editing_->sha256 != item.sha256) {
+        auto *fetch = new smallthingz::IconButton(tr("Get available sections"), "download", QStyle::SP_DialogSaveButton, &dialog);
+        actions->addWidget(fetch);
+        connect(fetch, &QToolButton::clicked, &dialog, [&dialog] { dialog.done(2); });
+    }
     actions->addWidget(cancel);
     actions->addWidget(download);
     layout->addLayout(actions);
@@ -665,16 +740,30 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     QList<LibraryStorage::SectionPart> selected;
     qint64 bytes = 0;
     auto update = [&] {
+        selection_.mask = 0;
+        int count = 1;
+        for (int i = 1; i < parts.size(); ++i) {
+            if (list->topLevelItem(i)->checkState(0) != Qt::Checked) continue;
+            selection_.mask |= 1 << parts[i].tag;
+            ++count;
+        }
+        const bool full = count == parts.size();
+        all->setChecked(full);
+        download->setEnabled(!editing_ || oldMask != selection_.mask);
         selected.clear();
         bytes = 0;
-        for (int i = 0; i < parts.size(); ++i) {
-            if (list->topLevelItem(i)->checkState(0) != Qt::Checked) continue;
-            selected.append(parts[i]);
-            bytes += parts[i].size;
+        const int added = selection_.mask & ~oldMask;
+        if (!editing_ || added) {
+            // Links are ordered by their parent fields. Restore their alignment when adding a column.
+            const int needed = 1 | added | (selection_.mask & (1 << 15));
+            for (const auto &part : std::as_const(parts)) {
+                if (!(needed & (1 << part.tag))) continue;
+                selected.append(part);
+                bytes += part.size;
+            }
         }
-        const bool full = selected.size() == parts.size();
-        all->setChecked(full);
-        size->setText(LibraryStorage::formatBytes(full ? item.transferSize() : bytes));
+        size->setText(editing_ && !bytes ? tr("No download") :
+                      LibraryStorage::formatBytes(!editing_ && full ? item.transferSize() : bytes));
     };
     connect(list, &QTreeWidget::itemChanged, &dialog, update);
     connect(all, &QCheckBox::clicked, &dialog, [&](bool checked) {
@@ -684,10 +773,13 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
         update();
     });
     update();
-    if (!dialog.exec()) return finishOperation({});
-    if (selected.size() == parts.size()) return downloadFull(item);
+    const auto action = dialog.exec();
+    if (action == 2) return fetchSectionIndex(item);
+    if (!action || (editing_ && oldMask == selection_.mask)) return finishOperation({});
+    if (!editing_ && selected.size() == parts.size()) return downloadFull(item);
     // Distinguish an edition with links but no etymology text from a skipped etymology stream.
-    if (std::none_of(parts.begin(), parts.end(), [](const auto &part) { return part.tag == 4; })) {
+    if (!selected.isEmpty() && (selection_.mask & (1 << 15)) &&
+        std::none_of(parts.begin(), parts.end(), [](const auto &part) { return part.tag == 4; })) {
         QFile empty(download_->filePath("4"));
         if (!empty.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return finishOperation(empty.errorString(), true);
     }
