@@ -2,6 +2,7 @@ package smallthingz.ui.components
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Matrix
 import android.view.View
 import android.widget.ImageView
 import org.junit.Assert.*
@@ -44,11 +45,25 @@ class NativeProductMarkHostTest {
             assertSame("Palette-only change must not reload launcher artwork", retained, image.drawable)
             assertNull(image.colorFilter)
 
-            mark.bind(launcher.copy(artworkBounds = NativeLauncherArtworkBounds(.2f,.2f,.8f,.8f),
-                circularOutline = true), dark)
+            val artworkBounds = NativeLauncherArtworkBounds(.2f,.2f,.8f,.8f)
+            mark.bind(launcher.copy(artworkBounds = artworkBounds, circularOutline = true), dark)
             assertSame(retained, image.drawable)
             assertEquals(ImageView.ScaleType.MATRIX, image.scaleType)
             assertTrue(mark.clipToOutline)
+
+            // A retained mark must re-fit after a real size change, without an identity rebind.
+            mark.measure(exact(128), exact(80))
+            mark.layout(0, 0, 128, 80)
+            assertEquals(128, image.width)
+            assertEquals(80, image.height)
+            val expectedFit = requireNotNull(nativeLauncherArtworkTransform(artworkBounds,
+                retained.intrinsicWidth, retained.intrinsicHeight, image.width, image.height))
+            val actualMatrix = FloatArray(9).also(image.imageMatrix::getValues)
+            assertEquals(expectedFit.scale, actualMatrix[Matrix.MSCALE_X], .00001f)
+            assertEquals(expectedFit.scale, actualMatrix[Matrix.MSCALE_Y], .00001f)
+            assertEquals(expectedFit.translateX, actualMatrix[Matrix.MTRANS_X], .00001f)
+            assertEquals(expectedFit.translateY, actualMatrix[Matrix.MTRANS_Y], .00001f)
+            assertSame(retained, image.drawable)
 
             val monochrome = NativeProductIdentity.Monochrome(android.R.drawable.ic_menu_camera)
             mark.bind(monochrome, dark)
