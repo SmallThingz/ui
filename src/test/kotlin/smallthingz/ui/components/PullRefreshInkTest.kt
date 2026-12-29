@@ -65,4 +65,41 @@ class PullRefreshInkTest {
         assertEquals(0, clock.pendingCount)
         ink.detach()
     }
+
+    @Test fun ordinaryViewOwnerUsesTheAttachedFallbackFrameClock() = runBlocking {
+        val frames = CapturedFrameClock()
+        var draws = 0
+        var fallbackRequests = 0
+        val ink = PullRefreshInk(CoroutineScope(coroutineContext), .3f) { draws++ }
+        ink.attach { fallbackRequests++; frames }
+        ink.attach { error("Already attached; do not allocate another frame clock") }
+        ink.bind(1f, fade)
+        yield()
+        assertEquals(1, fallbackRequests)
+        assertEquals(1, frames.pendingCount)
+        frames.frame(0L); yield()
+        frames.frame(50_000_000L); yield()
+        assertEquals(.65f, ink.value, .001f)
+        assertTrue(draws > 0)
+        ink.detach()
+        yield()
+        assertEquals(0, frames.pendingCount)
+        assertEquals(1f, ink.value, 0f)
+        assertTrue(coroutineContext[kotlinx.coroutines.Job]!!.isActive)
+    }
+
+    @Test fun callerProvidedFrameClockWinsWithoutCreatingViewFallback() = runBlocking {
+        val owner = CapturedFrameClock()
+        val ink = PullRefreshInk(CoroutineScope(coroutineContext + owner), .3f) {}
+        ink.attach { error("Do not replace an existing caller clock") }
+        ink.bind(1f, fade)
+        yield()
+        assertEquals(1, owner.pendingCount)
+        owner.frame(0L); yield()
+        owner.frame(50_000_000L); yield()
+        assertEquals(.65f, ink.value, .001f)
+        ink.detach()
+        yield()
+        assertEquals(0, owner.pendingCount)
+    }
 }
