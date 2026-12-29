@@ -4136,10 +4136,10 @@ protected:
 public:
 #ifdef MYFM_NATIVE_QA
  int blankRouteContextFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_BLANK_MENU_ROOT")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_BLANK_MENU_MODE");
-  if(qApp->platformName()!="offscreen"||root.isEmpty()||scratch!=root||!QFileInfo(root+"/target/release/myfm-core").isFile()||QFileInfo(root+"/lib/myfm/myfm-core").exists()||QDir::homePath()!=root+"/home")return 810;
+  if(qApp->platformName()!="offscreen"||root.isEmpty()||scratch!=root||!CoreWorker::qaWorkerMatches(root,core)||QFileInfo(root+"/lib/myfm/myfm-core").exists()||QDir::homePath()!=root+"/home")return 810;
   auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<6000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return pred();};
   auto ready=[&]{return stableRows()&&view&&view->isVisible();};
   if(mode=="trash"){
@@ -4223,11 +4223,11 @@ public:
  }
 #ifdef MYFM_NATIVE_QA
  int virtualDropChoiceFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_VIRTUAL_DROP_FIXTURE")).canonicalPath();
   const auto dest=QDir(fixture).filePath("dest"),swap=QDir(fixture).filePath("swap");
   if(qApp->platformName()!="offscreen"||root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||
-     QCoreApplication::arguments().value(1)!=dest||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 601;
+     QCoreApplication::arguments().value(1)!=dest||!CoreWorker::qaWorkerMatches(root,core))return 601;
   auto until=[&](auto pred){QElapsedTimer elapsed;elapsed.start();while(!pred()&&elapsed.elapsed()<6000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return pred();};
   const auto get=[&](const QString&name){QFile f(QDir(fixture).filePath(name));return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();};
   const auto archive=get("archive.json"),trash=get("trash.json");if(archive.isEmpty()||trash.isEmpty()||!QFileInfo(swap).isDir()||!until([&]{return path==dest&&stableRows();}))return 602;
@@ -4749,9 +4749,9 @@ public:
  // This fixture is only admitted in a copied synthetic installation with
  // a mock worker alongside it. Never use a connected phone for these writes.
  int mtpFailedNavigationFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath(),scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot(),scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_NAV_FAIL_TEST");
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1"||(mode!="same"&&mode!="other"))return 386;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1"||(mode!="same"&&mode!="other"))return 386;
   const auto local=QDir(scratch).filePath("download"),mount=QStringLiteral("mtp:/99/1"),storage=mount+"/3",owned=storage+"/4";
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto at=[&](const QString&uri){return path==uri&&stableRows()&&(!uri.startsWith("mtp:/")||mtpListed());};
@@ -4782,10 +4782,10 @@ public:
   fprintf(stderr,"MTP_FAILED_NAV PASS transport loss, deferred %s mount, safe recovery and bounded labels\n",qPrintable(mode));return 0;
  }
  int mtpRouteSessionFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mount=QStringLiteral("mtp:/99/1"),other=QStringLiteral("mtp:/99/2"),storage=mount+"/3",owned=storage+"/4";
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!=mount)return 556;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!=mount)return 556;
   auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return pred();};
   auto at=[&](const QString&uri){return path==uri&&stableRows()&&mtpListed();};
   if(!until([&]{return at(mount);}))return 557;
@@ -4809,9 +4809,9 @@ public:
   fprintf(stderr,"MTP_ROUTE_SESSION PASS stale tab and Back/Forward root, fresh same handles usable\n");return 0;
  }
  int mtpNavigationFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 360;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 360;
   const auto local=QDir(scratch).filePath("download"),mount=QStringLiteral("mtp:/99/1"),storage=mount+"/3",owned=storage+"/4";
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto find=[&](QString name){auto rows=model.match(model.index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
@@ -5040,9 +5040,9 @@ public:
   fprintf(stderr,"MTP_NAV PASS immediate human breadcrumbs, partial listing, tab switching/back-forward, in-flight transfer, exact bytes\n");return 0;
  }
  int mtpReadRetryFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 487;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core))return 487;
   const auto mode=qEnvironmentVariable("MYFM_MTP_READ_RETRY_MODE"),mount=QStringLiteral("mtp:/99/1"),storage=mount+"/3",owned=storage+"/4";
   if(mode!="retry"&&mode!="protected"&&mode!="navigate-away"&&mode!="navigate-away-failed"&&mode!="hide-reveal"&&mode!="local-refresh"&&mode!="fresh-root"&&mode!="other-device"&&mode!="lost-terminal"&&mode!="tab-reentry"&&mode!="root-new-tab")return 488;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
@@ -5146,10 +5146,10 @@ public:
  // test parent. Observe the existing task popup, registry and worker together;
  // never synthesize progress, terminal state or filesystem receipts.
  int visibleBatchRowFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_VISIBLE_BATCH_FIXTURE")).canonicalPath();
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 650;
+     !CoreWorker::qaWorkerMatches(root,core))return 650;
   const auto src=QDir(fixture).filePath("source"),dest=QDir(fixture).filePath("dest");
   const auto payload=QDir(src).filePath("payload.txt"),published=QDir(dest).filePath("source/payload.txt");
   const auto marker=QDir(fixture).filePath("row-running");
@@ -5271,10 +5271,10 @@ public:
   step.start();loop.exec();return result;
  }
  int archiveCopyCancelFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_ARCHIVE_CANCEL_FIXTURE")).canonicalPath();
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 440;
+     !CoreWorker::qaWorkerMatches(root,core))return 440;
   const auto dest=QDir(fixture).filePath("dest"),other=QDir(fixture).filePath("other");
   const auto published=QDir(dest).filePath("copied.txt");
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
@@ -5308,10 +5308,10 @@ public:
   fprintf(stderr,"ARCHIVE_COPY_CANCEL PASS exact clean/partial/late task states, undo receipt, inactive destination invalidation, no Pause\n");return 0;
  }
  int localArchiveReceiptFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_LOCAL_ARCHIVE_RECEIPT_FIXTURE")).canonicalPath();
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QCoreApplication::arguments().value(1)!=fixture||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||qApp->platformName()!="offscreen")return 571;
+     !CoreWorker::qaWorkerMatches(root,core)||qApp->platformName()!="offscreen")return 571;
   const auto source=QDir(fixture).filePath("selected.zip"),replacement=QDir(fixture).filePath("replacement.zip"),held=QDir(fixture).filePath("held.zip"),output=QDir(fixture).filePath("proof.txt");
   if(!QFileInfo(source).isFile()||!QFileInfo(replacement).isFile()||QFileInfo::exists(held)||QFileInfo::exists(output))return 572;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
@@ -5340,11 +5340,11 @@ public:
   fprintf(stderr,"LOCAL_ARCHIVE_RECEIPT_UI_PASS actual context action rejects replacement and admits fresh extraction\n");return 0;
  }
  int trashTransferControlsFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_TRASH_CONTROL_UI_FIXTURE")).canonicalPath();
   const auto dest=QDir(fixture).filePath("dest"),mode=qEnvironmentVariable("MYFM_TRASH_CONTROL_UI_MODE");
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QCoreApplication::arguments().value(1)!=dest||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||qApp->platformName()!="offscreen"||
+     !CoreWorker::qaWorkerMatches(root,core)||qApp->platformName()!="offscreen"||
      (mode!="pause"&&mode!="cancel"&&mode!="move"))return 581;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<7000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto signal=[&](const QString&name){QFile out(QDir(fixture).filePath(name));return out.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&out.write("1",1)==1;};
@@ -5379,10 +5379,10 @@ public:
   fprintf(stderr,"TRASH_CONTROL_UI_PASS %s actual Paste task registry and worker control\n",qPrintable(mode));return 0;
  }
  int archiveSelectedVersionFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_ARCHIVE_SELECTED_FIXTURE")).canonicalPath();
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QCoreApplication::arguments().value(1)!=fixture||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 533;
+     !CoreWorker::qaWorkerMatches(root,core))return 533;
   const auto source=QDir(fixture).filePath("selected.zip"),replacement=QDir(fixture).filePath("replacement.zip"),held=QDir(fixture).filePath("held.zip"),destination=QDir(fixture).filePath("destination");
   if(!QFileInfo(source).isFile()||!QFileInfo(replacement).isFile()||!QFileInfo(destination).isDir()||QFileInfo::exists(held))return 534;
   const auto route=archiveRoot(source);auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
@@ -5411,7 +5411,7 @@ public:
   fprintf(stderr,"ARCHIVE_SELECTED_VERSION_UI PASS changed while destination chooser open, stale preview refused, refreshed exact extraction\n");return 0;
  }
  int archivePartialFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_ARCHIVE_PARTIAL_FIXTURE")).canonicalPath();
   if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||
      QCoreApplication::arguments().value(1)!=fixture)return 433;
@@ -5438,10 +5438,10 @@ public:
   fprintf(stderr,"ARCHIVE_PARTIAL_RECONCILE PASS committed destination, failed Trash, retained source, invalidated inactive directory, fresh listing\n");return 0;
  }
  int mtpCooperativeOwnerFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||
+     !CoreWorker::qaWorkerMatches(root,core)||
      QCoreApplication::arguments().value(1)!="mtp:/99/1"||qApp->platformName()!="offscreen")return 561;
   const auto local=QDir(scratch).filePath("download"),stale=QDir(scratch).filePath("stale"),held=stale+".held";
   if(!QFileInfo(local).isDir()||!QFileInfo(stale).isDir()||QFileInfo::exists(held))return 562;
@@ -5521,9 +5521,9 @@ public:
  }
 
  int mtpPreviewFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_PREVIEW_MODE"),receipt=qEnvironmentVariable("MYFM_MTP_PREVIEW_OPENED");
-  if(qApp->platformName()!="offscreen"||root.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1"||!receipt.startsWith(scratch+"/")||(mode!="good"&&mode!="unknown"&&mode!="zero"&&mode!="bad"&&mode!="stale"))return 850;
+  if(qApp->platformName()!="offscreen"||root.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1"||!receipt.startsWith(scratch+"/")||(mode!="good"&&mode!="unknown"&&mode!="zero"&&mode!="bad"&&mode!="stale"))return 850;
   auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<8000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return pred();};
   const QString mount="mtp:/99/1",storage=mount+"/3",folder=storage+"/4";auto at=[&](const QString&route){return path==route&&stableRows()&&mtpListed();};
   if(!until([&]{return at(mount)&&model.findVisibleName("Storage")>=0;}))return 851;activate(model.index(model.findVisibleName("Storage"),0));
@@ -5551,9 +5551,9 @@ public:
   fprintf(stderr,"MTP_PREVIEW_UI_PASS %s clicked object, task closure and clipboard preserved\n",qPrintable(mode));return 0;
  }
  int mtpRwFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 320;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 320;
   const auto local=QDir(scratch).filePath("download");if(!QFileInfo(local).isDir())return 321;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto find=[&](const QString&name){auto rows=model.match(model.index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
@@ -5598,11 +5598,11 @@ public:
  }
 
  int mtpCutRetentionFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_CUT_RETENTION_MODE");
   if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||
-     QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||
+     !CoreWorker::qaWorkerMatches(root,core)||
      QCoreApplication::arguments().value(1)!="mtp:/99/1"||
      !QStringList{"clean","partial","uncertain","lost","replacement"}.contains(mode))return 465;
   const auto local=QDir(scratch).filePath("download");
@@ -5655,9 +5655,9 @@ public:
   fprintf(stderr,"MTP_CUT_RETENTION PASS %s\n",qPrintable(mode));return 0;
  }
  int mtpClipboardRoutingFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 320;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 320;
   const auto local=QDir(scratch).filePath("download"),members=QDir(scratch).filePath("members");
   if(!QFileInfo(local).isDir()||!QFileInfo(members).isDir())return 321;
   bool picker=false;QTimer guard;guard.setInterval(5);connect(&guard,&QTimer::timeout,this,[&]{
@@ -5694,9 +5694,9 @@ public:
   fprintf(stderr,"MTP_CLIPBOARD_ROUTING PASS actual Ctrl+C/Context Copy/Ctrl+V, switch during pin, device file/folder/archive/member bytes, no picker\n");return 0;
  }
  int mtpTreeUiFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 345;
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||QCoreApplication::arguments().value(1)!="mtp:/99/1")return 345;
   const auto local=QDir(scratch).filePath("download");if(!QFileInfo(local).isDir())return 346;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto find=[&](const QString&name){auto rows=model.match(model.index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
@@ -5758,10 +5758,10 @@ public:
   fprintf(stderr,"MYFM_MTP_TREE_UI_OK\n");return 0;
  }
  int mtpPropertiesUiFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+  const auto root=CoreWorker::qaFixtureRoot();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_PROPERTIES_MODE");
-  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core"||
+  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||
      QCoreApplication::arguments().value(1)!="mtp:/99/1"||(mode!="priority"&&mode!="close"))return 610;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<8000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto find=[&](const QString&name){auto rows=model.match(model.index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
@@ -5882,8 +5882,8 @@ public:
  }
 
  int pendingParentSelectionFixture(){
-  const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath(),fixture=QDir(qEnvironmentVariable("MYFM_PENDING_PARENT_FIXTURE")).canonicalPath();
-  if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||QFileInfo(core).canonicalFilePath()!=root+"/target/release/myfm-core")return 543;
+  const auto root=CoreWorker::qaFixtureRoot(),fixture=QDir(qEnvironmentVariable("MYFM_PENDING_PARENT_FIXTURE")).canonicalPath();
+  if(root.isEmpty()||fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||!CoreWorker::qaWorkerMatches(root,core))return 543;
   const auto parent=QDir(fixture).filePath("parent"),child=QDir(parent).filePath("child"),other=QDir(fixture).filePath("other");
   if(QCoreApplication::arguments().value(1)!=child)return 544;
   auto until=[&](auto pred){QElapsedTimer e;e.start();while(!pred()&&e.elapsed()<6000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return pred();};
@@ -6579,18 +6579,18 @@ if(app.arguments().contains("--rename-ui-test")){
  file.write("inline rename acceptance");
 }
 if(app.arguments().contains("--mtp-rw-ui-test")||app.arguments().contains("--mtp-tree-ui-test")||app.arguments().contains("--mtp-nav-ui-test")||app.arguments().contains("--mtp-clipboard-routing-test")||app.arguments().contains("--mtp-fail-nav-ui-test")||app.arguments().contains("--mtp-cut-retention-ui-test")||app.arguments().contains("--mtp-read-retry-ui-test")||app.arguments().contains("--mtp-cooperative-owner-test")){
- const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ const auto root=CoreWorker::qaFixtureRoot();
  const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
- QFile mock(root+"/target/release/myfm-core");
+ QFile mock(CoreWorker::qaMockWorker());
  // Reject a real installed worker before constructing the Window, which
  // immediately starts device enumeration. The fixture uses a script.
  if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||QFileInfo(root+"/lib/myfm/myfm-core").exists()||QFileInfo(mock.fileName()).canonicalFilePath()!=mock.fileName()||!mock.open(QIODevice::ReadOnly)||mock.read(2)!="#!")return 320;
 }
 if(app.arguments().contains("--dnd-points-test")){
- const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ const auto root=CoreWorker::qaFixtureRoot();
  const auto fixture=QDir(qEnvironmentVariable("MYFM_PRIVATE_DND_ROOT")).canonicalPath();
  const auto plan=QJsonDocument::fromJson(qgetenv("MYFM_PRIVATE_DND_PLAN")).object();
- QFile mock(root+"/target/release/myfm-core");
+ QFile mock(CoreWorker::qaMockWorker());
  if(qEnvironmentVariable("MYFM_PRIVATE_DRAG_TEST")!="1"||fixture.isEmpty()||root.isEmpty()||!root.startsWith(fixture+"/")||
     QFileInfo(root+"/lib/myfm/myfm-core").exists()||QFileInfo(mock.fileName()).canonicalFilePath()!=mock.fileName()||
     !mock.open(QIODevice::ReadOnly)||mock.read(2)!="#!"||!QFileInfo(plan["ready"].toString()).absolutePath().startsWith(fixture+"/"))return 91;
@@ -6598,9 +6598,9 @@ if(app.arguments().contains("--dnd-points-test")){
 const bool localDropChoiceTest=app.arguments().contains("--local-drop-choice-test");
 QString localDropScratch;
 if(localDropChoiceTest){
- const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ const auto root=CoreWorker::qaFixtureRoot();
  localDropScratch=QDir(qEnvironmentVariable("MYFM_PRIVATE_LOCAL_DROP_ROOT")).canonicalPath();
- QFile mock(root+"/target/release/myfm-core");
+ QFile mock(CoreWorker::qaMockWorker());
  if(app.platformName()!="offscreen"||qEnvironmentVariable("MYFM_PRIVATE_DRAG_TEST")!="1"||
     root.isEmpty()||localDropScratch.isEmpty()||!localDropScratch.startsWith(root+"/.tmp/")||
     app.arguments().value(1)!=localDropScratch+"/destination"||QDir(localDropScratch+"/source").canonicalPath()!=localDropScratch+"/source"||
@@ -6611,11 +6611,11 @@ if(localDropChoiceTest){
     !mock.open(QIODevice::ReadOnly)||mock.read(2)!="#!")return 569;
 }
 if(app.arguments().contains("--visible-batch-row-ui-test")){
- const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ const auto root=CoreWorker::qaFixtureRoot();
  const auto fixture=QDir(qEnvironmentVariable("MYFM_VISIBLE_BATCH_FIXTURE")).canonicalPath();
  if(app.platformName()!="wayland"||root.isEmpty()||qEnvironmentVariable("MYFM_PRIVATE_VISIBLE_BATCH_ROOT")!=root||
     fixture.isEmpty()||!fixture.startsWith(root+"/.tmp/")||app.arguments().value(1)!=fixture+"/dest"||
-    QFileInfo(root+"/lib/myfm/myfm-core").exists()||QFileInfo(root+"/target/release/myfm-core").canonicalFilePath()!=root+"/target/release/myfm-core")return 650;
+    QFileInfo(root+"/lib/myfm/myfm-core").exists()||!CoreWorker::qaWorkerMatches(root,CoreWorker::program()))return 650;
 }
 const bool closePendingTest=app.arguments().contains("--close-pending-operations-test");
 if(closePendingTest&&(qEnvironmentVariable("MYFM_PRIVATE_CLOSE_PENDING_TEST")!="1"||app.platformName()!="offscreen"))return 210;
@@ -7350,7 +7350,7 @@ if(app.arguments().contains("--comfortable-grid-test"))QTimer::singleShot(1000,&
  fprintf(stderr,"COMFORT_GRID PASS natural folder text widths %s; newly one-line=%d total fit=%d\n",qPrintable(metrics.join("; ")),newlyFit,fit);app.exit(0);
 });
 if(app.arguments().contains("--hidden-ui-test")){
- auto*g=w.findChild<QListView*>("fileGrid");const auto source=app.arguments().value(1),usage=app.arguments().value(2),log=app.arguments().value(3);const auto scratch=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ auto*g=w.findChild<QListView*>("fileGrid");const auto source=app.arguments().value(1),usage=app.arguments().value(2),log=app.arguments().value(3);const auto scratch=CoreWorker::qaFixtureRoot();
  if(!g||!QFileInfo(scratch).fileName().startsWith("hidden-ui-")||!source.startsWith(scratch+"/")||!usage.startsWith(scratch+"/")||!log.startsWith(scratch+"/"))return 157;
  auto countScans=[log,source]{QFile f(log);if(!f.open(QIODevice::ReadOnly))return 0;return int(f.readAll().split('\n').count(source.toUtf8()));};
  auto create=[source](QString leaf){QFile f(QDir(source).filePath(leaf));return f.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&f.write("owned")==5;};
@@ -7377,7 +7377,7 @@ if(app.arguments().contains("--hidden-ui-test")){
 }
 if(app.arguments().contains("--watcher-location-test"))QTimer::singleShot(900,&w,[&]{
  auto*g=w.findChild<QListView*>("fileGrid");auto*address=w.findChild<QLineEdit*>("locationEditor");auto*crumbs=w.findChild<QWidget*>("breadcrumbs");QAction*edit=nullptr;for(auto*a:w.actions())if(a->shortcut()==QKeySequence("Ctrl+L"))edit=a;
- const auto source=QDir(app.arguments().value(1)).canonicalPath(),target=QDir(app.arguments().value(2)).canonicalPath(),scratch=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
+ const auto source=QDir(app.arguments().value(1)).canonicalPath(),target=QDir(app.arguments().value(2)).canonicalPath(),scratch=CoreWorker::qaFixtureRoot();
  if(!g||!address||!crumbs||!edit||!QFileInfo(scratch).fileName().startsWith("model-pref-")||!source.startsWith(scratch+"/")||!target.startsWith(scratch+"/")){app.exit(148);return;}
  const auto rows=g->model()->match(g->model()->index(0,0),Qt::DisplayRole,QStringLiteral("keep.txt"),1,Qt::MatchExactly);if(rows.isEmpty()){app.exit(149);return;}g->selectionModel()->setCurrentIndex(rows.first(),QItemSelectionModel::ClearAndSelect);
  QVector<QPointer<QWidget>> widgets;for(auto*child:crumbs->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))widgets.append(child);if(widgets.isEmpty()){app.exit(150);return;}
