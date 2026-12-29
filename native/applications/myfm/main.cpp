@@ -3845,7 +3845,53 @@ protected:
   if(tabs)static_cast<CompactTabs*>(tabs)->setDropTarget(accepted&&!commit&&tabPane?tabTarget:-1);
   return true; // exclusively own this native drop, even when rejected
  }
+ // Qt Wayland can dispatch the authentic context event to the toplevel
+ // immediately after a popup is retired, even though its preceding mouse
+ // press was correctly delivered to the file viewport. Keep only that
+ // current press receipt; never redispatch a mouse event or invent a serial.
+ struct ContextPressReceipt{QPointer<QAbstractItemView> target;QPersistentModelIndex hit;bool item=false;QPoint local,global;quint64 generation=0,tab=0;QString route;};
+ std::optional<ContextPressReceipt> contextPressReceipt;
+ void observeContextPress(QObject*obj,QEvent*event){
+  const auto type=event->type();
+  if(type==QEvent::MouseButtonPress&&obj==exposureWindow.data()){
+   contextPressReceipt.reset();auto*mouse=static_cast<QMouseEvent*>(event);
+   if(!mouse->spontaneous()||mouse->button()!=Qt::RightButton||mouse->buttons()!=Qt::RightButton||QApplication::activePopupWidget()||!stableRows())return;
+   // QWidgetWindow receives the genuine press first. Qt may send the
+   // context event before it dispatches the child double-click event.
+   // Ask this exact widget hierarchy for the actual hit, not an inferred
+   // menu anchor, and require its viewport's own coordinate mapping.
+   const auto global=mouse->globalPosition().toPoint();
+   if(exposureWindow->mapFromGlobal(global)!=mouse->position().toPoint())return;
+   auto*hitWidget=childAt(mapFromGlobal(global));QAbstractItemView*target=nullptr;
+   if(view&&(view==grid||view==list)&&hitWidget==view->viewport())target=view;
+   else if(side&&hitWidget==side->viewport())target=side;
+   if(!target)return;const auto local=target->viewport()->mapFromGlobal(global);
+   if(!target->viewport()->rect().contains(local)||target->viewport()->mapToGlobal(local)!=global)return;
+   const auto hit=target->indexAt(local);contextPressReceipt=ContextPressReceipt{target,hit,hit.isValid(),local,global,generation,activeTabIdentity(),path};
+  }else if(type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick){
+   if(!contextPressReceipt)return;auto*mouse=static_cast<QMouseEvent*>(event);const auto&receipt=*contextPressReceipt;
+   if(!mouse->spontaneous()||mouse->button()!=Qt::RightButton||mouse->buttons()!=Qt::RightButton||mouse->globalPosition().toPoint()!=receipt.global||
+      (obj!=exposureWindow.data()&&(!receipt.target||obj!=receipt.target->viewport()||mouse->position().toPoint()!=receipt.local)))contextPressReceipt.reset();
+  }else if(type==QEvent::ContextMenu){
+   // The ordinary child dispatch owns its context; no second fallback if
+   // Qt subsequently propagates the same event to the toplevel.
+   if(contextPressReceipt&&contextPressReceipt->target&&(obj==contextPressReceipt->target||obj==contextPressReceipt->target->viewport()))contextPressReceipt.reset();
+  }else if(type==QEvent::MouseButtonRelease||type==QEvent::KeyPress||type==QEvent::Wheel){contextPressReceipt.reset();}
+ }
+ void contextMenuEvent(QContextMenuEvent*event)override{
+  const auto receipt=std::exchange(contextPressReceipt,std::nullopt);
+  if(receipt&&event->spontaneous()&&event->reason()==QContextMenuEvent::Mouse&&QApplication::mouseButtons()==Qt::RightButton&&
+     !QApplication::activePopupWidget()&&stableRows()&&receipt->target&&receipt->generation==generation&&receipt->tab==activeTabIdentity()&&receipt->route==path&&event->globalPos()==receipt->global){
+   auto*target=receipt->target.data();const auto local=target->viewport()->mapFromGlobal(receipt->global);
+   if(local==receipt->local&&target->viewport()->rect().contains(local)&&(!receipt->item||receipt->hit.isValid())&&target->indexAt(local)==receipt->hit){
+    if(target==view&&(target==grid||target==list)){event->accept();contextMenu(target,local);return;}
+    if(target==side){event->accept();showSidebarMenu(local);return;}
+   }
+  }
+  QMainWindow::contextMenuEvent(event);
+ }
  bool eventFilter(QObject*obj,QEvent*event)override{
+  observeContextPress(obj,event);
   if(grid&&obj==grid&&(event->type()==QEvent::FocusOut||event->type()==QEvent::Hide))resetWheelZoom();
   if(obj==exposureWindow.data()&&destinationDragEvent(event->type())){
    // QWidget's implicit drag target only receives further moves if
