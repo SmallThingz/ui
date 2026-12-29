@@ -39,6 +39,7 @@ private:
     void importFile();
     void removeSelected();
     void refreshCatalogs();
+    void refreshUpdates(bool force = false);
     void stopCatalogRefresh();
     void fetchNextCatalog();
     void downloadSelected();
@@ -73,7 +74,8 @@ private:
     std::atomic_bool cancelled_ = false;
     QThread *worker_ = nullptr;
     QNetworkAccessManager *network_ = nullptr;
-    QPointer<QNetworkReply> reply_;
+    QPointer<QNetworkReply> reply_, updatesReply_;
+    QByteArray updates_;
     std::unique_ptr<QTemporaryDir> download_;
     std::optional<LibraryStorage::Dictionary> editing_;
     LibraryStorage::SectionSelection selection_;
