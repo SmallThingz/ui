@@ -46,7 +46,9 @@ description. Both use AndroidX Material Rounded 1.7.8.
   filled Language glyph. The Android regression compares its direct path with
   the original parser input. See [sources and licenses](provenance.md).
 - GitHub is the retained GitHub mark from the Reverb baseline, not a Material
-  glyph or a new artwork/license claim. Reverb's canonical mark is
+  glyph or a new artwork/license claim. Its path and mask are now owned once by
+  `src/main/kotlin/smallthingz/ui/components/NativeGitHubMark.kt`; Reverb's
+  compatibility glyph delegates to that mask. Reverb's canonical mark is
   `applications/reverb/src/main/brand/reverb.svg`. Brand and service marks retain their identity.
 - `NativeTileIcon` owns the existing custom amount/unit tile composition. The app's
   `QuickSaveTileIcon` supplies domain state and delegates rendering to it.
