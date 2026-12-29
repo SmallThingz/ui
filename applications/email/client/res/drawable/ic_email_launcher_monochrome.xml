@@ -1,16 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Geometry source: android/artwork/launcher-mark.svg. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="64"
-    android:viewportHeight="64">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M14,16H50Q55,16 56.8,20L34.5,34Q32,35.6 29.5,34L7.2,20Q9,16 14,16Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M7,25.5L27.3,38.3Q32,41.3 36.7,38.3L57,25.5V42Q57,48 51,48H13Q7,48 7,42Z" />
+<!-- User artwork SHA-256: 6b3d4568623057e366c5c619ba717b121ed7a10513f1ce8e4766e7ea3210e8b0; 108-unit adaptive foreground. Shared brand plate supplies the exact grain and #0E0E0E base; Android supplies the final mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.16" android:scaleY="1.16" android:translateX="16.88" android:translateY="16.88">
+        <path android:pathData="M14,16H50Q55,16 56.8,20L34.5,34Q32,35.6 29.5,34L7.2,20Q9,16 14,16Z" android:fillColor="#FFFFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M7,25.5L27.3,38.3Q32,41.3 36.7,38.3L57,25.5V42Q57,48 51,48H13Q7,48 7,42Z" android:fillColor="#FFFFFFFF" android:fillType="evenOdd" />
+    </group>
 </vector>
