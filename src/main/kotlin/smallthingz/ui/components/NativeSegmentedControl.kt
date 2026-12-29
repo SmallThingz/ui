@@ -98,7 +98,8 @@ class NativeSegmentedControl private constructor(
         private set
 
     override val acceptsNativeInput: Boolean
-        get() = !closed && isEnabled && isAttachedToWindow && isShown && hasWindowFocus() && inputAllowed?.invoke() == true
+        get() = !closed && isEnabled && isAttachedToWindow && isShown &&
+            (hasWindowFocus() || context is android.inputmethodservice.InputMethodService) && inputAllowed?.invoke() == true
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
