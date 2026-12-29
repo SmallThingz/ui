@@ -26,6 +26,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -39,6 +40,34 @@
 #include <stdexcept>
 
 namespace {
+QString mapCache(const LibraryStorage::SectionPart &part) {
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (dir.isEmpty() || !QDir().mkpath(dir)) return {};
+    return QDir(dir).filePath(QString::fromLatin1(part.hash.toHex()) + ".map");
+}
+bool stageMap(const LibraryStorage::SectionPart &part, const QString &path) {
+    const auto cache = mapCache(part);
+    QFile staged(path);
+    if (staged.exists()) staged.remove();
+    if (cache.isEmpty() || QFileInfo(cache).size() != part.size || !QFile::copy(cache, path)) return false;
+    QCryptographicHash sha(QCryptographicHash::Sha256);
+    if (staged.open(QIODevice::ReadOnly) && sha.addData(&staged) && sha.result() == part.hash) return true;
+    staged.remove();
+    return false;
+}
+void saveMap(const LibraryStorage::SectionPart &part, const QString &path) {
+    const auto cache = mapCache(part);
+    if (cache.isEmpty()) return;
+    QSaveFile target(cache);
+    QFile source(path);
+    if (!source.open(QIODevice::ReadOnly) || !target.open(QIODevice::WriteOnly)) return;
+    while (!source.atEnd()) {
+        const auto chunk = source.read(256 * 1024);
+        if (chunk.isEmpty() || target.write(chunk) != chunk.size()) return;
+    }
+    if (target.pos() == part.size) target.commit();
+}
+
 class CatalogModel final : public QAbstractTableModel {
     QList<LibraryStorage::CatalogItem> items;
     QList<int> rows;
@@ -262,6 +291,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
 LibraryDialog::~LibraryDialog() {
     cancelled_.store(true);
     if (reply_) { reply_->disconnect(this); reply_->abort(); }
+    if (updatesReply_) { updatesReply_->disconnect(this); updatesReply_->abort(); }
     if (worker_) { worker_->disconnect(this); worker_->wait(); delete worker_; }
 }
 void LibraryDialog::reject() {
@@ -539,13 +569,46 @@ QNetworkReply *LibraryDialog::get(const QUrl &url, const QByteArray &range) {
     request.setTransferTimeout(30000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     auto *reply = network_->get(request);
-    reply_ = reply;
     connect(reply, &QNetworkReply::redirected, this, [reply](const QUrl &target) {
         if (LibraryStorage::isHttpsUrl(target)) reply->redirectAllowed();
         else { reply->setProperty("libraryFailure", QStringLiteral("A download redirected to an unsupported address.")); reply->abort(); }
     });
     return reply;
 }
+void LibraryDialog::refreshUpdates(bool force) {
+    if (updatesReply_) return;
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const auto file = QDir(cache).filePath(QUrl(LibraryStorage::Release).path().section('/', -2, -2) + "-updates-v1.list");
+    if (updates_.isEmpty() && !cache.isEmpty()) {
+        QFile saved(file);
+        if (saved.open(QIODevice::ReadOnly) && saved.size() <= LibraryStorage::CatalogLimit)
+            updates_ = saved.readAll();
+    }
+    const auto key = QStringLiteral("library/updates/") + QFileInfo(file).fileName();
+    if (!force && !updates_.isEmpty() &&
+        QCryptographicHash::hash(updates_, QCryptographicHash::Sha256) == QSettings().value(key).toByteArray()) return;
+    // Independent of the primary catalogue. Missing patch data must never disable normal downloads.
+    auto *reply = get(QUrl(LibraryStorage::UpdateIndex));
+    updatesReply_ = reply;
+    auto data = std::make_shared<QByteArray>();
+    connect(reply, &QNetworkReply::readyRead, this, [reply, data] {
+        data->append(reply->readAll());
+        if (data->size() > LibraryStorage::CatalogLimit) reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, data, cache, file, key] {
+        updatesReply_ = nullptr;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
+        data->append(reply->readAll());
+        if (data->size() > LibraryStorage::CatalogLimit || !data->startsWith(LibraryStorage::UpdateHeader) || *data == updates_) return;
+        updates_ = std::move(*data);
+        if (cache.isEmpty() || !QDir().mkpath(cache)) return;
+        QSaveFile saved(file);
+        if (saved.open(QIODevice::WriteOnly) && saved.write(updates_) == updates_.size() && saved.commit())
+            QSettings().setValue(key, QCryptographicHash::hash(updates_, QCryptographicHash::Sha256));
+    });
+}
+
 void LibraryDialog::refreshCatalogs() {
     if (busy_) return;
     pendingSources_ = sources_;
@@ -556,6 +619,7 @@ void LibraryDialog::refreshCatalogs() {
     catalogRefresh_ = true;
     setBusy(true, QStringLiteral("Reading catalogues"));
     fetchNextCatalog();
+    refreshUpdates();
 }
 void LibraryDialog::stopCatalogRefresh() {
     if (!catalogRefresh_) return;
@@ -587,6 +651,7 @@ void LibraryDialog::fetchNextCatalog() {
     status_->setText(QStringLiteral("Reading %1").arg(url.host()));
     auto data = std::make_shared<QByteArray>();
     auto *reply = get(url);
+    reply_ = reply;
     connect(reply, &QNetworkReply::readyRead, this, [this, reply, data] {
         if (!catalogRefresh_ || reply_ != reply) return;
         data->append(reply->readAll());
@@ -692,7 +757,10 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
         catch (const std::exception &e) { return finishOperation(exceptionText(e), true); }
         selection_.header = header;
     }
-    if (parts.size() == 1) {
+    auto patches = LibraryStorage::sectionUpdates(updates_, item.sha256);
+    constexpr int Other = 1 << 16;
+    if (patches.other.size || (oldMask & Other)) parts.append(patches.other);
+    if (parts.size() == 1 && !updatesReply_ && (!editing_ || item.sectionHash.isEmpty() || patches.map.size)) {
         if (editing_) return finishOperation(tr("No optional sections available"), true);
         selection_.mask = 0;
         return downloadFull(item);
@@ -703,7 +771,7 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     auto *layout = new QVBoxLayout(&dialog);
     const QStringList titles = {tr("Examples"), tr("Etymology"), tr("Pronunciation"), tr("Headword forms"),
         tr("Synonyms"), tr("Antonyms"), tr("Usage notes"), tr("Related terms"), tr("Derived terms"),
-        tr("Translations"), tr("Inflected forms"), tr("References"), tr("Links")};
+        tr("Translations"), tr("Inflected forms"), tr("References"), tr("Links"), tr("Other")};
     auto *all = new QCheckBox(tr("All sections"), &dialog);
     layout->addWidget(all);
     auto *list = dictionaryList(&dialog, {tr("Section"), tr("Size")});
@@ -712,13 +780,14 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     list->setMinimumSize(320, 200);
     list->setColumnHidden(1, header.isEmpty());
     layout->addWidget(list);
-    for (const auto &part : parts) {
+    auto appendRow = [&](const LibraryStorage::SectionPart &part, bool checked) {
         auto *row = new QTreeWidgetItem(list, {part.tag ? titles.at(part.tag - 3) : tr("Definitions"),
-                                              LibraryStorage::formatBytes(part.size)});
-        const bool installed = !part.tag || (oldMask & (1 << part.tag));
-        row->setCheckState(0, !editing_ || installed ? Qt::Checked : Qt::Unchecked);
+                                              editing_ && checked ? tr("Installed") : LibraryStorage::formatBytes(part.size)});
+        row->setCheckState(0, checked ? Qt::Checked : Qt::Unchecked);
         if (!part.tag) row->setFlags(Qt::NoItemFlags);
-    }
+    };
+    for (const auto &part : std::as_const(parts))
+        appendRow(part, !editing_ || !part.tag || (oldMask & (1 << part.tag)));
     dialog.resize(360, std::min(510, 145 + int(parts.size()) * list->sizeHintForRow(0)));
     auto *actions = new QHBoxLayout;
     auto *size = new QLabel(&dialog);
@@ -732,6 +801,8 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
         actions->addWidget(fetch);
         connect(fetch, &QToolButton::clicked, &dialog, [&dialog] { dialog.done(2); });
     }
+    auto *retry = new smallthingz::IconButton(tr("Retry updates"), "view-refresh", QStyle::SP_BrowserReload, &dialog);
+    actions->addWidget(retry);
     actions->addWidget(cancel);
     actions->addWidget(download);
     layout->addLayout(actions);
@@ -739,6 +810,8 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     connect(download, &QToolButton::clicked, &dialog, &QDialog::accept);
     QList<LibraryStorage::SectionPart> selected;
     qint64 bytes = 0;
+    bool useFull = false, haveMap = false;
+    QByteArray checkedMap;
     auto update = [&] {
         selection_.mask = 0;
         int count = 1;
@@ -749,22 +822,50 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
         }
         const bool full = count == parts.size();
         all->setChecked(full);
-        download->setEnabled(!editing_ || oldMask != selection_.mask);
-        selected.clear();
-        bytes = 0;
         const int added = selection_.mask & ~oldMask;
-        if (!editing_ || added) {
-            // Links are ordered by their parent fields. Restore their alignment when adding a column.
-            const int needed = 1 | added | (selection_.mask & (1 << 15));
-            for (const auto &part : std::as_const(parts)) {
-                if (!(needed & (1 << part.tag))) continue;
-                selected.append(part);
-                bytes += part.size;
-            }
+        const bool needMap = editing_ && (added & 0xfff8);
+        const bool missing = needMap && !patches.map.size;
+        retry->setVisible(!item.sectionHash.isEmpty() && !patches.map.size && !updatesReply_);
+        download->setEnabled(!missing && (!editing_ || oldMask != selection_.mask));
+        selected.clear();
+        if (needMap && !missing && checkedMap != patches.map.hash) {
+            checkedMap = patches.map.hash;
+            haveMap = stageMap(patches.map, download_->filePath("map"));
         }
-        size->setText(editing_ && !bytes ? tr("No download") :
-                      LibraryStorage::formatBytes(!editing_ && full ? item.transferSize() : bytes));
+        if (needMap && !haveMap) selected.append(patches.map);
+        for (const auto &part : std::as_const(parts)) {
+            if (part.tag ? added & (1 << part.tag) : !editing_) selected.append(part);
+        }
+        if (editing_ && (added & (1 << 4)) && (oldMask & selection_.mask & (1 << 15)) && patches.links.size)
+            selected.append(patches.links);
+        useFull = !editing_ && !(selection_.mask & Other) && count == parts.size() - (parts.last().tag == 16);
+        bytes = 0;
+        for (const auto &part : std::as_const(selected)) bytes += part.size;
+        if (missing) size->setText(updatesReply_ ? tr("Checking updates") : tr("Retry updates"));
+        else if (editing_ && !bytes) size->setText(tr("No download"));
+        else size->setText(LibraryStorage::formatBytes(useFull ? item.transferSize() : bytes));
     };
+    auto watchUpdates = [&] {
+        if (!updatesReply_) return;
+        connect(updatesReply_, &QNetworkReply::finished, &dialog, [&] {
+            patches = LibraryStorage::sectionUpdates(updates_, item.sha256);
+            const QSignalBlocker block(list);
+            if (patches.other.size && parts.last().tag != 16) {
+                parts.append(patches.other);
+                appendRow(patches.other, !editing_ && all->isChecked());
+            } else if (parts.last().tag == 16 && !(oldMask & Other) && patches.other.size) {
+                parts.last() = patches.other;
+                list->topLevelItem(parts.size() - 1)->setText(1, LibraryStorage::formatBytes(patches.other.size));
+            }
+            update();
+        });
+    };
+    watchUpdates();
+    connect(retry, &QToolButton::clicked, &dialog, [&] {
+        refreshUpdates(true);
+        watchUpdates();
+        update();
+    });
     connect(list, &QTreeWidget::itemChanged, &dialog, update);
     connect(all, &QCheckBox::clicked, &dialog, [&](bool checked) {
         const QSignalBlocker block(list);
@@ -776,9 +877,10 @@ void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, cons
     const auto action = dialog.exec();
     if (action == 2) return fetchSectionIndex(item);
     if (!action || (editing_ && oldMask == selection_.mask)) return finishOperation({});
-    if (!editing_ && selected.size() == parts.size()) return downloadFull(item);
+    if (!download->isEnabled()) return finishOperation(tr("Retry updates"), true);
+    if (useFull) return downloadFull(item);
     // Distinguish an edition with links but no etymology text from a skipped etymology stream.
-    if (!selected.isEmpty() && (selection_.mask & (1 << 15)) &&
+    if ((!editing_ || (selection_.mask & ~oldMask & 0xfff8)) && (selection_.mask & (1 << 15)) &&
         std::none_of(parts.begin(), parts.end(), [](const auto &part) { return part.tag == 4; })) {
         QFile empty(download_->filePath("4"));
         if (!empty.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return finishOperation(empty.errorString(), true);
@@ -793,8 +895,10 @@ void LibraryDialog::downloadNext(const LibraryStorage::CatalogItem &item, QList<
         return;
     }
     const auto part = parts.takeFirst();
-    fetchFile(item.sectionUrl(), QString::number(part.tag), part, received, total,
-              [this, item, parts, received, total, part](const QString &) {
+    const auto url = part.tag < 0 || part.tag >= 16 ? LibraryStorage::UpdateData : item.sectionUrl();
+    fetchFile(url, part.tag < 0 ? QStringLiteral("map") : QString::number(part.tag), part, received, total,
+              [this, item, parts, received, total, part](const QString &file) {
+        if (part.tag < 0) saveMap(part, file);
         downloadNext(item, parts, received + part.size, total);
     });
 }
@@ -823,6 +927,7 @@ void LibraryDialog::fetchFile(const QUrl &url, const QString &name, const Librar
     if (!file->open(QIODevice::WriteOnly | QIODevice::NewOnly)) return finishOperation(file->errorString(), true);
     const auto range = part.offset >= 0 ? QByteArray::number(part.offset) + "-" + QByteArray::number(part.offset + part.size - 1) : QByteArray();
     auto *reply = get(url, range);
+    reply_ = reply;
     reply->setReadBufferSize(512*1024);
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
     auto read = [this, reply, file, hash, limit, part, range] {

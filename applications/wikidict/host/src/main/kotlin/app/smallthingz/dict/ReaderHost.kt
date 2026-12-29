@@ -548,7 +548,10 @@ internal class ReaderHost(
                     val initial = if (dictionary != null && installed == null) withContext(Dispatchers.IO) {
                         library.installedSections(dictionary, catalog)
                     } else null
-                    val loaded = initial?.plan ?: withContext(Dispatchers.IO) { SectionDownload.load(item) }
+                    val loaded = withContext(Dispatchers.IO) {
+                        library.sectionUpdates(initial?.plan ?: SectionDownload.load(item),
+                            initial?.tags ?: installed?.tags.orEmpty())
+                    }
                     if (page != Page.Sections || downloadItem !== item) return@launch
                     downloadPlan = loaded
                     downloadItem = loaded.item
@@ -578,11 +581,12 @@ internal class ReaderHost(
         }
         val labels = listOf("Examples", "Etymology", "Pronunciation", "Headword forms", "Synonyms",
             "Antonyms", "Usage notes", "Related terms", "Derived terms", "Translations",
-            "Inflected forms", "References", "Links")
+            "Inflected forms", "References", "Links", "Other")
         fun bytes(size: Long) = Formatter.formatShortFileSize(activity, size)
         fun summary() = when {
             installed?.tags == downloadTags -> "Installed"
             installed != null && installed.additions(downloadTags).isEmpty() -> "On device"
+            !plan.available(downloadTags, installed) -> "Updates unavailable"
             else -> bytes(plan.bytes(downloadTags, installed))
         }
         val total = ui.text(summary(), Role.TITLE_MEDIUM)
@@ -595,11 +599,35 @@ internal class ReaderHost(
         }
         fun update() {
             total.setText(summary())
-            apply.visibility = if (downloadTags == installed?.tags) View.INVISIBLE else View.VISIBLE
+            apply.visibility = if (downloadTags == installed?.tags || !plan.available(downloadTags, installed))
+                View.INVISIBLE else View.VISIBLE
         }
         actions.addView(apply)
         update()
         body.line(ui.group(ui.row("Definitions", if (installed != null) "Installed" else bytes(plan.parts.first().size))), gap)
+        if (item.sectionHash != null && plan.updates == null) {
+            val running = library.pendingUpdates()
+            fun reload() {
+                pending?.cancel()
+                pending = scope.launch {
+                    running?.join()
+                    val refreshed = withContext(Dispatchers.IO) {
+                        library.sectionUpdates(plan, installed?.tags.orEmpty(), retry = running == null)
+                    }
+                    if (page == Page.Sections && downloadPlan === plan) {
+                        if (installed == null && plan.whole(downloadTags) && refreshed.parts.any { it.tag == 16 })
+                            downloadTags.add(16)
+                        downloadPlan = refreshed
+                        draw(true)
+                    }
+                }
+            }
+            if (running != null) {
+                body.line(ui.group(ui.row("Checking for updates", accessory = ui.spinner(scope))), gap)
+                reload()
+            } else body.line(ui.group(ui.row("Section updates unavailable",
+                accessory = ui.action(Icon.RestartAlt, "Retry section updates", click = ::reload))), gap)
+        }
         if (plan.header == null && item.sectionHash != null && item.sha256 != dictionary?.id?.substringBefore('-')) {
             body.line(ui.group(ui.row("Available sections", accessory = ui.action(Icon.Add, "Find available sections") {
                 downloadPlan = null
