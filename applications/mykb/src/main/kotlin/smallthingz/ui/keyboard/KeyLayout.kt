@@ -10,7 +10,9 @@ data class ClipboardPanel(
     val linked:Boolean, val newer:Boolean, val older:Boolean,
     val select:(Boolean)->Unit, val transfer:(String)->Unit,
     val page:(Int)->Unit, val query:String="", val onQuery:(String)->Unit={},
-    val pasteSensitive:(()->Unit)?=null
+    val pasteSensitive:(()->Unit)?=null,
+    val pins:Set<String> = emptySet(), val pin:((String)->Unit)?=null,
+    val remove:(String)->Unit={}
 )
 
 class KeyLayout(
@@ -99,7 +101,13 @@ class KeyLayout(
                 }
                 if(matches.isEmpty() && clips.childCount==0)clips.addView(ui.key(if(query.isBlank())"No recent text" else "No matches",false,14){},-1,dp(42))
                 for(item in matches) {
-                    if(clips.childCount>0)clips.addView(View(ui.ctx).apply {setBackgroundColor(ui.line)},-1,1)
+                    val pinned=item in data.pins
+                    val card=LinearLayout(ui.ctx).apply {
+                        gravity=Gravity.CENTER_VERTICAL
+                        background=ui.shape(tint(ui.ink,if(pinned).10f else .045f),10).apply {
+                            setStroke(1,tint(ui.ink,.07f))
+                        }
+                    }
                     val line=TextView(ui.ctx).apply {
                         text=item
                         maxLines=2
@@ -111,18 +119,33 @@ class KeyLayout(
                         gravity=Gravity.CENTER_VERTICAL
                         setPadding(dp(10),dp(3),dp(10),dp(3))
                         minHeight=dp(36)
-                        background=ui.ripple(ui.panel,ui.ink,4)
+                        background=ui.ripple(0,ui.ink,10)
                         setOnClickListener {commit(item);press("Back")}
                         setOnLongClickListener {
                             val label=if(dc)"Copy to phone" else "Send to DC"
                             val button=ui.key(label,true,14){data.transfer(item);render()}
-                            val index=clips.indexOfChild(this)
-                            clips.removeView(this)
+                            val index=clips.indexOfChild(card)
+                            clips.removeView(card)
                             clips.addView(button,index,LinearLayout.LayoutParams(-1,dp(40)))
                             true
                         }
                     }
-                    clips.addView(line,-1,-2)
+                    card.slot(line)
+                    data.pin?.let { pin ->
+                        card.addView(Face(ui,"Pin",strong=pinned,flat=true).apply {
+                            contentDescription=if(pinned)"Unpin" else "Pin"
+                            alpha=if(pinned)1f else .61f
+                            setOnClickListener {pin(item)}
+                        },dp(36),dp(36))
+                    }
+                    card.addView(Face(ui,"Remove",flat=true).apply {
+                        contentDescription=if(dc)"Hide on phone" else "Remove"
+                        alpha=.55f
+                        setOnClickListener {data.remove(item)}
+                    },dp(36),dp(36))
+                    clips.addView(card,LinearLayout.LayoutParams(-1,-2).apply {
+                        setMargins(dp(4),dp(3),dp(4),0)
+                    })
                 }
             }
             fun update(value:String) {

@@ -10,6 +10,8 @@ import smallthingz.ui.icons.*
 import kotlin.math.*
 
 private val lines = mapOf(
+    "Pin" to "8 4 16 4 15 6 15 11 18 14 18 15 6 15 6 14 9 11 9 6 8 4;12 15 12 21",
+    "Remove" to "7 7 17 17;7 17 17 7",
     "Space" to "4 10 4 16 20 16 20 10",
     "Shift" to "12 3 2 13 7 13 7 20 17 20 17 13 22 13 12 3",
     "Caps lock" to "12 2 2 12 7 12 7 17 17 17 17 12 22 12 12 2;7 21 17 21",
