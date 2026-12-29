@@ -44,7 +44,7 @@ class Ui(val ctx: Context) {
     val line=colors.outlineVariant
     val keyFace=colors.field
     fun selector(labels:List<String>,index:Int,change:(Int)->Unit):android.view.View {
-        val style=NativeChoiceStyle(radiusDp=9f,minHeightDp=36f,outlined=false,
+        val style=NativeChoiceStyle(radiusDp=9f,minHeightDp=30f,outlined=false,
             selectedTextRole=NativeTextRole.ON_ACCENT,normalTextRole=NativeTextRole.CONTENT)
         return NativeSegmentedChoice(ctx,colors.settingsControls,style,singleRow=true,fillRowHeight=true).apply {
             bind(labels.map {NativeChoice(it,it)},labels[index])

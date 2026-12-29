@@ -9,7 +9,8 @@ data class ClipboardPanel(
     val values:List<String>, val current:String, val remote:Boolean,
     val linked:Boolean, val newer:Boolean, val older:Boolean,
     val select:(Boolean)->Unit, val transfer:(String)->Unit,
-    val page:(Int)->Unit
+    val page:(Int)->Unit, val query:String="", val onQuery:(String)->Unit={},
+    val pasteSensitive:(()->Unit)?=null
 )
 
 class KeyLayout(
@@ -62,37 +63,103 @@ class KeyLayout(
     fun drawer(mode:String) {
         if(mode=="Clipboard") {
             val data=clipboard()
-            val items=data.values
-            val now=data.current
-            val dcView=data.remote
+            val dc=data.remote
+            var query=data.query
+            val body=h*4+extra
+            val bar=row(dp(34))
             val clips=ui.column()
-            val scroll=ScrollView(ui.ctx)
-            scroll.addView(clips)
-            row(dp(if(wide)34 else 42)).apply {
-                fun side(name:String,action:()->Unit){
-                    addView(Face(ui,name,flat=true).apply {setOnClickListener {action()}},dp(36),-1)
+            val scroll=ScrollView(ui.ctx).apply { addView(clips) }
+            board.addView(scroll,-1,body)
+            val keyboard=ui.column().apply {visibility=View.GONE}
+            val keyHeight=minOf(dp(35),body/6)
+            board.addView(keyboard,-1,keyHeight*4)
+            val field=TextView(ui.ctx).apply {
+                hint="Search history"
+                isSingleLine=true
+                gravity=Gravity.CENTER_VERTICAL
+                textSize=14f
+                setTextColor(ui.ink)
+                setHintTextColor(ui.muted)
+                text=query
+            }
+            fun render() {
+                clips.removeAllViews()
+                scroll.scrollTo(0,0)
+                val matches=data.values.filter {it.contains(query.trim(),ignoreCase=true)}
+                if(dc && !data.linked) {
+                    clips.addView(ui.key("Retry DC connection",false,15){data.select(true)},-1,dp(42))
+                    return
                 }
-                side("Back"){press("Back")}
-                if(dcView && data.newer)side("Left"){data.page(-1)}
-                slot(ui.selector(listOf("Phone","DC"),if(dcView)1 else 0){data.select(it==1)})
-                if(dcView && data.older)side("Right"){data.page(1)}
-                key("Delete",flat=true)
-                getChildAt(childCount-1).layoutParams=LinearLayout.LayoutParams(dp(36),-1)
+                if(query.isEmpty())data.pasteSensitive?.let { paste ->
+                    clips.addView(ui.key("••••••••",false,15){paste();press("Back")}.apply {
+                        contentDescription="Paste sensitive clipboard"
+                        gravity=Gravity.CENTER_VERTICAL
+                        setPadding(dp(10),0,0,0)
+                    },-1,dp(36))
+                }
+                if(matches.isEmpty() && clips.childCount==0)clips.addView(ui.key(if(query.isBlank())"No recent text" else "No matches",false,14){},-1,dp(42))
+                for(item in matches) {
+                    if(clips.childCount>0)clips.addView(View(ui.ctx).apply {setBackgroundColor(ui.line)},-1,1)
+                    val line=TextView(ui.ctx).apply {
+                        text=item
+                        maxLines=2
+                        ellipsize=android.text.TextUtils.TruncateAt.END
+                        includeFontPadding=false
+                        textSize=15f
+                        setTextColor(ui.ink)
+                        if(item==data.current)typeface=ui.medium
+                        gravity=Gravity.CENTER_VERTICAL
+                        setPadding(dp(10),dp(3),dp(10),dp(3))
+                        minHeight=dp(36)
+                        background=ui.ripple(ui.panel,ui.ink,4)
+                        setOnClickListener {commit(item);press("Back")}
+                        setOnLongClickListener {
+                            val label=if(dc)"Copy to phone" else "Send to DC"
+                            val button=ui.key(label,true,14){data.transfer(item);render()}
+                            val index=clips.indexOfChild(this)
+                            clips.removeView(this)
+                            clips.addView(button,index,LinearLayout.LayoutParams(-1,dp(40)))
+                            true
+                        }
+                    }
+                    clips.addView(line,-1,-2)
+                }
             }
-            board.addView(scroll,-1,h*4+extra)
-            if(dcView && !data.linked) clips.addView(ui.key("Centeral offline",false,15){press("Settings")},-1,h)
-            else if(items.isEmpty()) clips.addView(ui.key("No recent text",false,15){},-1,h)
-            for(text in items) {
-                val line=LinearLayout(ui.ctx)
-                clips.addView(line,-1,h)
-                line.slot(ui.key(text.replace('\n',' '),false,15) {
-                    commit(text);press("Back")
-                }.apply { setPadding(dp(12),0,dp(8),0); gravity=Gravity.CENTER_VERTICAL; if(text==now) typeface=android.graphics.Typeface.DEFAULT_BOLD },3.2f)
-                line.addView(Face(ui,"Centeral",flat=true).apply {
-                    contentDescription=if(dcView)"To phone" else "To DC"
-                    setOnClickListener {data.transfer(text)}
-                },dp(42),-1)
+            fun update(value:String) {
+                query=value
+                data.onQuery(value)
+                field.text=value
+                render()
             }
+            fun side(name:String,action:()->Unit)=Face(ui,name,flat=true).apply {
+                setOnClickListener {action()}
+                bar.addView(this,dp(36),-1)
+            }
+            var searching=false
+            val back=side("Back"){}
+            if(dc && data.newer)side("Left"){data.page(-1)}
+            val tabs=ui.selector(listOf("Phone","DC"),if(dc)1 else 0){data.select(it==1)}
+            bar.slot(tabs)
+            bar.slot(field)
+            if(dc && data.older)side("Right"){data.page(1)}
+            val search=side("Search"){}
+            val clear=side("Clear search"){update("")}
+            side("Delete"){if(searching)update(query.dropLast(1)) else press("Delete")}
+            fun searchMode(open:Boolean,typing:Boolean=open) {
+                searching=open
+                tabs.visibility=if(open)View.GONE else View.VISIBLE
+                field.visibility=if(open)View.VISIBLE else View.GONE
+                clear.visibility=field.visibility
+                search.visibility=tabs.visibility
+                keyboard.visibility=if(typing)View.VISIBLE else View.GONE
+                scroll.layoutParams=scroll.layoutParams.apply {height=if(typing)body-4*keyHeight else body}
+            }
+            back.setOnClickListener {if(searching){update("");searchMode(false)}else press("Back")}
+            search.setOnClickListener {searchMode(true)}
+            field.setOnClickListener {searchMode(true)}
+            keyboard.searchKeys(ui,keyHeight,{query},::update){searchMode(true,false)}
+            searchMode(query.isNotEmpty())
+            render()
         } else if(mode=="Emoji") {
             board.addView(emojiGrid(ui,dp(if(wide)34 else 42),4*h+extra,commit,{press("Back")},{press("Delete")}),-1,-2)
         } else for(labels in listOf(listOf("Voice","Emoji","Paste","Hide"),listOf("Undo","Redo","Left","Right"),
