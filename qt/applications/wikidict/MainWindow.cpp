@@ -77,7 +77,7 @@ static SavedWord savedWordForOrigin(const QJsonObject &entry, const QString &roo
     word.clue = clueFor(entry);
     word.originRoot = root;
     word.originEdition = edition;
-    word.key = QString::fromUtf8(QJsonDocument(QJsonArray{word.originRoot, word.originEdition, word.kind, word.language, word.title}).toJson(QJsonDocument::Compact));
+    word.key = learningKey(word.title, word.language);
     word.lastViewed = QDateTime::currentMSecsSinceEpoch();
     word.views = 1;
     return word;
@@ -245,6 +245,12 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
         root = prefs.value("reader/root", QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/dictionaries").toString();
         if (word.isEmpty()) word = prefs.value("reader/word").toString();
     }
+    connect(&learning_, &LearningStore::synced, this, [this](bool images, bool folding) {
+        applyTheme();
+        updateActions();
+        if (images) { loadImage(); render(); }
+        if (folding) resetFolding();
+    });
     load(root, prefs.value("reader/language").toString(), word);
 }
 
@@ -369,7 +375,7 @@ void MainWindow::search(bool more) {
 
 void MainWindow::openSavedWord(SavedWord word) {
     if (loading_) return;
-    if (!api_ || root_ != word.originRoot)
+    if (!word.originRoot.isEmpty() && (!api_ || root_ != word.originRoot))
         load(word.originRoot, word.language, word.title);
     else open(word.title, true, word.language);
 }
@@ -559,9 +565,8 @@ void MainWindow::showLearningDialog(int tab) {
         tabs->addTab(scroll, label);
     };
 
-    auto makeWordList = [&](const QVector<SavedWord> &words) {
-        auto *list = new QListWidget(tabs);
-        list->setItemDelegate(new WordDelegate(list));
+    auto populateWords = [](QListWidget *list, const QVector<SavedWord> &words) {
+        list->clear();
         for (const SavedWord &word : words) {
             const QString origin = word.originEdition.isEmpty() ? QStringLiteral("Unknown edition") : word.originEdition;
             auto *item = new QListWidgetItem(word.title, list);
@@ -569,6 +574,12 @@ void MainWindow::showLearningDialog(int tab) {
             item->setData(Qt::UserRole + 1, word.language);
             item->setToolTip(origin + "\n" + word.clue + "\n" + (word.originRoot.isEmpty() ? QStringLiteral("Original dictionary unknown") : QDir::toNativeSeparators(word.originRoot)));
         }
+    };
+    auto makeWordList = [&](const QVector<SavedWord> &words) {
+        auto *list = new QListWidget(tabs);
+        list->setItemDelegate(new WordDelegate(list));
+        list->setUniformItemSizes(true);
+        populateWords(list, words);
         return list;
     };
     const auto addWordList = [](QVBoxLayout *layout, QListWidget *list, const QString &emptyText) {
@@ -926,6 +937,18 @@ void MainWindow::showLearningDialog(int tab) {
         loadImage();
         render();
     });
+    auto *sync = new QCheckBox(learning_.syncStatus(), settingsPage);
+    sync->setChecked(learning_.syncEnabled());
+    auto *syncNow = new IconButton(tr("Sync now"), "view-refresh", QStyle::SP_BrowserReload, settingsPage);
+    syncNow->setEnabled(sync->isChecked());
+    auto *syncRow = new QHBoxLayout;
+    syncRow->addWidget(sync, 1);
+    syncRow->addWidget(syncNow);
+    form->addRow(tr("MySync"), syncRow);
+    connect(sync, &QCheckBox::toggled, &learning_, &LearningStore::setSyncEnabled);
+    connect(sync, &QCheckBox::toggled, syncNow, &QWidget::setEnabled);
+    connect(syncNow, &QToolButton::clicked, &learning_, &LearningStore::syncNow);
+    connect(&learning_, &LearningStore::syncStatusChanged, sync, &QCheckBox::setText);
     form->addRow(new QLabel(tr("Collapse Sections")));
     const QStringList details = { tr("Examples"), tr("Etymology"), tr("Pronunciation"), tr("Headword forms"),
         tr("Synonyms"), tr("Antonyms"), tr("Usage notes"), tr("Related terms"), tr("Derived terms"),
@@ -934,6 +957,10 @@ void MainWindow::showLearningDialog(int tab) {
         auto *fold = new QCheckBox(settingsPage);
         fold->setChecked(!learning_.settings().expandedTags.contains(tag));
         form->addRow(details.at(tag - 3), fold);
+        connect(&learning_, &LearningStore::synced, fold, [this, tag, fold] {
+            const QSignalBlocker block(fold);
+            fold->setChecked(!learning_.settings().expandedTags.contains(tag));
+        });
         connect(fold, &QCheckBox::toggled, &dialog, [this, tag](bool checked) {
             learning_.setExpanded(tag, !checked);
             resetFolding();
@@ -969,6 +996,24 @@ void MainWindow::showLearningDialog(int tab) {
         if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Clear all scores?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) { learning_.clearStudy(); refreshPractice(); }
     });
 
+    connect(&learning_, &LearningStore::synced, &dialog, [&] {
+        const auto &prefs = learning_.settings();
+        const QSignalBlocker a(theme), b(images), c(rememberHistory), d(historyLimit), e(quizLength), f(randomPool);
+        theme->setCurrentIndex(theme->findData(prefs.theme));
+        images->setChecked(prefs.onlineImages);
+        rememberHistory->setChecked(prefs.historyEnabled);
+        historyLimit->setValue(std::lower_bound(std::begin(limits), std::end(limits), prefs.historyLimit) - std::begin(limits));
+        historyValue->setText(QLocale().toString(prefs.historyLimit));
+        quizLength->setValue(prefs.quizLength);
+        randomPool->setCurrentIndex(randomPool->findData(prefs.randomPool));
+        populateWords(historyList, learning_.history());
+        populateWords(bookmarkList, learning_.bookmarks());
+        updateEmptyWordList(historyList, historyEmpty);
+        updateEmptyWordList(bookmarkList, bookmarkEmpty);
+        updateWordRemoval();
+        clearHistory->setEnabled(!learning_.history().isEmpty());
+        if (tabs->currentIndex() != 2) refreshPractice();
+    });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     buttons->setObjectName(QStringLiteral("learningDialogButtons"));

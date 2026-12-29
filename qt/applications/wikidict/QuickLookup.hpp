@@ -33,6 +33,16 @@ class QuickLookup final : public QDialog {
             definition_->setHtml(html.isEmpty() ? tr("No definition") : html);
         } catch (const DictApiError &) { definition_->setPlainText(tr("Cannot read this word")); }
     }
+    void focusWord() {
+        auto *item = matches_->currentItem();
+        if (!item || matches_->isHidden()) return;
+        const QSignalBlocker block(input_);
+        input_->setText(item->text(0));
+        input_->selectAll();
+        matches_->hide();
+        input_->setFocus();
+        definition_->verticalScrollBar()->setValue(0);
+    }
     void search() {
         matches_->clear();
         const auto query = input_->text().trimmed();
@@ -55,6 +65,7 @@ public:
         input_->setInputMethodHints(Qt::ImhNoPredictiveText);
         input_->setPlaceholderText(tr("Search words"));
         input_->setClearButtonEnabled(true);
+        matches_->setFrameShape(QFrame::NoFrame);
         matches_->setColumnCount(2);
         matches_->setHeaderHidden(true);
         matches_->setRootIsDecorated(false);
@@ -65,6 +76,9 @@ public:
         matches_->hide();
         definition_->setFrameShape(QFrame::NoFrame);
         auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(3, 3, 3, 3);
+        layout->setSpacing(2);
+        definition_->document()->setDocumentMargin(2);
         layout->addWidget(input_);
         layout->addWidget(matches_);
         layout->addWidget(definition_, 1);
@@ -79,12 +93,20 @@ public:
             definition_->setPlainText(tr("Open WikiDict to add a dictionary."));
             return;
         }
+        connect(input_, &QLineEdit::returnPressed, this, &QuickLookup::focusWord);
+        connect(matches_, &QTreeWidget::itemActivated, this, &QuickLookup::focusWord);
         connect(input_, &QLineEdit::textChanged, this, &QuickLookup::search);
         connect(matches_, &QTreeWidget::currentItemChanged, this, &QuickLookup::define);
         for (const auto key : {Qt::Key_Up, Qt::Key_Down}) {
             auto *move = new QShortcut(QKeySequence(key), input_);
             move->setContext(Qt::WidgetShortcut);
             connect(move, &QShortcut::activated, this, [this,key] {
+                if (matches_->isHidden()) {
+                    auto *bar = definition_->verticalScrollBar();
+                    bar->triggerAction(key == Qt::Key_Down ? QAbstractSlider::SliderSingleStepAdd
+                                                           : QAbstractSlider::SliderSingleStepSub);
+                    return;
+                }
                 const int i = matches_->indexOfTopLevelItem(matches_->currentItem());
                 if (auto *item = matches_->topLevelItem(i + (key == Qt::Key_Down ? 1 : -1)))
                     matches_->setCurrentItem(item);

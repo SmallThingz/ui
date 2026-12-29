@@ -13,6 +13,9 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import smallthingz.ui.common.ScreenList
@@ -146,6 +149,27 @@ internal class ReaderHost(
     init {
         activity.onBackPressedDispatcher.addCallback(activity, back)
         activity.lifecycle.addObserver(this)
+        scope.launch {
+            startup.changes.first { startup.stores != null }
+            activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    learning.requestSync()
+                    delay(60_000)
+                }
+            }
+        }
+        scope.launch {
+            startup.changes.first { startup.stores != null }
+            learning.syncRevision.collectLatest { revision ->
+                if (revision == 0) return@collectLatest
+                pool = emptyList()
+                if (surface != null && page in setOf(Page.Settings, Page.History, Page.Saved, Page.Word)) draw(true)
+            }
+        }
+        scope.launch {
+            startup.changes.first { startup.stores != null }
+            learning.syncStatus.collectLatest { if (page == Page.Settings) draw(true) }
+        }
         scope.launch {
             var started = false
             var installed = 0
@@ -679,9 +703,9 @@ internal class ReaderHost(
                     8 -> "Antonyms" to prefs.collapseAntonyms
                     9 -> "Usage notes" to prefs.collapseUsage
                     10 -> "Related terms" to prefs.collapseRelated
-                    11 -> "Derived terms" to prefs.collapseRelated
+                    11 -> "Derived terms" to prefs.collapseDerived
                     12 -> "Translations" to prefs.collapseTranslations
-                    13 -> "Inflected forms" to prefs.collapseHeadwords
+                    13 -> "Inflected forms" to prefs.collapseForms
                     14 -> "References" to prefs.collapseReferences
                     else -> error("Unknown section type")
                 }
@@ -749,20 +773,29 @@ internal class ReaderHost(
         }, gap)
         body.line(ui.group(ui.row("Library", accessory = ui.action(Icon.Forward, "Open library") {
             go(Page.Library)
-        }) { go(Page.Library) }), gap)
-        body.line(ui.group(ui.toggle("Online Wiktionary images", s.onlineImages) { v ->
+        }) { go(Page.Library) }, ui.toggle("Online Wiktionary images", s.onlineImages) { v ->
             learning.updateSettings { it.copy(onlineImages = v) }
+        }, ui.toggle("MySync", learning.syncEnabled) { enable ->
+            if (!enable) learning.enableSync(false)
+            else (activity as MainActivity).requestMySync(onDenied = {
+                body.post { if (page == Page.Settings) draw(true) }
+                val reason = if (MySync.installed(activity)) "MySync permission required" else "Install MySync first"
+                android.widget.Toast.makeText(activity, reason, android.widget.Toast.LENGTH_SHORT).show()
+            }) { learning.enableSync(true) }
         }), gap)
+        if (learning.syncEnabled) learning.syncStatus.value.takeIf { it.isNotEmpty() }?.let(::note)
         header("Collapse Sections")
         body.line(ui.group(
             ui.toggle("Examples", s.collapseDetails) { v -> learning.updateSettings { it.copy(collapseDetails = v) } },
             ui.toggle("Usage notes", s.collapseUsage) { v -> learning.updateSettings { it.copy(collapseUsage = v) } },
             ui.toggle("Pronunciation", s.collapsePronunciation) { v -> learning.updateSettings { it.copy(collapsePronunciation = v) } },
             ui.toggle("Etymology", s.collapseEtymology) { v -> learning.updateSettings { it.copy(collapseEtymology = v) } },
-            ui.toggle("Word forms", s.collapseHeadwords) { v -> learning.updateSettings { it.copy(collapseHeadwords = v) } },
+            ui.toggle("Headword forms", s.collapseHeadwords) { v -> learning.updateSettings { it.copy(collapseHeadwords = v) } },
+            ui.toggle("Inflected forms", s.collapseForms) { v -> learning.updateSettings { it.copy(collapseForms = v) } },
             ui.toggle("Synonyms", s.collapseSynonyms) { v -> learning.updateSettings { it.copy(collapseSynonyms = v) } },
             ui.toggle("Antonyms", s.collapseAntonyms) { v -> learning.updateSettings { it.copy(collapseAntonyms = v) } },
-            ui.toggle("Related and derived terms", s.collapseRelated) { v -> learning.updateSettings { it.copy(collapseRelated = v) } },
+            ui.toggle("Related terms", s.collapseRelated) { v -> learning.updateSettings { it.copy(collapseRelated = v) } },
+            ui.toggle("Derived terms", s.collapseDerived) { v -> learning.updateSettings { it.copy(collapseDerived = v) } },
             ui.toggle("Translations", s.collapseTranslations) { v -> learning.updateSettings { it.copy(collapseTranslations = v) } },
             ui.toggle("References", s.collapseReferences) { v -> learning.updateSettings { it.copy(collapseReferences = v) } },
         ), gap)
