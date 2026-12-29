@@ -468,7 +468,8 @@ void MainWindow::render() {
     auto toggle = [&](const QString &id, const QString &name, bool initial, const QString &element) {
         const bool visible = initial != toggled_.contains(id);
         html += "<" + element + "><a href='section:" + id + "'>" +
-                (visible ? "▾ " : "▸ ") + name.toHtmlEscaped() + "</a></" + element + ">";
+                (visible ? "<img src='wiki:expanded'> " : "<img src='wiki:collapsed'> ") +
+                name.toHtmlEscaped() + "</a></" + element + ">";
         return visible;
     };
     bool parentVisible = true;
@@ -507,6 +508,13 @@ void MainWindow::render() {
         }
     }
     reader_->setHtml(html);
+    const int arrowSize = reader_->fontMetrics().height() * 2 / 3;
+    auto arrow = [&](const char *url, QStyle::StandardPixmap icon) {
+        const auto pixmap = reader_->style()->standardIcon(icon).pixmap(arrowSize, arrowSize);
+        reader_->document()->addResource(QTextDocument::ImageResource, QUrl(url), pixmap);
+    };
+    arrow("wiki:expanded", QStyle::SP_ArrowDown);
+    arrow("wiki:collapsed", QStyle::SP_ArrowRight);
     if (!thumbnail_.isNull()) {
         reader_->document()->addResource(QTextDocument::ImageResource, QUrl("wiki:thumbnail"), thumbnail_);
         reader_->viewport()->update();
