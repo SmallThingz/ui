@@ -217,7 +217,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val text = NativeText(ui, colors.pageControls, messageTextStyle()).apply {
         setTextColor(colors.onSurface)
         setTextIsSelectable(true)
-        breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+        breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
         setPadding(dp(16), 0, dp(16), dp(24))
     }
     private val plain = ScrollView(ui).apply {
@@ -367,7 +367,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val swipe = MessageSwipe(ui, this, ::swipePage) { row ->
         val body = NativeText(ui, colors.pageControls, messageTextStyle()).apply {
             setTextColor(colors.onSurface)
-            breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+            breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
             text = row.label("preview")
         }
         val title = subjectLabel().apply { text = row.label("subject").ifBlank { "(No subject)" } }
