@@ -6,5 +6,6 @@ TARGET = myterm-wayland-trim
 DESTDIR = $$OUT_PWD/..
 SOURCES += $$PWD/wayland_trim.cpp
 LIBS += -lwayland-client
-QMAKE_CXXFLAGS_RELEASE += -ffunction-sections -fdata-sections
+QMAKE_CXXFLAGS_RELEASE -= -O2
+QMAKE_CXXFLAGS_RELEASE += -O3 -ffunction-sections -fdata-sections
 QMAKE_LFLAGS_RELEASE += -Wl,--gc-sections

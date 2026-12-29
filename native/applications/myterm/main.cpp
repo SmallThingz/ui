@@ -17,7 +17,6 @@
 #include <QAction>
 #include <QApplication>
 #include <QByteArray>
-#include <QBuffer>
 #include <QClipboard>
 #include <QCommandLineParser>
 #include <QContextMenuEvent>
@@ -33,9 +32,6 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QStyle>
-#include <QStyleFactory>
-#include <QSaveFile>
-#include <QFile>
 #include <QFileInfo>
 #include <unordered_map>
 #include <QMouseEvent>
@@ -45,8 +41,6 @@
 #include <QFontMetricsF>
 #include <QHash>
 #include <QImage>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSocketNotifier>
@@ -54,15 +48,8 @@
 #include <QStackedWidget>
 #include <QWindow>
 #include <QRegion>
-#include <QDBusConnection>
-#include <QDBusPendingCall>
-#include <QDBusServiceWatcher>
-#include <QDBusVirtualObject>
-#include <QDBusMessage>
-#include <QVariantMap>
 #include <QFontInfo>
 #include <QMimeData>
-#include <QDir>
 #include <QProcess>
 
 #include <QTimer>
@@ -70,8 +57,24 @@
 #include <QTimerEvent>
 #include <QToolTip>
 #include <QElapsedTimer>
-#include <QThread>
 #include <QWheelEvent>
+
+#ifdef MYTERM_QA_FIXTURES
+#include <QBuffer>
+#include <QStyleFactory>
+#include <QSaveFile>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QDBusConnection>
+#include <QDBusPendingCall>
+#include <QDBusServiceWatcher>
+#include <QDBusVirtualObject>
+#include <QDBusMessage>
+#include <QVariantMap>
+#include <QDir>
+#include <QThread>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -330,10 +333,12 @@ static_assert([]{
 }());
 
 class TerminalView final : public QWidget {
+#ifdef MYTERM_QA_FIXTURES
     struct PaintWork { size_t bgCells=0, fgCells=0, grayPixels=0; };
     // Non-null only during the explicit private native file-drop fixture.
     struct FileDropProbe { unsigned attempts=0,copy=0; };
     FileDropProbe *fileDropProbe_=nullptr;
+#endif
 public:
     explicit TerminalView(const QByteArray &cwd, const QByteArray &shell,
                           unsigned history, unsigned fontSize, QWidget *parent = nullptr)
@@ -424,9 +429,11 @@ public:
     bool exited() const { return meta_.exited != 0; }
     uint32_t exitCode() const { return meta_.exit_code; }
     void setExitCallback(std::function<void()> cb) {exitCallback_=std::move(cb);}
-    const FontSet *fontIdentity() const {return fontSet_.get();}
     std::shared_ptr<const FontSet> fontLease() const {return fontSet_;}
+#ifdef MYTERM_QA_FIXTURES
+    const FontSet *fontIdentity() const {return fontSet_.get();}
     void reportFont() const {if(fontSet_)fprintf(stderr,"MyTerm font %s %dpt, grid %dx%d, DPI %d\n",QFontInfo(fontSet_->normal).family().toUtf8().constData(),fontSize_,cellWidth_,cellHeight_,logicalDpiY());}
+#endif
     void setPaneId(uint32_t id){paneId_=id;}
     uint32_t paneId() const{return paneId_;}
     void setFocusCallback(std::function<void()> cb){focusCallback_=std::move(cb);}
@@ -494,8 +501,10 @@ public:
         if(session_)myterm_set_render_interest(session_.get(),!retired_&&!visualSuspended_&&(isVisible()||live));
         if(!live&&session_&&!isVisible())requestRenderRelease();
     }
+#ifdef MYTERM_QA_FIXTURES
     size_t visualCells()const{return cells_.size();}
     bool visualHasImages()const{return meta_.has_images!=0;}
+#endif
     void setVisualSuspended(bool suspended){
         if(visualSuspended_==suspended||retired_)return;
         visualSuspended_=suspended;
@@ -668,6 +677,7 @@ public:
         if (!len || len > size_t(path.size())) return {};
         path.resize(qsizetype(len)); return path;
     }
+#ifdef MYTERM_QA_FIXTURES
     bool verifyAppMouseRouting() {
         // A real PTY consumer enables OpenCode-style tracking and prints the
         // exact bytes it received. No hook substitutes for the GUI dispatcher.
@@ -1713,6 +1723,7 @@ public:
         return true;
     }
 
+#endif
     bool pasteForCodex() {
         if (retired_ || !session_ || !myterm_foreground_codex(session_.get())) return false;
         const auto *mime = QApplication::clipboard()->mimeData();
@@ -1753,6 +1764,7 @@ public:
         return true;
     }
 
+#ifdef MYTERM_QA_FIXTURES
     QString visibleText(bool joinSoftWraps=false) const {
         QString result;
         if (!meta_.cols || !meta_.rows || cells_.size() != static_cast<size_t>(meta_.cols) * meta_.rows)
@@ -1811,6 +1823,7 @@ public:
         return false;
     }
 
+#endif
     void copy() {
         if(retired_)return;
         syncPending();
@@ -1871,7 +1884,9 @@ protected:
             event->possibleActions().testFlag(Qt::CopyAction));
     }
     void dropEvent(QDropEvent *event) override {
+#ifdef MYTERM_QA_FIXTURES
         if(fileDropProbe_)++fileDropProbe_->attempts;
+#endif
         if(!ready()||exited()){event->ignore();return;}
         const auto data=terminal_file_drop::payload(*event,maxPasteBytes);
         if(!data){event->ignore();return;}
@@ -1881,7 +1896,9 @@ protected:
         // atomically admits the input. Never append an Enter.
         const bool accepted=ready()&&!exited()&&submitPaste(*data);
         terminal_file_drop::finish(*event,accepted);
+#ifdef MYTERM_QA_FIXTURES
         if(fileDropProbe_&&event->isAccepted()&&event->dropAction()==Qt::CopyAction)++fileDropProbe_->copy;
+#endif
         if(!accepted)QApplication::beep();
     }
     void paintEvent(QPaintEvent *event) override {
@@ -1921,7 +1938,11 @@ protected:
 
     // QPainter already has the system damage clip. Limit model traversal and
     // image conversion too, while retaining complete shaped ASCII runs.
-    void paintContents(QPainter &painter,const QRegion &damage,PaintWork *work=nullptr) {
+    void paintContents(QPainter &painter,const QRegion &damage
+#ifdef MYTERM_QA_FIXTURES
+                       ,PaintWork *work=nullptr
+#endif
+    ) {
         if(damage.isEmpty())return;
         const QRect dirty=damage.boundingRect();
         painter.fillRect(dirty, defaultBg_);
@@ -1952,7 +1973,11 @@ protected:
             if(left>=right)return {0,0};
             return {uint32_t(left/cellWidth_),uint32_t((right+cellWidth_-1)/cellWidth_)};
         };
-        if(!drawImages(painter, 0, damage,work))return;
+        if(!drawImages(painter,0,damage
+#ifdef MYTERM_QA_FIXTURES
+                       ,work
+#endif
+        ))return;
         for (int row = firstRow; row <= lastRow; ++row) {
             const int y = margin + row * cellHeight_;
             const size_t rowStart = static_cast<size_t>(row) * meta_.cols;
@@ -1961,7 +1986,9 @@ protected:
                 return selected(index) || !(cells_[index].flags & MYTERM_DEFAULT_BG);
             };
             const auto [lo,hi]=columnsInRow(y);
+#ifdef MYTERM_QA_FIXTURES
             if(work)work->bgCells+=hi-lo;
+#endif
             for (uint32_t col = lo; col < hi;) {
                 if (!paintBg(col)) {
                     do { ++col; } while (col < hi && !paintBg(col));
@@ -1974,7 +2001,11 @@ protected:
                                       static_cast<int>(col - start) * cellWidth_, cellHeight_), color);
             }
         }
-        if(!drawImages(painter, 1, damage,work))return;
+        if(!drawImages(painter,1,damage
+#ifdef MYTERM_QA_FIXTURES
+                       ,work
+#endif
+        ))return;
         const CellGrid glyphGrid(painter);
         for (int row = firstRow; row <= lastRow; ++row) {
             const int y = margin + row * cellHeight_;
@@ -2013,7 +2044,9 @@ protected:
                     if ((cell.flags & (MYTERM_UNDERLINE | MYTERM_STRIKE)) && !(cell.flags & MYTERM_SPACER))
                         drawDecorations(painter, cell.flags, effectiveFg(index),
                                         margin + static_cast<int>(col) * cellWidth_, y, cellWidth_);
+#ifdef MYTERM_QA_FIXTURES
                     if(work)++work->fgCells;
+#endif
                     ++col;
                     continue;
                 }
@@ -2023,7 +2056,9 @@ protected:
                 const int span=(cell.flags&MYTERM_WIDE)&&col+1<meta_.cols?2:1;
                 if(drawCellGlyph(painter,glyphGrid,cell,x,y,span*cellWidth_,cellHeight_,color)) {
                     drawDecorations(painter,style,color,x,y,span*cellWidth_);
+#ifdef MYTERM_QA_FIXTURES
                     if(work)++work->fgCells;
+#endif
                     ++col;
                     continue;
                 }
@@ -2038,7 +2073,9 @@ protected:
                     } while (col < meta_.cols && asciiCell(cells_[rowStart + col])
                              && (cells_[rowStart + col].flags & (MYTERM_BOLD | MYTERM_ITALIC | MYTERM_UNDERLINE | MYTERM_STRIKE)) == style
                              && effectiveFg(rowStart + col) == color);
+#ifdef MYTERM_QA_FIXTURES
                     if(work)work->fgCells+=col-start;
+#endif
                     painter.drawText(QPointF(x, y + baseline_), run_);
                     drawDecorations(painter, style, color, x, y,
                                     static_cast<int>(col - start) * cellWidth_);
@@ -2050,12 +2087,18 @@ protected:
                     painter.drawText(QPointF(x, y + baseline_), glyph_);
                     painter.restore();
                     drawDecorations(painter, style, color, x, y, span * cellWidth_);
+#ifdef MYTERM_QA_FIXTURES
                     if(work)++work->fgCells;
+#endif
                     ++col;
                 }
             }
         }
-        if(!drawImages(painter, 2, damage,work))return;
+        if(!drawImages(painter,2,damage
+#ifdef MYTERM_QA_FIXTURES
+                       ,work
+#endif
+        ))return;
         drawCursor(painter,glyphGrid);
         const QRect footer=exitFooterRect();
         if (!footer.isEmpty() && damage.intersects(footer)) {
@@ -2348,7 +2391,9 @@ private:
         int cellWidth, cellHeight;
         qreal logicalPerPixelX, logicalPerPixelY;
         const QRegion *damage=nullptr;
+#ifdef MYTERM_QA_FIXTURES
         PaintWork *work=nullptr;
+#endif
     };
     static void visitImage(void *opaque, const MytermImage *image) noexcept {
         if (!opaque || !image || !image->pixels || !image->width || !image->height
@@ -2408,7 +2453,9 @@ private:
             const uchar *row = image->pixels + static_cast<size_t>(image->src_y + y) * stride;
             for (uint32_t x = firstCol; x < visibleLastCol;) {
                 const uint32_t count = std::min(chunkPixels, gridLastCol - x);
+#ifdef MYTERM_QA_FIXTURES
                 if(ctx.work)ctx.work->grayPixels+=count;
+#endif
                 const uchar *in = row + static_cast<size_t>(image->src_x + x) * 2;
                 for (uint32_t n = 0; n < count; ++n) {
                     const uchar gray = in[n * 2];
@@ -2423,14 +2470,22 @@ private:
         }
     }
 
-    bool drawImages(QPainter &painter, uint32_t layer,const QRegion &damage,PaintWork *work) {
+    bool drawImages(QPainter &painter,uint32_t layer,const QRegion &damage
+#ifdef MYTERM_QA_FIXTURES
+                    ,PaintWork *work
+#endif
+    ) {
         if (!session_ || !meta_.cols || !meta_.rows || !meta_.has_images) return true;
         const QRectF grid(margin, margin, meta_.cols * cellWidth_, meta_.rows * cellHeight_);
         painter.save();
         painter.setClipRect(grid, Qt::IntersectClip);
         const qreal sx=static_cast<qreal>(cellWidth_)/std::max(1,sentCellWidth_);
         const qreal sy=static_cast<qreal>(cellHeight_)/std::max(1,sentCellHeight_);
-        ImageContext context{painter, grid, cellWidth_, cellHeight_,sx,sy,&damage,work};
+        ImageContext context{painter,grid,cellWidth_,cellHeight_,sx,sy,&damage
+#ifdef MYTERM_QA_FIXTURES
+                             ,work
+#endif
+        };
         const bool stable=imageRevision_?myterm_visit_images_at(session_.get(),layer,imageRevision_,visitImage,&context)!=0:
             (myterm_visit_images(session_.get(),layer,visitImage,&context),true);
         painter.restore();
@@ -2647,7 +2702,9 @@ private:
         const int first=int(range.first/meta_.cols),last=int(range.second/meta_.cols);
         return QRegion(QRect(0,margin+first*cellHeight_,width(),(last-first+1)*cellHeight_));
     }
+#ifdef MYTERM_QA_FIXTURES
     void setSelectionFixture(MytermSelection st){selection_=st;}
+#endif
     void clearSelection(){myterm_pane_selection_clear(paneUi_.get(),session_.get());selection_={};meta_.selection_state=0;selectionScrollTimer_.stop();}
     void clearSelectionDamage(){
         // No selection is the normal typing path: avoid another terminal
@@ -2844,9 +2901,11 @@ public:
     void projectSelection(int index){setSelected(index);}
     const QList<Entry> &entries()const{return entries_;}
     int selected()const{return selected_;}
-    int renderedTiles()const{return renderedTiles_;}
     QRect cardRect(int i)const{return cards_.value(i).translated(0,toolbarHeight_-scroll_->value());}
+#ifdef MYTERM_QA_FIXTURES
+    int renderedTiles()const{return renderedTiles_;}
     int visibleTiles()const{auto [a,b]=visibleRange();int count=0;for(int i=a;i<b;++i)if(previewVisible(i))++count;return count;}
+#endif
     QRect closeRect(int i)const{
         const auto card=cardRect(i);
         const int extent=std::min({closeSize,card.width()/3,card.height()/2});
@@ -2870,6 +2929,7 @@ public:
         const int gap=std::max(0,step-cards_.value(first).width());
         return QRect(group.x(),group.y(),std::max(0,group.width()-gap),std::min(headerHeight_,group.height()));
     }
+#ifdef MYTERM_QA_FIXTURES
     bool verifyZeroPadding()const{
         if(cards_.isEmpty()||groupCards_.isEmpty()||scroll_->width()!=scrollWidth()||
            scrollWidth()!=std::min(6,std::max(0,width()/6))||viewport().width()!=std::max(0,width()-scrollWidth()))return false;
@@ -2884,6 +2944,7 @@ public:
         }
         return size.width()<width()/3 && size.height()<height()/2;
     }
+#endif
     void ensureVisible(int i){
         const int page=viewportHeight();
         if(i<0||i>=cards_.size()||page<=0)return;
@@ -2897,6 +2958,7 @@ public:
         else if(r.bottom()>=qint64(scroll_->value())+page)
             scroll_->setValue(r.bottom()-page+1);
     }
+#ifdef MYTERM_QA_FIXTURES
     bool verifyAdaptiveChrome()const{
         if(headerHeight_>std::max(1,viewportHeight())||toolbarHeight_>height()/2||
             viewportHeight()!=height()-toolbarHeight_||
@@ -2915,7 +2977,9 @@ public:
         const auto it=frozen_.find(e.view->paneId());return it!=frozen_.end()&&it->second&&it->second->meta.has_images;
     }
     size_t frozenCells()const{size_t n=0;for(const auto&item:frozen_)if(item.second)n+=item.second->cells.size();return n;}
+#endif
     static size_t charge(const FrozenPreview &f){return f.cells.size()*sizeof(MytermCell)+f.rowOffsets.size()*sizeof(uint32_t)+myterm_graphemes_bytes(f.graphemes.store);}
+#ifdef MYTERM_QA_FIXTURES
     size_t frozenBytes()const{return frozenBytes_;}
     bool releasedGeometry()const{return entries_.capacity()==0&&cards_.capacity()==0&&groupCards_.capacity()==0&&modelGeometry_.capacity()==0&&cardGeometry_.capacity()==0&&groupGeometry_.capacity()==0&&groupFirst_.capacity()==0&&previewDirty_.capacity()==0&&previewCoverage_.isEmpty()&&previewPresentedRegions_.isEmpty()&&frozen_.empty()&&frozenBytes_==0;}
     bool snapshotText(int i,QStringView marker)const{
@@ -2925,6 +2989,7 @@ public:
         for(const auto &c:it->second->cells)if(c.ch&&c.ch<128)text.append(QChar(ushort(c.ch)));else text.append(QLatin1Char(' '));
         return text.contains(marker);
     }
+#endif
     void refreshChrome(bool geometry){
         chromeGeometryDirty_|=geometry;
         if(visualSuspended_||!isVisible())return;
@@ -2968,6 +3033,7 @@ public:
             previewDirty_[size_t(i)]=true;damage(QRegion(previewRect(i)).intersected(viewport()));
         }
     }
+#ifdef MYTERM_QA_FIXTURES
     bool verifyPartialPaint() {
         if(entries_.isEmpty())return false;
         ensureVisible(0);
@@ -3099,6 +3165,7 @@ public:
         fprintf(stderr,"MyTerm unknown partial image, genuine newer readiness and full update PASS\n");
         return true;
     }
+#endif
     void cycle(int delta){if(cycle_)cycle_(delta);}
     void release() {
         for(const auto&e:entries_)if(e.view)e.view->setLivePreview(false);
@@ -3127,7 +3194,10 @@ protected:
         pal.setCurrentColorGroup(!isEnabled()?QPalette::Disabled:isActiveWindow()?QPalette::Active:QPalette::Inactive);
         painter.fillRect(event->rect(),pal.window());
         painter.fillRect(event->rect().intersected(QRect(0,0,width(),std::min(toolbarHeight_,height()))),chromeSurface(pal));
-        painter.setRenderHint(QPainter::Antialiasing,false);renderedTiles_=0;
+        painter.setRenderHint(QPainter::Antialiasing,false);
+#ifdef MYTERM_QA_FIXTURES
+        renderedTiles_=0;
+#endif
         const QFont normal=QApplication::font();
         QFont section=normal;section.setWeight(QFont::DemiBold);
         painter.setFont(section);
@@ -3190,7 +3260,9 @@ protected:
                 if(entries_[i].live){
                     PreviewPaintStamp stamp;
                     const bool painted=view->paintPreview(painter,preview,scratch_,graphemes_,text_,font,&stamp);
+#ifdef MYTERM_QA_FIXTURES
                     if(painted)++renderedTiles_;
+#endif
                     settlePreviewCoverage(i,view,stamp,required,delivered,painted,true);
                 }else{
                     auto [found,inserted]=frozen_.try_emplace(view->paneId());auto &f=found->second;
@@ -3203,7 +3275,9 @@ protected:
                     }
                     bool painted=f&&view->paintFrozenPreview(painter,preview,*f,scratch_,text_,font);
                     if(!f){painter.setPen(Qt::white);painter.setFont(QApplication::font());painter.drawText(preview,Qt::AlignCenter,QStringLiteral("Preview paused"));painted=true;}
+#ifdef MYTERM_QA_FIXTURES
                     if(painted)++renderedTiles_;
+#endif
                     if(previewDirty_[size_t(i)]||previewCoverage_.contains(view->paneId()))settlePreviewCoverage(i,view,{},required,delivered,painted,false);
                 }
             }
@@ -3422,11 +3496,15 @@ private:
     static constexpr int closeSize=19;
     int toolbarHeight_=28,headerHeight_=22,addWidth_=96;
     QFont groupFont_;
-    int selected_=0,hovered_=-1,closeHovered_=-1,columns_=1,renderedTiles_=0;bool addHovered_=false,visualSuspended_=false,chromeGeometryDirty_=false;
+    int selected_=0,hovered_=-1,closeHovered_=-1,columns_=1;bool addHovered_=false,visualSuspended_=false,chromeGeometryDirty_=false;
+#ifdef MYTERM_QA_FIXTURES
+    int renderedTiles_=0;
+#endif
     QHash<int,std::shared_ptr<const FontSet>> fonts_;
     std::function<void(int)> choose_,remove_,cycle_;std::function<void()> close_,add_;std::function<void(const QRegion&)> damage_;
 };
 
+#ifdef MYTERM_QA_FIXTURES
 class TestNotificationSink final : public QDBusVirtualObject {
 public:
     int received=0,capabilityQueries=0; bool correct=true;
@@ -3489,6 +3567,7 @@ public:
     }
 };
 
+#endif
 class Window final : public QMainWindow {
     struct UiDeleter {void operator()(MytermUiModel *m)const{myterm_ui_free(m);}};
 public:
@@ -3578,6 +3657,7 @@ public:
     }
     void updateActiveTitle(){const auto *view=activeView();const QString title=view&&!view->terminalTitle().isEmpty()?view->terminalTitle():QStringLiteral("MyTerm");if(windowTitle()!=title)setWindowTitle(title);}
 
+#ifdef MYTERM_QA_FIXTURES
     static bool waitCloseRisk(TerminalView *view,uint32_t risk){
         if(!view)return false;
         QElapsedTimer timer;timer.start();
@@ -4917,6 +4997,7 @@ public:
         }
         hideOverview();return raw&&png;
     }
+#endif
 
 protected:
     void closeEvent(QCloseEvent *event)override{
@@ -5375,20 +5456,20 @@ int main(int argc, char **argv) {
     // reservation per helper thread. Keep an explicit user override intact.
     if(!qEnvironmentVariableIsSet("MALLOC_ARENA_MAX")&&!qEnvironmentVariableIsSet("GLIBC_TUNABLES"))mallopt(M_ARENA_MAX,2);
 #endif
-    // These modes must never fall through to GUI or shell startup, even
+    // The visual gallery must never fall through to GUI or shell startup, even
     // when mixed with options that QApplication would consume.
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
-        if (arg == "--protocol-test" || arg == "--emit-test") {
-            if (argc == 2) return myterm_protocol_test(arg == "--emit-test" ? 1 : 0);
-            fprintf(stderr, "Use --protocol-test or --emit-test on its own.\n");
+        if (arg == "--emit-test") {
+            if (argc == 2) return myterm_emit_gallery();
+            fprintf(stderr, "Use --emit-test on its own.\n");
             return 2;
         }
     }
     // Leave the application style/palette to the platform theme and the
     // user's configured overrides, so Qt can apply live changes. Terminal
     // glyph/background colors are explicit Ghostty RGB values.
-    // Optional Fusion escape hatch only for isolated test environments.
+    // Optional documented Fusion escape hatch.
     const bool minimalTheme=qEnvironmentVariable("MYTERM_DESKTOP_THEME")=="0";
     const bool hadTheme=qEnvironmentVariableIsSet("QT_QPA_PLATFORMTHEME"),hadStyle=qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE");
     const QByteArray originalTheme=qgetenv("QT_QPA_PLATFORMTHEME"),originalStyle=qgetenv("QT_STYLE_OVERRIDE");
@@ -5426,12 +5507,15 @@ int main(int argc, char **argv) {
                            QStringLiteral("Initial shell directory"), QStringLiteral("directory"));
     QCommandLineOption shell(QStringLiteral("shell"), QStringLiteral("Shell executable"), QStringLiteral("path"));
     QCommandLineOption history(QStringLiteral("history"), QStringLiteral("Maximum scrollback lines"), QStringLiteral("lines"), QStringLiteral("2000"));
-    QCommandLineOption selfTest(QStringLiteral("self-test"), QStringLiteral("Run isolated graphical/PTY smoke test and exit"));
     QCommandLineOption panes(QStringLiteral("panes"), QStringLiteral("Initial pane count"), QStringLiteral("count"), QStringLiteral("1"));
     QCommandLineOption focused(QStringLiteral("focused"), QStringLiteral("Start with the focused pane expanded"));
     QCommandLineOption allPanes(QStringLiteral("all-panes"), QStringLiteral("Show all panes initially (default)"));
     QCommandLineOption size(QStringLiteral("size"), QStringLiteral("Initial logical window size WIDTHxHEIGHT"), QStringLiteral("size"), QStringLiteral("900x600"));
     QCommandLineOption fontSize(QStringLiteral("font-size"), QStringLiteral("Terminal point size (7..30)"), QStringLiteral("points"), QStringLiteral("12"));
+    QCommandLineOption emitTest("emit-test","Display a color/Unicode/Kitty PNG gallery in the current terminal");
+    parser.addOptions({cwd,shell,history,panes,focused,allPanes,size,fontSize,emitTest});
+#ifdef MYTERM_QA_FIXTURES
+    QCommandLineOption selfTest(QStringLiteral("self-test"), QStringLiteral("Run isolated graphical/PTY smoke test and exit"));
     QCommandLineOption selectionTest("selection-bench","Compare full-window versus damaged-row selection raster work in a fixture");
     QCommandLineOption damageTest("damage-test","Verify partial paint parity and count raster traversal in a fixture");
     QCommandLineOption themeTest("theme-test","Verify real live platform palette and style changes using a private application fixture");
@@ -5439,11 +5523,10 @@ int main(int argc, char **argv) {
     QCommandLineOption retireTest("retire-test","Verify nonblocking pane-group retirement and PTY reaping (private fixture)");
     QCommandLineOption closeTest("close-confirmation-test","Verify native close confirmations on owned synthetic PTYs (private fixture)");
     QCommandLineOption dropTest("file-drop-test","Verify native local URI drop to own private synthetic PTY");
-    QCommandLineOption protocolTest("protocol-test","Run deterministic VT and image protocol assertions without a display");
-    QCommandLineOption emitTest("emit-test","Display a color/Unicode/Kitty PNG gallery in the current terminal");
-    parser.addOptions({cwd, shell, history, selfTest, panes, focused, allPanes, size, fontSize, protocolTest, emitTest, notificationTest, selectionTest, damageTest, themeTest, retireTest, closeTest, dropTest});
+    parser.addOptions({selfTest,notificationTest,selectionTest,damageTest,themeTest,retireTest,closeTest,dropTest});
+#endif
     parser.process(app);
-    if (parser.isSet(protocolTest) || parser.isSet(emitTest)
+    if (parser.isSet(emitTest)
             || !parser.positionalArguments().isEmpty()) {
         qCritical("Unexpected arguments. See myterm --help for usage.");
         return 2;
@@ -5466,6 +5549,7 @@ int main(int argc, char **argv) {
         qCritical("Invalid pane count, font size, window size or focus mode");
         return 2;
     }
+#ifdef MYTERM_QA_FIXTURES
     const bool notificationTesting=parser.isSet(notificationTest);
     if(notificationTesting && qEnvironmentVariable("MYTERM_PRIVATE_TEST_BUS")!="1") return 2;
     const bool selectionTesting=parser.isSet(selectionTest);
@@ -5484,18 +5568,22 @@ int main(int argc, char **argv) {
         }else if(!QGuiApplication::platformName().startsWith("offscreen"))return 2;
     }
     const bool testing = parser.isSet(selfTest) || notificationTesting || selectionTesting || damageTesting || themeTesting || retireTesting || closeTesting || dropTesting;
+    const auto requestedShell=testing?QByteArray("/bin/sh"):parser.value(shell).toUtf8();
+#else
+    const auto requestedShell=parser.value(shell).toUtf8();
+#endif
     // Declared before Window so Qt destroys all widgets/sessions first (also
     // on early return). Only process exit, not a pane close or event, waits
     // for the existing PTY workers to finish their bounded shutdown grace.
     struct WaitWorkersOnExit{~WaitWorkersOnExit(){myterm_wait_workers(1000);}} waitWorkers;
     Window window(parser.value(cwd).toUtf8(),
-                  testing ? QByteArray("/bin/sh") : parser.value(shell).toUtf8(), lines,
+                  requestedShell, lines,
                   paneCount, parser.isSet(focused), QSize(width, height), points, bool(desktopUi));
     themeWindow=&window;
     if(!window.activeView()){qCritical("Cannot allocate the requested initial pane topology");return 2;}
     window.show();
-    TestNotificationSink sink;
-    // Keep the release gate focused on the changed frozen overview lifetime;
+#ifdef MYTERM_QA_FIXTURES
+    // Keep the QA gate focused on the changed frozen overview lifetime;
     // the ordinary self-test continues to cover the full historical suite.
     if(parser.isSet(selfTest)&&qEnvironmentVariable("MYTERM_TEST_EXITED_PANE_ONLY")=="1"){
         app.processEvents();
@@ -5541,6 +5629,7 @@ int main(int argc, char **argv) {
         return view->verifyBrailleGrid()&&view->verifyBlockGrid()&&view->verifyBlockPreview()&&view->verifyDamagePainting()&&view->verifyGraphemeOverflow()&&view->verifyStaticImageDamage()&&view->verifyCursorColor()?0:1;
     }
     if(notificationTesting) {
+        TestNotificationSink sink;
         // Separate authentic private service owner, like a desktop daemon,
         // so method receipts have the real unique D-Bus sender.
         auto bus=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"myterm-private-notification-owner");
@@ -5627,5 +5716,6 @@ int main(int argc, char **argv) {
             QCoreApplication::exit(1);
         });
     }
+#endif
     return app.exec();
 }
