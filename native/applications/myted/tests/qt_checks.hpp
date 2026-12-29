@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 #include <malloc.h>
 #include <cstring>
+#include <cstdio>
 #include <QCryptographicHash>
 #include <QTemporaryDir>
 #include <QFile>
@@ -2722,6 +2723,67 @@ public:
             return false;
         return findLarge("boundary fixture", true, true) && current().offset == 8 * 1024 * 1024 - 3;
     }
+    bool mappedSearchOwnershipSmoke() {
+        // The real search progress callback runs a Qt event loop. Replace
+        // only an owned sparse fixture, or change its cursor/query while
+        // that callback runs. The retired offset must never be applied.
+        if(QFileInfo::exists("/home/a"))return false;
+        QTemporaryDir dir;
+        if(!dir.isValid())return false;
+        const auto path=dir.filePath("search");
+        const auto replacement=dir.filePath("replacement");
+        constexpr qint64 hit=8LL*1024*1024+128;
+        auto create=[&](const QString &name,const QByteArray &text){
+            QFile file(name);
+            return file.open(QIODevice::ReadWrite)&&file.resize(33LL*1024*1024)&&
+                   file.seek(hit)&&file.write(text)==text.size()&&file.flush();
+        };
+        if(!create(path,"needle")||!create(replacement,"WRONG!"))return false;
+        openPath(path);
+        QApplication::processEvents();
+        auto *editor=current().editor;
+        if(!current().largeSize||current().offset!=0)return false;
+        const auto before=editor->toPlainText();
+        QTimer change;
+        change.setSingleShot(true);
+        bool replaced=false;
+        connect(&change,&QTimer::timeout,this,[&]{
+            replaced=std::rename(QFile::encodeName(replacement).constData(),
+                                 QFile::encodeName(path).constData())==0;
+        });
+        change.start(0);
+        const bool stale=findLarge("needle",true);
+        change.stop();
+        if(stale||!replaced||current().editor!=editor||current().offset!=0||
+           editor->toPlainText()!=before)return false;
+        // An intentional fresh reload/search still finds the replacement.
+        if(!loadPage(current(),0)||!findLarge("WRONG!",true)||current().offset!=hit||
+           editor->textCursor().selectedText()!="WRONG!")return false;
+        if(!loadPage(current(),0))return false;
+        QApplication::processEvents();
+        QTimer cursorMove;
+        cursorMove.setSingleShot(true);
+        bool moved=false;
+        connect(&cursorMove,&QTimer::timeout,this,[&]{
+            auto c=editor->textCursor();c.setPosition(1);editor->setTextCursor(c);moved=true;
+        });
+        cursorMove.start(0);
+        const bool staleCursor=findLarge("WRONG!",true);
+        cursorMove.stop();
+        if(staleCursor||!moved||current().offset!=0||editor->textCursor().position()!=1)return false;
+        QTimer queryEdit;
+        queryEdit.setSingleShot(true);
+        findField->setText("WRONG!");
+        QApplication::processEvents();
+        bool changed=false;
+        connect(&queryEdit,&QTimer::timeout,this,[&]{
+            findField->setText("different");changed=true;
+        });
+        queryEdit.start(0);
+        const bool staleQuery=findLarge("WRONG!",true);
+        queryEdit.stop();
+        return !staleQuery&&changed&&current().offset==0&&findField->text()=="different";
+    }
     bool archiveSmoke() {
         add({}, "scratch contents", "Scratch", true);
         if (!renameScratch(stack->currentIndex(), "Named notes"))
@@ -3924,6 +3986,8 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         return QtChecks().mappedEditSmoke() ? 0 : 97;
     if (qEnvironmentVariableIsSet("MYTED_LARGE_SMOKE"))
         return QtChecks().largeSmoke() ? 0 : 85;
+    if(qEnvironmentVariableIsSet("MYTED_SEARCH_OWNERSHIP_SMOKE"))
+        return QtChecks().mappedSearchOwnershipSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_FILE_DROP_SMOKE"))return QtChecks().nativeFileDropSmoke()?0:166;
     if(qEnvironmentVariableIsSet("MYTED_FILE_DROP_COPY_SMOKE"))return QtChecks().fileDropCopySmoke()?0:165;
     if (qEnvironmentVariableIsSet("MYTED_FILE_SMOKE"))

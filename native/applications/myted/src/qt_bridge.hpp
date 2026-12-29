@@ -185,11 +185,15 @@ char *pager_linewise_commit(void *,void *,const char *,void *);
 char *pager_reopen_exact(void *,const char *,const char *);
 void pager_free(void *);
 char *pager_run(void *, const char *, qint64, const void *);
+char *pager_run_search(void *, const char *, const void *, const void *);
 bool pager_restore(void *, const char *);
 quint64 pager_origin(const void *, const void *, size_t);
 }
 extern "C" qint64 large_search(const char *, const char *, size_t, quint64, bool,
                                bool (*)(void *, quint64, quint64), void *);
+extern "C" void *large_search_owned(const char *,const char *,size_t,quint64,bool,
+                                    bool (*)(void *,quint64,quint64),void *,char **);
+extern "C" void large_search_hit_free(void *);
 static bool decodeText(const QByteArray &bytes, QString &text, QString &encoding, QString &newline) {
     auto *decoded = decode_file(bytes.constData(), bytes.size());
     if (!decoded)

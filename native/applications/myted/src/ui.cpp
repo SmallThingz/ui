@@ -7,6 +7,7 @@
 #include <QDialogButtonBox>
 #include <QTreeWidget>
 #include <QHeaderView>
+#include <QScopeGuard>
 
 // Greedy wrapping for the finite search controls. Widget identity, tab
 // order and native size hints remain unchanged; resizing never reparents or
@@ -103,6 +104,7 @@ class Window : public QMainWindow {
     bool altPressed = false;
     bool menuVisible = false;
     QString lastFind;
+    quint64 largeSearchEpoch=0;
     bool lastRegex = false, lastCase = false, lastWhole = false;
     Preferences prefs{};
     QWidget *controls = nullptr;
@@ -735,40 +737,66 @@ class Window : public QMainWindow {
         auto &d = current();
         if (!d.largeSize || needle.isEmpty())
             return false;
-        auto path = d.path;
+        if(d.editor->document()->isModified()){
+            notify("Save or discard page edits before navigating");return false;
+        }
+        const auto path=d.path;
+        const auto generation=++largeSearchEpoch;
         QPointer<Editor> editor = d.editor;
-        auto query = needle.toUtf8();
+        QPointer<Window> owner(this);
+        QPointer<QTextDocument> document=editor->document();
+        const auto revision=document->revision();
+        const auto ownership=editor->mappedOwnershipEpoch();
+        const auto active=[owner,editor,document,generation,revision,ownership,path] {
+            if(!owner||!editor||!document||editor->retired()||owner->largeSearchEpoch!=generation||
+               editor->document()!=document.data()||document->revision()!=revision||
+               document->isModified()||editor->mappedOwnershipEpoch()!=ownership)return false;
+            const auto index=owner->stack->currentIndex();
+            return index>=0&&index<owner->docs.size()&&owner->docs[index].editor==editor.data()&&
+                   owner->docs[index].path==path&&owner->docs[index].largeSize;
+        };
+        const auto query=needle.toUtf8();
         auto c = editor->textCursor();
         auto origin = editor->origin(backwards ? c.selectionStart() : c.selectionEnd());
-        QProgressDialog progress("Searching large file...", "Cancel", 0, 100, this);
-        progress.setWindowModality(Qt::ApplicationModal);
-        progress.setMinimumDuration(400);
-        progress.setAutoClose(false);
-        progress.setAutoReset(false);
+        QPointer<QProgressDialog> progress=new QProgressDialog("Searching large file...", "Cancel", 0, 100, this);
+        const auto retireProgress=qScopeGuard([&progress]{if(progress)delete progress.data();});
+        progress->setWindowModality(Qt::ApplicationModal);
+        progress->setMinimumDuration(400);
+        progress->setAutoClose(false);
+        progress->setAutoReset(false);
+        struct Progress {QPointer<QProgressDialog> dialog;std::function<bool()> active;};
+        Progress state{progress,active};
         auto callback = [](void *ctx, quint64 done, quint64 total) -> bool {
+            auto *state=static_cast<Progress*>(ctx);
+            if(!state->dialog||!state->active())return false;
             if (qEnvironmentVariableIsSet("MYTED_LARGE_SMOKE"))
                 return true;
-            auto *p = static_cast<QProgressDialog *>(ctx);
-            p->setValue(total ? int(100.0 * done / total) : 0);
+            state->dialog->setValue(total ? int(100.0 * done / total) : 0);
+            if(!state->dialog||!state->active())return false;
             QApplication::processEvents();
-            return !p->wasCanceled();
+            return state->dialog&&state->active()&&!state->dialog->wasCanceled();
         };
-        auto found = large_search(path.toUtf8().constData(), query.constData(), query.size(), origin,
-                                  backwards, callback, &progress);
-        if (found < 0 || !editor)
+        char *error=nullptr;
+        std::unique_ptr<void,decltype(&large_search_hit_free)> hit(
+            large_search_owned(path.toUtf8().constData(),query.constData(),query.size(),origin,
+                               backwards,callback,&state,&error),&large_search_hit_free);
+        const auto failure=error?QString::fromUtf8(take(error)):QString();
+        if(!active()||!progress||progress->wasCanceled())
             return false;
-        for (auto &doc : docs)
-            if (doc.editor == editor && doc.path == path) {
-                if (!loadPage(doc, found))
-                    return false;
-                auto cursor = editor->textCursor();
-                cursor.setPosition(0);
-                cursor.setPosition(qMin(int(needle.size()), editor->document()->characterCount() - 1),
-                                   QTextCursor::KeepAnchor);
-                editor->setTextCursor(cursor);
-                return true;
-            }
-        return false;
+        if(!hit){notify(failure.isEmpty()?QStringLiteral("No further match"):failure);return false;}
+        auto page=editor->pageFromSearch(path,hit.get());
+        if(page.contains("error")){notify(page["error"].toString());return false;}
+        auto &doc=current();
+        applyPage(doc,page,0);
+        const auto range=page["matchRange"].toArray();
+        const int from=range.size()==2?range[0].toInt(-1):-1,to=range.size()==2?range[1].toInt(-1):-1;
+        if(from<0||to<from||to>=editor->document()->characterCount()){
+            notify("Search match does not fit the loaded page");return false;
+        }
+        auto cursor=editor->textCursor();
+        cursor.setPosition(from);cursor.setPosition(to,QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        return true;
     }
     void findAgain(bool backwards) {
         if (lastFind.isEmpty()) {
@@ -776,8 +804,7 @@ class Window : public QMainWindow {
             return;
         }
         if (current().largeSize) {
-            if (!findLarge(lastFind, true, backwards))
-                notify("No further match");
+            findLarge(lastFind, true, backwards);
             return;
         }
         auto *e = current().editor;
@@ -866,6 +893,7 @@ class Window : public QMainWindow {
         }else searchTimer->stop();
     }
     void closeSearch() {
+        ++largeSearchEpoch;
         cancelSearchCount();
         searchPanel->hide();
         current().editor->setFocus();
@@ -1008,6 +1036,7 @@ class Window : public QMainWindow {
         searchTimer->setSingleShot(true);
         connect(searchTimer, &QTimer::timeout, this, [this] { countSearch(); });
         connect(findField, &QLineEdit::textChanged, this, [this] {
+            ++largeSearchEpoch;
             syncSearch();
             scheduleCount();
         });

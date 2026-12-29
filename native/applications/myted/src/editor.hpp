@@ -402,6 +402,12 @@ public:
         if(!result.contains("error"))mappedPath=path;
         return result;
     }
+    quint64 mappedOwnershipEpoch() const { return mappedEpoch; }
+    QJsonObject pageFromSearch(const QString &path, const void *hit) {
+        auto result=object(pager_run_search(pager,path.toUtf8().constData(),hit,history));
+        if(!result.contains("error")){invalidateMapped();mappedPath=path;}
+        return result;
+    }
     QJsonObject reopenPage(const QString &path,const QJsonObject &saved){
         invalidateMapped();
         auto result=object(pager_reopen_exact(pager,path.toUtf8().constData(),QJsonDocument(saved).toJson(QJsonDocument::Compact).constData()));
