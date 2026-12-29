@@ -58,8 +58,9 @@ public:
         if(m.member()=="AddFiles"){
             ++adds;const auto fds=qdbus_cast<QList<QDBusUnixFileDescriptor>>(args.value(1));
             need(args.size()==3&&!fds.isEmpty()&&fds.size()<=16,"bounded actual fd registration");
-            for(const auto&fd:fds){struct stat st{};need(fd.isValid()&&::fstat(fd.fileDescriptor(),&st)==0&&
-                (S_ISREG(st.st_mode)||S_ISDIR(st.st_mode)),"actual regular or directory fd");}
+            for(const auto&fd:fds){struct stat st{};const int flags=::fcntl(fd.fileDescriptor(),F_GETFL);need(fd.isValid()&&
+                flags>=0&&(flags&O_PATH)==O_PATH&&!(flags&O_NOFOLLOW)&&::fstat(fd.fileDescriptor(),&st)==0&&
+                (S_ISREG(st.st_mode)||S_ISDIR(st.st_mode)),"actual portal-compatible regular or directory fd");}
             if(rejectSecond&&adds==2){c.send(m.createErrorReply(QDBusError::AccessDenied,"synthetic denial"));return true;}
             files+=int(fds.size());
             for(const auto&fd:fds){
