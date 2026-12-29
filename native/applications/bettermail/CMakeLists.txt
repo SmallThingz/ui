@@ -21,11 +21,12 @@ if(SMALLTHINGZ_STANDALONE OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         add_executable(bettermail_reader_action_tests tests/reader_action_checks.cpp)
         target_include_directories(bettermail_reader_action_tests PRIVATE include/smallthingz/bettermail)
         target_link_libraries(bettermail_reader_action_tests PRIVATE SmallThingz::BetterMailDesktop Qt6::Test)
+        add_test(NAME bettermail_reader_dark_surfaces COMMAND bettermail_reader_action_tests --dark-only)
         add_test(NAME bettermail_reader_linked_image_fallback
             COMMAND bettermail_reader_action_tests --linked-image-fallback-only)
         add_test(NAME bettermail_reader_adjacent_actions
             COMMAND bettermail_reader_action_tests --adjacent-only)
-        set_tests_properties(bettermail_reader_linked_image_fallback bettermail_reader_adjacent_actions
+        set_tests_properties(bettermail_reader_dark_surfaces bettermail_reader_linked_image_fallback bettermail_reader_adjacent_actions
             PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endif()

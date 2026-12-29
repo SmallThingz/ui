@@ -500,8 +500,67 @@ static bool checkUnavailableLinkedImages(MessageReader &reader, DialogReceipt &d
     std::puts("READER_LINKED_IMAGE_NATIVE_FALLBACK_PASS");
     return true;
 }
+static bool checkDarkReader() {
+    MessageReader reader;
+    reader.resize(640, 480);
+    reader.show();
+    const QString html = QStringLiteral(
+        "<p style=\"background-color:#ffffff;color:#000000;\">Block "
+        "<span style=\"background-color:#f8f8f8;color:#222222;\">Inline #ffffff</span></p>"
+        "<table style=\"background-color:#ffffff;color:#000000;\"><tr>"
+        "<td style=\"background-color:#fefefe;color:#111111;\">Table cell</td></tr></table>"
+        "<div style=\"box-sizing:border-box;max-width:100%;margin-left:auto;margin-right:auto;"
+        "background-color:#ffffff;color:#000000;width:220px;max-width:100%;\">Frame</div>"
+        "<a href=\"https://example.invalid/#ffffff\" style=\"display:inline-block;box-sizing:border-box;"
+        "max-width:100%;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;text-align:left;"
+        "text-decoration:none;width:200px;max-width:100%;background-color:#ffffff;color:#000000;"
+        "padding:10px 12px 10px 12px;\">Action</a>");
+    auto light = reader.palette();
+    light.setColor(QPalette::Base, Qt::white);
+    light.setColor(QPalette::Text, Qt::black);
+    auto dark = light;
+    dark.setColor(QPalette::Base, QColor("#181818"));
+    dark.setColor(QPalette::Text, QColor("#ececec"));
+    dark.setColor(QPalette::Link, QColor("#1c47ab"));
+    reader.setPalette(light);
+    reader.display({{"rich", html}});
+    const auto plain = reader.toPlainText();
+    if (!plain.contains("Inline #ffffff")) return false;
+    reader.setPalette(dark);
+    for (int width : {640, 240, 640}) {
+        reader.resize(width, 480);
+        pump();
+        auto doc = dynamic_cast<PassiveDocument *>(reader.document());
+        if (!doc || doc->toPlainText() != plain || doc->readerActions().size() != 1) return false;
+        const auto &action = doc->readerActions().first();
+        if (action.spec.href != "https://example.invalid/#ffffff" ||
+            action.table->cellAt(0,0).format().background() != dark.base()) return false;
+        for (auto format : doc->allFormats()) {
+            if (format.background().style() == Qt::SolidPattern &&
+                MailReaderColors::luminance(format.background().color()) > .115) return false;
+        }
+        for (auto name : {"Block", "Inline", "Table cell", "Frame", "Action"}) {
+            const auto cursor = doc->find(name);
+            const auto foreground = cursor.charFormat().foreground();
+            if (cursor.isNull() || (foreground.style() == Qt::SolidPattern &&
+                MailReaderColors::luminance(foreground.color()) < .70)) return false;
+        }
+    }
+    reader.setPalette(light);
+    if (reader.document()->find("Inline").charFormat().background().color() != QColor("#f8f8f8")) return false;
+    reader.display({{"rich", html + QString(10000, 'x')}});
+    reader.setPalette(dark);
+    if (!ready(reader) || reader.document()->find("Inline").charFormat().background() != dark.base()) return false;
+    reader.displayPlain("Plain #ffffff");
+    reader.setPalette(light);
+    if (reader.toPlainText() != "Plain #ffffff") return false;
+    std::puts("READER_DARK_SURFACES_PASS");
+    return true;
+}
+
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
+    if(argc==2&&QString::fromLocal8Bit(argv[1])=="--dark-only") return checkDarkReader()?0:13;
     if(argc==2&&QString::fromLocal8Bit(argv[1])=="--linked-image-fallback-only") {
         DialogReceipt dialogs;
         MessageReader reader;reader.resize(760,720);reader.show();reader.activateWindow();pump();

@@ -1,6 +1,7 @@
 #pragma once
 #include <QtWidgets>
 #include "reader_frames.hpp"
+#include "reader_colors.hpp"
 #include "reader_actions.hpp"
 #include <atomic>
 #include <memory>
@@ -215,7 +216,8 @@ protected:
 class MessageReader final : public QTextBrowser {
     QThreadPool parser;
     std::atomic_uint64_t revision{0};
-    QString renderedImages;
+    QString richSource;
+    QPalette sourcePalette;
     bool preparing = false;
     bool explicitPlain = false;
     struct ActionPress {
@@ -304,7 +306,10 @@ class MessageReader final : public QTextBrowser {
         const auto margin = document()->documentMargin();
         const auto face = font();
         const auto options = document()->defaultTextOption();
-        const auto actionColor=palette().color(QPalette::Text);
+        richSource = html ? text : QString{};
+        sourcePalette = palette();
+        const auto colors = sourcePalette;
+        const auto actionColor = colors.color(QPalette::Text);
         const auto width = viewport()->width();
         const bool async = text.size() > (html ? 8192 : 32768) || (html && text.contains("data:image/"));
         preparing = async;
@@ -321,7 +326,11 @@ class MessageReader final : public QTextBrowser {
             doc->setDefaultTextOption(options);
             doc->setDocumentMargin(margin);
             doc->setTextWidth(width);
-            if (html) doc->setTypedHtml(text,actionColor);
+            if (html && colors.color(QPalette::Base).lightness() < actionColor.lightness()) {
+                const auto link = MailReaderColors::ink(colors.color(QPalette::Link));
+                doc->setDefaultStyleSheet(QStringLiteral("a { color: %1; }").arg(link.name()));
+                doc->setTypedHtml(MailReaderColors::adapt(text, colors), actionColor);
+            } else if (html) doc->setTypedHtml(text, actionColor);
             else {
                 doc->setPlainText(text);
                 if (heading && !text.isEmpty()) {
@@ -407,7 +416,6 @@ public:
 
     void display(const QJsonObject &state) {
         explicitPlain = false;
-        renderedImages.clear();
         const auto rich = state.value("rich").toString();
         if (!rich.isEmpty()) prepare(rich, true, false);
         else prepare(state.value("body").toString(), false, false);
@@ -417,13 +425,11 @@ public:
     // metadata heading. Preserve first paragraph and blank lines verbatim.
     void displayPlain(const QString &text) {
         explicitPlain = true;
-        renderedImages.clear();
         prepare(text, false, false, false);
     }
 
     void showImages(const QString &html) {
-        if (html == renderedImages) return;
-        renderedImages = html;
+        if (html == richSource) return;
         prepare(html, true, true);
     }
 
@@ -434,6 +440,11 @@ public:
     QVariant loadResource(int, const QUrl &) override { return QByteArray{}; }
 
 protected:
+    void changeEvent(QEvent *event) override {
+        QTextBrowser::changeEvent(event);
+        if (event->type() == QEvent::PaletteChange && !richSource.isEmpty() && sourcePalette != palette())
+            prepare(richSource, true, true);
+    }
     void mousePressEvent(QMouseEvent *event) override {
         if(actionPress&&event->button()!=Qt::LeftButton){actionPress->canceled=true;event->accept();return;}
         actionPress.reset();

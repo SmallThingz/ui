@@ -698,6 +698,16 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         if (keepPosition && web.alpha > 0f) restoreOffset = web.scrollY
         val inset = documentInset / resources.displayMetrics.density
         fun color(value: Int) = "#%06x".format(value and 0xffffff)
+        // Reconstructed cells and runs carry paired inline paper and ink colors.
+        // Reset both together on dark screens, without rewriting HTML or images.
+        val darkScreen = if (!ui.dark || !source.rich) "" else """@media screen {
+          :root{color-scheme:dark}
+          body *{background-color:transparent!important;color:inherit!important;border-color:${color(colors.outlineVariant)}!important}
+          body th{background-color:${color(colors.surfaceContainerHigh)}!important}
+          body a[href]{color:${color(colors.primary)}!important;text-decoration:underline!important}
+          body a[href][style*="display:"]{background-color:${color(colors.primaryContainer)}!important;
+          color:${color(colors.onPrimaryContainer)}!important;text-decoration:none!important}
+        }"""
         val prefix = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">
           <style>body{background:${color(colors.surface)};color:${color(colors.onSurface)};font:16px/1.5 sans-serif;
@@ -707,7 +717,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
           @media(max-width:400px){td,th{padding:5px 4px}}
           pre{white-space:pre-wrap}
           blockquote{margin-inline:0;padding-inline-start:.75em;border-inline-start:3px solid currentColor}
-          th:not([bgcolor]){background:${color(colors.surfaceContainerHigh)}}</style><body>"""
+          th:not([bgcolor]){background:${color(colors.surfaceContainerHigh)}}$darkScreen</style><body>"""
         revision++
         val url = "https://reader.invalid/message/$revision"
         committedDocument = null
