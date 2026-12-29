@@ -278,8 +278,25 @@ class MainActivity : AppCompatActivity() {
     }
     internal fun pickFile() = attach.launch(arrayOf("*/*"))
 
-    private val centeralPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.synchronizeCredentialsEventually()
+    internal fun reviewMySyncConnection() {
+        lifecycleScope.launch {
+            val reviewed=try { model.discoverMySyncReview() }
+                catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch (failure:Exception) { notice(failure.message ?: "MySync unavailable"); return@launch }
+            if(isFinishing||isDestroyed)return@launch
+            MailSheet(this@MainActivity).setTitle("Review MySync connection")
+                .setMessage("Account: ${reviewed.account.take(16)}\nDevice: ${reviewed.local.take(16)}\nProvider: ${reviewed.signer.take(16)}")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Connect") { _,_ ->
+                    lifecycleScope.launch {
+                        try {
+                            model.confirmMySyncReview(reviewed)
+                            model.publishCredentialsToCenteral(reviewed.signer)
+                        }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                        catch(failure:Exception) { notice(failure.message ?: "MySync connection changed") }
+                    }
+                }.show()
+        }
     }
 
     private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -318,11 +335,6 @@ class MainActivity : AppCompatActivity() {
         // uiMode, font and display configuration changes. Resolve once from
         // this new configured window before binding views to the retained model.
         windowTheme = ControlTheme.resolve(this, NativeThemeMode.SYSTEM, smallthingz.ui.email.mailAppearance)
-        val centeralAccess = "com.smallthingz.centeral.permission.USE_PROVIDER"
-        if (checkSelfPermission(centeralAccess) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            packageManager.resolveContentProvider("com.smallthingz.centeral.ipc", 0) != null) {
-            centeralPermission.launch(centeralAccess)
-        }
         // A configuration recreation retains the model/foreground lease.
         // The authorization event is consumed once; do not relaunch browser.
         authorizing = model.signInInProgress

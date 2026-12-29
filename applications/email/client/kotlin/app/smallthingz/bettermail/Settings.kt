@@ -127,11 +127,12 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         destination("Storage", getDrawable(R.drawable.ic_storage)) { storageSettings() }
         lateinit var backup: NativeSettingsRow
         backup = general.row("Backup", icon = getDrawable(R.drawable.ic_backup)) {
-            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore"), backup) {
+            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore", "Review MySync connection"), backup) {
                 when (it) {
                     0 -> exportCredentials()
                     1 -> encryptedCredentials()
                     2 -> importCredentials()
+                    3 -> reviewMySyncConnection()
                 }
             }
         }
