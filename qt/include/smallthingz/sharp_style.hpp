@@ -76,12 +76,25 @@ inline QString compactMenuShortcut(const QString &raw,const QFontMetrics &fm)
     return fm.horizontalAdvance(shown)<=fm.horizontalAdvance(raw)?shown:raw;
 }
 
+inline QMargins menuShortcutInkMargins(const QString &shown,const QFontMetricsF &fm)
+{
+    // Reserve both ink bearings independently. Left alignment (RTL) can
+    // expose a negative leading bearing, and right alignment (LTR) can
+    // expose trailing ink beyond the advance.
+    const auto ink=fm.boundingRect(shown);
+    const auto advance=fm.horizontalAdvance(shown);
+    return {1+int(std::ceil(qMax(0.,-ink.left()))),0,
+            1+int(std::ceil(qMax(0.,ink.right()-advance))),0};
+}
+
 inline int menuShortcutPreviewWidth(const QString &shown,const QFontMetrics &fm)
 {
-    // Some fonts give symbols a negative bearing or a wider ink box than
-    // their advance. The painter needs that actual ink width, not just the
-    // nominal native shortcut advance Qt reserved before our style.
-    return shown.isEmpty()?0:qMax(fm.horizontalAdvance(shown),fm.boundingRect(shown).width())+2;
+    if(shown.isEmpty())return 0;
+    const QFontMetricsF exact(fm);
+    const auto margins=menuShortcutInkMargins(shown,exact);
+    // Never round a fitting fractional advance down. Qt elides against
+    // its fractional text layout, not QFontMetrics' integer result.
+    return int(std::ceil(exact.horizontalAdvance(shown)))+margins.left()+margins.right();
 }
 
 inline QString menuItemShortcutPreview(const QStyleOptionMenuItem &item,const QWidget *widget)
@@ -157,13 +170,13 @@ inline QRect menuVisibleItemRect(const QStyleOptionMenuItem &item,const QWidget 
 inline void paintMenuShortcut(QPainter *p,const QRect &rect,const QString &keys,
                               const QFont &font,const QWidget *widget,bool rtl)
 {
-    // The measured +2 px ink allowance also provides a real inner clip
-    // margin, including for a right-aligned symbol with a negative bearing.
-    const auto inner=rect.adjusted(1,0,-1,0);
+    // Protect real ink, not only the nominal advance, at either anchor.
+    const QFontMetricsF fm(font,widget);
+    const auto inner=rect.marginsRemoved(menuShortcutInkMargins(keys,fm));
     if(inner.isEmpty())return;
     p->setFont(font);
     p->drawText(inner,Qt::AlignAbsolute|(rtl?Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter|Qt::TextSingleLine,
-                QFontMetrics(font,widget).elidedText(keys,Qt::ElideLeft,inner.width()));
+                fm.elidedText(keys,Qt::ElideLeft,inner.width()));
 }
 
 inline void paintMenuIcon(QPainter*p,const QIcon&icon,const QRect&r,const QColor&fg,bool enabled,bool checked){

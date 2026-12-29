@@ -222,6 +222,82 @@ static void verifyCompactShortcuts(const char *profile)
     }
 }
 
+// Regress fractional metrics rounding: integer QFontMetrics can round
+// a 13.078px F2 advance to 13px, where Qt's true layout replaces it by
+// an ellipsis even though the menu has ample available space.
+static void verifyCompleteShortcutInk(const char *profile)
+{
+    using namespace smallthingz::detail;
+    const QStringList rawKeys={QStringLiteral("F2"),QStringLiteral("F1"),QStringLiteral("Alt+Return"),
+        QStringLiteral("Ctrl+Return"),QStringLiteral("Shift+Delete"),QStringLiteral("Delete"),
+        QStringLiteral("Ctrl+C"),QStringLiteral("Ctrl+X"),QStringLiteral("Ctrl+Alt+Shift+Delete"),
+        QStringLiteral("Alt+Tab"),QStringLiteral("Page Up"),QStringLiteral("Backspace"),
+        QStringLiteral("Ctrl+Alt+Return, Shift+Backspace")};
+    for(const auto family:{QStringLiteral("Sans Serif"),QStringLiteral("DejaVu Sans"),QStringLiteral("Noto Sans")})
+        for(int size=8;size<=18;++size) {
+            const QFont font(family,size);const QFontMetrics fm(font);const QFontMetricsF exact(fm);
+            for(const auto &raw:rawKeys) {
+                const auto key=compactMenuShortcut(raw,fm);
+                const auto bearings=menuShortcutInkMargins(key,exact);
+                const int width=menuShortcutPreviewWidth(key,fm)-bearings.left()-bearings.right();
+                CHECK(width>=exact.horizontalAdvance(key));
+                CHECK(bearings.left()>-exact.boundingRect(key).left()&&bearings.right()>exact.boundingRect(key).right()-exact.horizontalAdvance(key));
+                CHECK(exact.elidedText(key,Qt::ElideLeft,width)==key);
+                CHECK(fm.elidedText(key,Qt::ElideLeft,width)==key);
+            }
+        }
+    for(const auto direction:{Qt::LeftToRight,Qt::RightToLeft})
+        for(int size:{9,10,11,12})
+        for(int first:{0,7}) {
+            // Offscreen Qt at 2x has a shorter logical output. Two real
+            // visible menus cover every key without testing scrolled-off rows.
+            const auto group=rawKeys.mid(first,7);
+            MenuOptionProbe menu;menu.setFont(QFont(QStringLiteral("Sans Serif"),size));
+            menu.setLayoutDirection(direction);smallthingz::useContextMenuColumns(menu);
+            QList<QAction*> actions;
+            for(const auto &raw:group)actions.append(menu.addAction(QStringLiteral("Action\t")+raw));
+            menu.popup(QPoint(20,20));QApplication::processEvents();
+            menu.setActiveAction(nullptr);QApplication::processEvents();
+            const auto pix=menu.grab();const auto image=pix.toImage().convertToFormat(QImage::Format_ARGB32);
+            CHECK(!pix.isNull()&&pix.deviceIndependentSize().width()==menu.width());
+            const qreal dpr=pix.devicePixelRatio();
+            const auto font=menu.font();
+            int total=0;
+            for(int i=0;i<actions.size();++i) {
+                auto item=menu.actualOption(actions[i]);item.rect=menu.actionGeometry(actions[i]);
+                CHECK(menuItemKeys(item.text)==group[i]);
+                CHECK(actions[i]->text()==QStringLiteral("Action\t")+group[i]);
+                const auto row=menuVisibleItemRect(item,&menu);
+                const auto cols=menuColumns(item,&menu,false,12,MenuShortcutAdmission::Context);
+                const auto shown=menuItemShortcutPreview(item,&menu);
+                CHECK(row.width()>=cols.keys+14+12+20);
+                const int keyRight=row.right()-7-cols.arrows;
+                const auto key=QStyle::visualRect(direction,row,QRect(keyRight-cols.keys+1,row.top(),cols.keys,row.height()));
+                const int l=qRound(key.left()*dpr),r=qRound((key.right()+1)*dpr)-1;
+                const int t=qRound(key.top()*dpr),b=qRound((key.bottom()+1)*dpr)-1;
+                CHECK(image.rect().contains(QPoint(l,t))&&image.rect().contains(QPoint(r,b)));
+                const auto bg=image.pixel(l,t);
+                QPixmap reference(pix.size());reference.setDevicePixelRatio(dpr);reference.fill(QColor::fromRgba(bg));
+                { QPainter p(&reference);p.setFont(font);p.setPen(item.palette.color(menu.palette().currentColorGroup(),QPalette::WindowText));
+                  const QFontMetricsF m(font,&menu);const auto ink=m.boundingRect(shown);
+                  const auto refKey=key.adjusted(1+int(std::ceil(qMax(0.,-ink.left()))),0,-1-int(std::ceil(qMax(0.,ink.right()-m.horizontalAdvance(shown)))),0);
+                  p.drawText(refKey,Qt::AlignAbsolute|(direction==Qt::RightToLeft?Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter|Qt::TextSingleLine,shown); }
+                const auto expected=reference.toImage().convertToFormat(QImage::Format_ARGB32);
+                int ink=0,mismatch=0,edge=0;
+                for(int y=t;y<=b;++y)for(int x=l;x<=r;++x) {
+                    const bool actual=image.pixel(x,y)!=bg,wanted=expected.pixel(x,y)!=bg;
+                    ink+=actual;mismatch+=actual!=wanted;edge+=actual&&(x==l||x==r);
+                }
+                if(!ink||mismatch||edge)fprintf(stderr,"%s font%d %s DPR%.1f raw=%s expected=%s advance=%.3f width%d ink%d mismatch%d edge%d\n",profile,size,direction==Qt::RightToLeft?"rtl":"ltr",dpr,qPrintable(group[i]),qPrintable(shown),QFontMetricsF(font,&menu).horizontalAdvance(shown),cols.keys,ink,mismatch,edge);
+                CHECK(ink>4&&mismatch==0&&edge==0);
+                total+=ink;
+            }
+            CHECK(pix.save(QStringLiteral("all-shortcuts-%1-%2-%3-%4.png").arg(QString::fromLatin1(profile),direction==Qt::LeftToRight?QStringLiteral("ltr"):QStringLiteral("rtl")).arg(size).arg(first)));
+            fprintf(stderr,"ALL_SHORTCUT_INK %s %s DPR%.1f font%d keys%lld ink%d exact match\n",profile,direction==Qt::LeftToRight?"ltr":"rtl",dpr,size,static_cast<long long>(actions.size()),total);
+            menu.close();QApplication::processEvents();
+        }
+}
+
 int main(int argc,char **argv)
 {
     QApplication app(argc,argv);
@@ -241,6 +317,7 @@ int main(int argc,char **argv)
     }
     verifyMenuBar();
     verifyCompactShortcuts("shared");
+    verifyCompleteShortcutInk("shared");
     app.setStyle(new ::SharpMenuStyle(QStyleFactory::create("Fusion")));
     for(const auto direction:{Qt::LeftToRight,Qt::RightToLeft}) {
         // FM uses exclusively context/direct popup semantics by construction
@@ -251,6 +328,7 @@ int main(int argc,char **argv)
         verifyDirectPopup(Keys::ExplicitTab,false,true,direction);
     }
     verifyCompactShortcuts("myfm");
+    verifyCompleteShortcutInk("myfm");
     fprintf(stderr,"SMALLTHINGZ_QT_SHARED_MENU_COLUMNS_PASS\n");
     qInfo("SMALLTHINGZ_QT_SHARED_MENU_COLUMNS_PASS");
 }
