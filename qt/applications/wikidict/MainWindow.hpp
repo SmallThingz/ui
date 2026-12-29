@@ -7,7 +7,6 @@
 
 namespace smallthingz { class DesktopUi; class Pane; }
 class QLineEdit;
-class QComboBox;
 class QListWidget;
 class QTextBrowser;
 class QSplitter;
@@ -24,7 +23,7 @@ private:
     void chooseRoot();
     void load(QString root, QString language, QString word = {});
     void search(bool more = false);
-    void open(QString title = {}, bool visit = true);
+    void open(QString title = {}, bool visit = true, QString language = {});
     void render();
     void showLearningDialog(int);
     void openSavedWord(SavedWord);
@@ -38,12 +37,11 @@ private:
     QString root_;
     QJsonObject currentEntry_;
     SavedWord current_;
-    QStringList visits_;
+    QVector<QPair<QString, QString>> visits_;
     int visit_ = -1;
     QSet<int> folded_;
     bool loading_ = false;
     QSplitter *split_;
-    QComboBox *language_;
     QLineEdit *search_;
     QListWidget *results_;
     QTextBrowser *reader_;

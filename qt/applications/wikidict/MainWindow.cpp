@@ -8,6 +8,32 @@
 
 using namespace smallthingz;
 
+class WordDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const auto language = index.data(Qt::UserRole + 1).toString();
+        const auto &fm = opt.fontMetrics;
+        const int gap = fm.horizontalAdvance("  ");
+        auto bounds = opt.rect.adjusted(gap / 2, 0, -gap / 2, 0);
+        const int width = qMin(bounds.width() * 2 / 5, fm.horizontalAdvance(language));
+        opt.text = fm.elidedText(opt.text, Qt::ElideRight, qMax(0, bounds.width() - width - gap));
+        opt.direction = Qt::LeftToRight;
+        const auto *style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, p, opt.widget);
+        p->save();
+        const bool selected = opt.state & QStyle::State_Selected;
+        p->setPen(opt.palette.color(selected ? QPalette::HighlightedText : QPalette::Text));
+        if (!selected) p->setOpacity(0.72);
+        p->setFont(opt.font);
+        p->drawText(bounds, Qt::AlignAbsolute | Qt::AlignRight | Qt::AlignVCenter,
+                    fm.elidedText(language, Qt::ElideRight, width));
+        p->restore();
+    }
+};
+
 static QJsonObject json(const QByteArray &data) { return QJsonDocument::fromJson(data).object(); }
 static QJsonObject entry(const QByteArray &data) { return json(data)["entries"].toArray().at(0).toObject(); }
 static QString textOf(const QJsonObject &block) { return block["spans"].toArray().at(0)["text"].toString(); }
@@ -39,6 +65,7 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     resize(1080, 720);
     auto *bar = addToolBar(tr("Dictionary"));
     bar->setMovable(false);
+    bar->setIconSize(QSize(18,18));
     bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     auto command = [&](QString label, QString icon, QStyle::StandardPixmap fallback, QKeySequence key, auto fn) {
         auto *action = bar->addAction(systemIcon(*this, icon, fallback), label, this, fn);
@@ -46,12 +73,9 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
         return action;
     };
     library_ = command(tr("Library"), "folder", QStyle::SP_DirOpenIcon, QKeySequence::Open, [this]{ chooseRoot(); });
-    auto *primary = qobject_cast<QToolButton *>(bar->widgetForAction(library_));
-    primary->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    primary->setProperty("smallthingzPrimary", true);
     bar->addSeparator();
-    back_ = command(tr("Back"), "go-previous", QStyle::SP_ArrowBack, QKeySequence::Back, [this]{ open(visits_.at(--visit_), false); });
-    forward_ = command(tr("Forward"), "go-next", QStyle::SP_ArrowForward, QKeySequence::Forward, [this]{ open(visits_.at(++visit_), false); });
+    back_ = command(tr("Back"), "go-previous", QStyle::SP_ArrowBack, QKeySequence::Back, [this]{ auto item = visits_.at(--visit_); open(item.first, false, item.second); });
+    forward_ = command(tr("Forward"), "go-next", QStyle::SP_ArrowForward, QKeySequence::Forward, [this]{ auto item = visits_.at(++visit_); open(item.first, false, item.second); });
     random_ = command(tr("Random word"), "view-refresh", QStyle::SP_BrowserReload, QKeySequence("Ctrl+R"), [this]{
         if (learning_.settings().randomPool == "all") return open();
         auto words = learningPool();
@@ -66,25 +90,21 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     actionsFor(*this)(nullptr, tr("Search"), QKeySequence::Find, [this]{ search_->setFocus(); search_->selectAll(); });
     bar->addSeparator();
     command(tr("History"), "clock", QStyle::SP_FileDialogDetailedView, QKeySequence("Ctrl+H"), [this]{ showLearningDialog(0); });
-    auto *saved = command(tr("Bookmarks"), "bookmarks", QStyle::SP_DirLinkIcon, QKeySequence("Ctrl+B"), [this]{ showLearningDialog(1); });
-    qobject_cast<QToolButton *>(bar->widgetForAction(saved))->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    auto *learn = command(tr("Learn"), "view-grid", QStyle::SP_FileDialogListView, QKeySequence("Ctrl+L"), [this]{ showLearningDialog(2); });
-    qobject_cast<QToolButton *>(bar->widgetForAction(learn))->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    command(tr("Bookmarks"), "bookmarks", QStyle::SP_DirLinkIcon, QKeySequence("Ctrl+B"), [this]{ showLearningDialog(1); });
+    command(tr("Learn"), "view-grid", QStyle::SP_FileDialogListView, QKeySequence("Ctrl+L"), [this]{ showLearningDialog(2); });
     command(tr("Settings"), "preferences-system", QStyle::SP_FileDialogInfoView, QKeySequence("Ctrl+,"), [this]{ showLearningDialog(3); });
 
     split_ = new QSplitter;
     split_->setChildrenCollapsible(false);
     setCentralWidget(split_);
     results_ = new QListWidget;
+    results_->setItemDelegate(new WordDelegate(results_));
     results_->setUniformItemSizes(true);
     results_->setSpacing(spacing(*this) / 2);
     results_->setMinimumWidth(fontMetrics().horizontalAdvance("Dictionary language"));
     results_->setFrameShape(QFrame::NoFrame);
     results_->viewport()->setAutoFillBackground(false);
     auto *side = new Pane(tr("Words"), results_, split_);
-    language_ = new QComboBox;
-    language_->setAccessibleName(tr("Dictionary language"));
-    side->header()->addWidget(language_);
     count_ = new QLabel;
     side->box()->addWidget(count_);
     more_ = new QPushButton(tr("Show more"));
@@ -99,13 +119,16 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
         learning_.toggleBookmark(current_);
         updateActions();
     });
-    save->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    save->setAutoRaise(true);
+    save->setIconSize(bar->iconSize());
+    bookmark_->setIcon(systemIcon(*this, "bookmarks", QStyle::SP_DialogSaveButton));
     bookmark_->setCheckable(true);
     save->setDefaultAction(bookmark_);
     page_->header()->addWidget(save);
     for (int step : {-1, 1}) {
         auto *zoom = new IconButton(step > 0 ? tr("Larger text") : tr("Smaller text"),
             step > 0 ? "list-add" : "list-remove", step > 0 ? QStyle::SP_ArrowUp : QStyle::SP_ArrowDown);
+        zoom->setIconSize(bar->iconSize());
         zoom->setShortcut(step > 0 ? QKeySequence::ZoomIn : QKeySequence::ZoomOut);
         connect(zoom, &QToolButton::clicked, this, [this, step]{
             if (reader_->font().pointSize() + step >= 8 && reader_->font().pointSize() + step <= 32) reader_->zoomIn(step);
@@ -120,11 +143,12 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     connect(timer, &QTimer::timeout, this, [this]{ search(); });
     connect(search_, &QLineEdit::returnPressed, this, [this,timer]{
         timer->stop(); search();
-        if (results_->count()) open(results_->item(0)->text());
+        if (results_->count()) results_->setCurrentRow(0);
     });
-    connect(results_, &QListWidget::currentTextChanged, this, [this](QString word){ if (!word.isEmpty()) open(word); });
+    connect(results_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item){
+        if (item) open(item->data(Qt::UserRole).toString(), true, item->data(Qt::UserRole+1).toString());
+    });
     connect(more_, &QPushButton::clicked, this, [this]{ search(true); });
-    connect(language_, &QComboBox::activated, this, [this]{ load(root_, language_->currentText()); });
     connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url){
         if (url.scheme() == "library") return chooseRoot();
         if (url.scheme() != "section") return;
@@ -157,20 +181,18 @@ void MainWindow::chooseRoot() {
     if (loading_) return;
     LibraryDialog dialog(this, root_);
     dialog.exec();
-    if (dialog.libraryChanged() || dialog.originalRootChanged()) load(dialog.selectedRoot(), language_->currentText());
+    if (dialog.libraryChanged() || dialog.originalRootChanged()) load(dialog.selectedRoot(), {});
 }
 
 void MainWindow::updateActions() {
     library_->setEnabled(!loading_);
     search_->setEnabled(bool(api_));
-    language_->setVisible(language_->count() > 0);
-    language_->setEnabled(bool(api_));
     random_->setEnabled(bool(api_));
     back_->setEnabled(visit_ > 0);
     forward_->setEnabled(visit_ + 1 < visits_.size());
     bookmark_->setEnabled(!currentEntry_.isEmpty());
     bookmark_->setChecked(learning_.isBookmarked(current_.key));
-    bookmark_->setText(bookmark_->isChecked() ? tr("★ Saved") : tr("☆ Save"));
+    bookmark_->setText(bookmark_->isChecked() ? tr("Remove bookmark") : tr("Save word"));
 }
 
 void MainWindow::load(QString root, QString language, QString word) {
@@ -183,7 +205,6 @@ void MainWindow::load(QString root, QString language, QString word) {
     sampleWords_.clear();
     currentEntry_ = {};
     current_ = {};
-    language_->clear();
     search_->clear();
     results_->clear();
     more_->hide();
@@ -194,45 +215,41 @@ void MainWindow::load(QString root, QString language, QString word) {
 
     struct Dataset {
         std::shared_ptr<DictApi> api;
-        QStringList languages;
         QString error;
         QVector<SavedWord> sample;
     };
     auto *watch = new QFutureWatcher<Dataset>(this);
-    connect(watch, &QFutureWatcherBase::finished, this, [this,watch,word]{
+    connect(watch, &QFutureWatcherBase::finished, this, [this,watch,word,language]{
         watch->deleteLater();
         auto data = watch->result();
         loading_ = false;
         api_ = data.api;
         sampleWords_ = std::move(data.sample);
-        language_->addItems(data.languages);
         updateActions();
         if (!api_) {
-            reader_->setHtml(data.error.isEmpty()
-                ? tr("<h1>Add a dictionary</h1><p>Open the library to download a dictionary or import a WikiBlob file.</p><p><a href='library:open'>Open library</a></p>")
-                : data.error.toHtmlEscaped());
+            reader_->setHtml(tr("<a href='library:open'>Open library</a>"));
+            if (!data.error.isEmpty()) statusBar()->showMessage(data.error, 5000);
+            else if (!QCoreApplication::arguments().contains("--smoke"))
+                QTimer::singleShot(0, this, &MainWindow::chooseRoot);
             return;
         }
-        language_->setCurrentText(api_->language());
         QSettings prefs;
         prefs.setValue("reader/root", root_);
-        prefs.setValue("reader/language", api_->language());
         prefs.remove("reader/word");
         search();
         search_->setFocus();
-        reader_->setPlainText(tr("Select a word or type in the search field."));
-        if (!word.isEmpty()) open(word);
+        reader_->setPlainText(tr("Search words"));
+        if (!word.isEmpty()) open(word, true, language);
         else if (results_->count()) results_->setCurrentRow(0);
     });
-    watch->setFuture(QtConcurrent::run([root = root_, language]{
+    watch->setFuture(QtConcurrent::run([root = root_]{
         Dataset data;
         try {
             LibraryStorage::recoverPendingMutation(root);
             if (!QDir(root + "/languages").exists()) return data;
             auto api = std::make_shared<DictApi>(root);
-            data.languages = json(api->languages())["languages"].toVariant().toStringList();
-            if (data.languages.isEmpty()) return data;
-            api->select(data.languages.contains(language) ? language : data.languages.first(), "language");
+            if (json(api->languages())["languages"].toArray().isEmpty()) return data;
+            api->select({}, "library");
             data.api = api;
             const auto edition = LibraryStorage::editionIdentity(root);
             QSet<QString> seen;
@@ -252,7 +269,14 @@ void MainWindow::search(bool more) {
         const QSignalBlocker block(results_);
         if (!more) results_->clear();
         auto response = json(api_->search(search_->text().trimmed(), 100, results_->count()));
-        for (const QJsonValue match : response["matches"].toArray()) results_->addItem(match["title"].toString());
+        for (const QJsonValue match : response["matches"].toArray()) {
+            const auto title = match["title"].toString();
+            const auto language = match["language"].toString();
+            auto *item = new QListWidgetItem(title, results_);
+            item->setData(Qt::UserRole, title);
+            item->setData(Qt::UserRole+1, language);
+            item->setData(Qt::AccessibleTextRole, title + ", " + language);
+        }
         more_->setVisible(response["has_more"].toBool());
         auto total = response["total_matches"].toInteger();
         count_->setText(total ? tr("%L1 matches").arg(total) : tr("No matches"));
@@ -261,31 +285,38 @@ void MainWindow::search(bool more) {
 
 void MainWindow::openSavedWord(SavedWord word) {
     if (loading_) return;
-    if (!api_ || api_->language() != word.language || root_ != word.originRoot)
+    if (!api_ || root_ != word.originRoot)
         load(word.originRoot, word.language, word.title);
-    else open(word.title);
+    else open(word.title, true, word.language);
 }
 
-void MainWindow::open(QString title, bool visit) {
+void MainWindow::open(QString title, bool visit, QString language) {
     if (!api_) return;
     try {
-        auto next = entry(title.isEmpty() ? api_->random() : api_->lookup(title));
+        const auto entries = json(title.isEmpty() ? api_->random() : api_->lookup(title))["entries"].toArray();
+        auto next = entries.at(0).toObject();
+        for (const QJsonValue item : entries) if (item["language"].toString() == language) { next = item.toObject(); break; }
         if (next.isEmpty()) {
             statusBar()->showMessage(tr("Word not found"), 3000);
             return;
         }
         currentEntry_ = next;
         current_ = savedWordForOrigin(next, root_, LibraryStorage::editionIdentity(root_));
-        if (visit && visits_.value(visit_) != current_.title) {
+        const auto location = qMakePair(current_.title, current_.language);
+        if (visit && visits_.value(visit_) != location) {
             visits_.resize(++visit_);
-            visits_.append(current_.title);
+            visits_.append(location);
         }
         QSettings().setValue("reader/word", current_.title);
+        QSettings().setValue("reader/language", current_.language);
         learning_.record(current_);
         updateActions();
         const QSignalBlocker block(results_);
         auto matches = results_->findItems(current_.title, Qt::MatchExactly | Qt::MatchCaseSensitive);
-        results_->setCurrentItem(matches.value(0));
+        QListWidgetItem *selected = nullptr;
+        for (auto *item : matches)
+            if (item->data(Qt::UserRole + 1).toString() == current_.language) { selected = item; break; }
+        results_->setCurrentItem(selected);
         page_->setTitle(current_.language);
         resetFolding();
         reader_->verticalScrollBar()->setValue(0);
@@ -353,11 +384,13 @@ void MainWindow::showLearningDialog(int tab) {
 
     auto makeWordList = [&](const QVector<SavedWord> &words) {
         auto *list = new QListWidget(tabs);
+        list->setItemDelegate(new WordDelegate(list));
         for (const SavedWord &word : words) {
             const QString origin = word.originEdition.isEmpty() ? QStringLiteral("Unknown edition") : word.originEdition;
-            auto *item = new QListWidgetItem(QStringLiteral("%1 · %2 · %3\n%4").arg(word.title, word.language, origin, word.clue), list);
+            auto *item = new QListWidgetItem(word.title, list);
             item->setData(Qt::UserRole, word.key);
-            item->setToolTip(word.originRoot.isEmpty() ? QStringLiteral("Original dictionary unknown") : QDir::toNativeSeparators(word.originRoot));
+            item->setData(Qt::UserRole + 1, word.language);
+            item->setToolTip(origin + "\n" + word.clue + "\n" + (word.originRoot.isEmpty() ? QStringLiteral("Original dictionary unknown") : QDir::toNativeSeparators(word.originRoot)));
         }
         return list;
     };
@@ -632,7 +665,7 @@ void MainWindow::showLearningDialog(int tab) {
             scrambleWord = {};
             scrambleAnswered = false;
             scrambled->setText(QStringLiteral("No longer words yet"));
-            scrambleClue->setText(QStringLiteral("Open or save a word with at least three letters."));
+            scrambleClue->setText(QStringLiteral("Save a longer word."));
             scrambleInput->clear();
             scrambleInput->setEnabled(false);
             scrambleResult->clear();
@@ -722,7 +755,7 @@ void MainWindow::showLearningDialog(int tab) {
     connect(collapseEtymology, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setCollapseEtymology(value); resetFolding(); });
     connect(theme, &QComboBox::currentIndexChanged, &dialog, [&, theme](int) { learning_.setTheme(theme->currentData().toString()); applyTheme(); });
     connect(resetStudy, &QPushButton::clicked, &dialog, [&] {
-        if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Remove all correct and incorrect answer counts?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) learning_.clearStudy();
+        if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Clear all scores?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) learning_.clearStudy();
     });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);

@@ -92,6 +92,10 @@ QIcon symbol(const QString &name)
     } else if (name=="edit-undo") {
         line(8,4,3,9); s.lineTo(8,14); line(3,9,14,9);
         s.cubicTo(23,9,23,20,14,20); s.lineTo(10,20);
+    } else if (name=="bookmarks") {
+        line(5,21,5,4); s.lineTo(19,4); s.lineTo(19,21); s.lineTo(12,16); s.closeSubpath();
+    } else if (name=="go-next") {
+        line(14,5,21,12); s.lineTo(14,19); line(21,12,3,12);
     } else if (name=="go-previous") {
         line(10,5,3,12); s.lineTo(10,19); line(3,12,21,12);
     } else if (name=="list-add" || name=="list-remove") {

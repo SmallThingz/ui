@@ -5,7 +5,7 @@ Open the repository root in Android Studio. Select JDK 21 for Gradle, install An
 This project builds an Android library. Run an app that uses it to see the controls.
 
 ```sh
-./gradlew assembleDebug testDebugUnitTest
+./gradlew -PuiApplications=all assembleDebug testDebugUnitTest
 ```
 
 Find the AAR in `build/outputs/aar/` and test results in `build/reports/tests/testDebugUnitTest/index.html`.
@@ -27,7 +27,7 @@ dependencies { implementation(project(":native-ui")) }
 
 ## Screen
 
-Use `@style/ReverbHostTheme` for the activity. In `app/build.gradle`, add `apply from: project(':native-ui').file('gradle/native-screen.gradle')` to check screen hosts, color literals and custom highlights during builds.
+Use `NativeDefaultLightHostTheme` in values and `NativeDefaultAmoledHostTheme` in values-night. In `app/build.gradle`, add `apply from: project(':native-ui').file('gradle/native-screen.gradle')` to check screen hosts, color literals and custom highlights during builds.
 
 ```kotlin
 import smallthingz.ui.components.*
@@ -70,3 +70,39 @@ fun LinearLayout.addPreferences(alerts: String, list: String, grid: String): Aut
 ```
 
 Keep the returned handle and call `close()` in `onDestroyView()` or `onDestroy()`. The example keeps state for one view lifetime. Store accepted values in your app to restore them after rotation. See [control bindings](reference-guide.md#control-bindings).
+
+## One owner for a native screen
+
+Start with `smallthingz.ui.common.ScreenControls`. It resolves the palette,
+sets the window and page backgrounds, and owns controls and dropdowns.
+Use the theme selector for System, Light and Dark. It adapts to the available
+width. Avoid building another mode switch or supplying separate text colors.
+
+```kotlin
+private var controls: ScreenControls? = null
+
+fun showSettings() {
+    controls?.close()
+    val ui = ScreenControls(this, readMode())
+    controls = ui
+    val selector = ui.themeSelector(::readMode) { accepted ->
+        saveMode(accepted)
+        window.decorView.post { if (!isDestroyed) showSettings() }
+    }
+    val root = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(selector)
+        addView(ui.group(ui.toggle("History", historyEnabled, ::setHistory)))
+    }
+    ui.install(root)
+}
+
+override fun onDestroy() {
+    controls?.close()
+    super.onDestroy()
+}
+```
+
+Read and save `NativeThemeMode` synchronously. Use `text` for labels, `field`
+for input, `row` for lists, `action` for toolbar icons, `button` for commands
+and `segments` for other choices. For articles pass `singleLine = false`.
