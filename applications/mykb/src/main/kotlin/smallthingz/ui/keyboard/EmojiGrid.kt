@@ -89,6 +89,12 @@ internal fun emojiGrid(ui:Ui,barHeight:Int,bodyHeight:Int,commit:(String)->Unit,
     bar.addView(clear,ctx.dp(36),-1)
     clear.setOnClickListener {update("");search(false)}
     key("Delete"){if(keyboard.visibility==View.VISIBLE)update(query.dropLast(1)) else delete()}
+    keyboard.searchKeys(ui,rowHeight,{query},::update){search(false)}
+    return root
+}
+
+internal fun LinearLayout.searchKeys(ui:Ui,rowHeight:Int,value:()->String,update:(String)->Unit,done:()->Unit) {
+    val ctx=ui.ctx
     fun LinearLayout.add(name:String,weight:Float=1f,action:()->Unit){
         addView(Face(ui,name,function=name.length>1).apply {setOnClickListener {action()}},LinearLayout.LayoutParams(0,-1,weight))
     }
@@ -96,13 +102,12 @@ internal fun emojiGrid(ui:Ui,barHeight:Int,bodyHeight:Int,commit:(String)->Unit,
         val line=LinearLayout(ctx)
         val pad=(10-letters.length)*.5f
         if(pad>0)line.addView(Space(ctx),LinearLayout.LayoutParams(0,-1,pad))
-        for(c in letters)line.add(c.toString()){if(query.length<48)update(query+c)}
+        for(c in letters)line.add(c.toString()){if(value().length<48)update(value()+c)}
         if(pad>0)line.addView(Space(ctx),LinearLayout.LayoutParams(0,-1,pad))
-        keyboard.addView(line,-1,rowHeight)
+        addView(line,-1,rowHeight)
     }
-    keyboard.addView(LinearLayout(ctx).apply {
-        add("Space",5f){if(query.isNotEmpty() && !query.endsWith(' '))update(query+" ")}
-        add("Done",1.5f){search(false)}
+    addView(LinearLayout(ctx).apply {
+        add("Space",5f){if(value().isNotEmpty() && !value().endsWith(' '))update(value()+" ")}
+        add("Done",1.5f){done()}
     },-1,rowHeight)
-    return root
 }
