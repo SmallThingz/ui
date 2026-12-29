@@ -14,15 +14,17 @@
 // presentation and borrows the row view until the next synchronous sync.
 class HistoryGraph final : public QAbstractScrollArea {
     std::unique_ptr<void,decltype(&history_graph_free)> graph{history_graph_new(),history_graph_free};
-    HistoryGraphView view{nullptr,0,-1,-1,0,0,0};
+    HistoryGraphView view{nullptr,0,-1,-1,0,0};
     QPointer<QObject> owner;
     quint64 epoch=0;
+#ifdef MYTED_QA_FIXTURES
     int lastRows=0,lastEdges=0,lastCrossing=0;
+    quint64 refreshes=0,paints=0;
+#endif
     int rowHeight=29,labelWidth=0;
     bool dark=true;
     struct Glyphs {QRawFont raw;std::array<quint32,128> index{};std::array<QPointF,128> advance{};bool ready=false;qreal baseline=0;};
     std::array<Glyphs,2> glyphs;
-    quint64 refreshes=0,paints=0;
     static constexpr int laneWidth=20,left=16,top=18;
     QPointF point(int i) const {return {qreal(left)+qreal(view.rows[size_t(i)].lane)*laneWidth,qreal(top)+qreal(i)*rowHeight};}
     qreal labelX()const{return 18.+qreal(view.lanes)*laneWidth;}
@@ -72,7 +74,9 @@ protected:
     void resizeEvent(QResizeEvent* event)override{QAbstractScrollArea::resizeEvent(event);ranges();}
     void scrollContentsBy(int dx,int dy)override{viewport()->scroll(dx,dy);}
     void paintEvent(QPaintEvent* event)override{
+#ifdef MYTED_QA_FIXTURES
         ++paints;lastRows=lastEdges=lastCrossing=0;
+#endif
         QPainter p(viewport());p.setClipRegion(event->region());p.fillRect(event->rect(),palette().base());if(!view.count)return;
         const QPointF origin(horizontalScrollBar()->value(),verticalScrollBar()->value());const QRectF exposed=QRectF(event->rect()).translated(origin).adjusted(-2,-2,2,2);
         p.translate(-origin);p.setRenderHint(QPainter::Antialiasing);
@@ -81,11 +85,18 @@ protected:
         QPainterPath path;
         auto draw=[&](int i){const int parent=view.rows[size_t(i)].parent;if(parent<0)return;const auto a=point(parent),b=point(i);
             if(qMin(a.x(),b.x())>exposed.right()||qMax(a.x(),b.x())<exposed.left()||a.y()>exposed.bottom()||b.y()<exposed.top())return;
-            ++lastEdges;if(a.y()<exposed.top()&&b.y()>exposed.bottom())++lastCrossing;if(a.x()==b.x())p.drawLine(a,b);else{path.clear();path.moveTo(a);path.cubicTo(a.x(),b.y()-12,b.x(),a.y()+12,b.x(),b.y());p.drawPath(path);}
+#ifdef MYTED_QA_FIXTURES
+            ++lastEdges;if(a.y()<exposed.top()&&b.y()>exposed.bottom())++lastCrossing;
+#endif
+            if(a.x()==b.x())p.drawLine(a,b);else{path.clear();path.moveTo(a);path.cubicTo(a.x(),b.y()-12,b.x(),a.y()+12,b.x(),b.y());p.drawPath(path);}
         };
         history_graph_visit(graph.get(),first,last,&draw,[](void *context,int i){(*static_cast<decltype(draw)*>(context))(i);});
         p.setPen(Qt::NoPen);const QBrush regular=palette().midlight(),active=palette().highlight();
-        for(int i=first;i<=last;++i){++lastRows;auto pt=point(i);if(pt.x()+8>=exposed.left()&&pt.x()-8<=exposed.right()){
+        for(int i=first;i<=last;++i){
+#ifdef MYTED_QA_FIXTURES
+            ++lastRows;
+#endif
+            auto pt=point(i);if(pt.x()+8>=exposed.left()&&pt.x()-8<=exposed.right()){
             p.setBrush(i==view.current?active:regular);p.translate(pt);p.drawPath(marker(i));p.translate(-pt);
         }}
         if(labelX()+labelWidth>=exposed.left()&&labelX()<=exposed.right()){
@@ -109,7 +120,9 @@ public:
         view=history_graph_sync(graph.get(),history,owner!=source||epoch!=generation);
         const bool reset=view.flags&GraphReset,appended=view.flags&GraphAppended;
         if(!(view.flags&GraphChanged)&&!style)return;
+#ifdef MYTED_QA_FIXTURES
         ++refreshes;
+#endif
         if(reset){owner=source;epoch=generation;}
         dark=isDark;const bool fontChanged=font()!=f;if(fontChanged)setFont(f);if(palette()!=colors)setPalette(colors);
         if(reset||fontChanged)prepareGlyphs();
@@ -120,11 +133,13 @@ public:
         const int i=qRound((pos.y()-top)/rowHeight);if(i<0||size_t(i)>=view.count)return -1;
         auto f=rowFont(i);if(labelRect(i,label(i),f).contains(pos)||marker(i).contains(pos-point(i)))return i;return -1;
     }
+#ifdef MYTED_QA_FIXTURES
     size_t count()const{return view.count;}int activeRevision()const{return view.current;}int savedRevision()const{return view.saved;}
-    quint64 rowsImported()const{return view.imported;}quint64 refreshCount()const{return refreshes;}quint64 paintCount()const{return paints;}int paintedRows()const{return lastRows;}int paintedEdges()const{return lastEdges;}int crossingEdges()const{return lastCrossing;}
+    quint64 rowsImported()const{return history_graph_qa_imported(graph.get());}quint64 refreshCount()const{return refreshes;}quint64 paintCount()const{return paints;}int paintedRows()const{return lastRows;}int paintedEdges()const{return lastEdges;}int crossingEdges()const{return lastCrossing;}
     QPointF viewportPoint(int i)const{return point(i)-QPointF(horizontalScrollBar()->value(),verticalScrollBar()->value());}
     int parentRow(int i)const{return view.rows[size_t(i)].parent;}
     QPointF worldPoint(int i)const{return point(i);}
     QString rowLabel(int i)const{return label(i);}
     qreal labelsLeft()const{return labelX();}
+#endif
 };

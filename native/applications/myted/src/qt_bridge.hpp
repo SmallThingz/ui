@@ -117,13 +117,17 @@ bool history_load(void *, const char *);
 char *history_export(void *, const int *, size_t);
 struct HistoryGraphRow {int parent,lane; unsigned char time[8],hasChild,padding[3];};
 static_assert(sizeof(HistoryGraphRow)==20);
-struct HistoryGraphView {const HistoryGraphRow *rows; size_t count; int current,saved,lanes; unsigned flags; uint64_t imported;};
+struct HistoryGraphView {const HistoryGraphRow *rows; size_t count; int current,saved,lanes; unsigned flags;};
+static_assert(sizeof(HistoryGraphView)==sizeof(void*)+sizeof(size_t)+4*sizeof(int));
 struct HistoryGraphLabel {char bytes[32]; size_t len;};
 enum HistoryGraphFlag : unsigned {GraphReset=1,GraphAppended=2,GraphChanged=4};
 void *history_graph_new();
 void history_graph_free(void *);
 HistoryGraphView history_graph_sync(void *,const void *,bool);
 HistoryGraphView history_graph_clear(void *);
+#ifdef MYTED_QA_FIXTURES
+uint64_t history_graph_qa_imported(const void *);
+#endif
 void history_graph_visit(const void *,int,int,void *,void (*)(void *,int));
 HistoryGraphLabel history_graph_label(const void *,size_t);
 struct HistoryJump {const ushort *data; size_t offset, removed, inserted; char *state;};

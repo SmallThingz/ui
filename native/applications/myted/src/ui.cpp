@@ -88,7 +88,9 @@ public:
     bool retired() const{return !owner||!owner->ownsRenameField(this);}
 };
 class Window : public QMainWindow {
+#ifdef MYTED_QA_FIXTURES
     friend class QtChecks;
+#endif
     QStackedWidget *stack = new QStackedWidget;
     struct Doc {
         Editor *editor;
@@ -559,7 +561,11 @@ class Window : public QMainWindow {
     // Keep native dialog margins and control sizes. The close prompt used
     // to fix all four buttons to 76x28 and elide the filename before the
     // actual font/style had a chance to lay it out.
+#ifdef MYTED_QA_FIXTURES
     int confirmClose(bool preview = false, int testAnswer = 0) {
+#else
+    int confirmClose() {
+#endif
         QDialog dialog(this);
         dialog.setObjectName("closeDocumentDialog");
         dialog.setWindowTitle("Close document");
@@ -586,11 +592,14 @@ class Window : public QMainWindow {
                           std::pair{discard,int(QMessageBox::Discard)},
                           std::pair{keep,Keep},std::pair{save,int(QMessageBox::Save)}}) {
             connect(pair.first,&QPushButton::clicked,&dialog,[&dialog,pair]{dialog.done(pair.second);});
+#ifdef MYTED_QA_FIXTURES
             if(testAnswer==pair.second)QTimer::singleShot(0,pair.first,&QPushButton::click);
+#endif
         }
         layout->addWidget(buttons);
         dialog.adjustSize();
         save->setFocus();
+#ifdef MYTED_QA_FIXTURES
         if (preview) {
             dialog.show();
             QApplication::processEvents();
@@ -603,6 +612,7 @@ class Window : public QMainWindow {
             if(!screenshot.isEmpty())dialog.grab().save(screenshot);
             return fits?1:0;
         }
+#endif
         return dialog.exec();
     }
     int chooseClosedBuffer(const QJsonArray &rows) {
@@ -706,10 +716,18 @@ class Window : public QMainWindow {
         });
         connect(field, &QLineEdit::editingFinished, field, dismiss);
     }
+#ifdef MYTED_QA_FIXTURES
     void closeDoc(int testAnswer = 0) {
+#else
+    void closeDoc() {
+#endif
         bool keep = false;
         if (current().editor->document()->isModified()) {
+#ifdef MYTED_QA_FIXTURES
             auto answer = confirmClose(false, testAnswer);
+#else
+            auto answer = confirmClose();
+#endif
             if (answer != Keep && answer != QMessageBox::Save && answer != QMessageBox::Discard)
                 return;
             if (answer == QMessageBox::Save && !save())
@@ -769,8 +787,10 @@ class Window : public QMainWindow {
         auto callback = [](void *ctx, quint64 done, quint64 total) -> bool {
             auto *state=static_cast<Progress*>(ctx);
             if(!state->dialog||!state->active())return false;
+#ifdef MYTED_QA_FIXTURES
             if (qEnvironmentVariableIsSet("MYTED_LARGE_SMOKE"))
                 return true;
+#endif
             state->dialog->setValue(total ? int(100.0 * done / total) : 0);
             if(!state->dialog||!state->active())return false;
             QApplication::processEvents();
@@ -1647,8 +1667,10 @@ protected:
 static QIcon launcherIcon() {
     return QIcon::fromTheme("myted", QIcon(":/myted.svg"));
 }
+#ifdef MYTED_QA_FIXTURES
 #include "../tests/qt_checks.hpp"
 #include "../tests/live_highlight.hpp"
+#endif
 static void initIconResource() {
     Q_INIT_RESOURCE(myted);
 }
@@ -1660,6 +1682,7 @@ extern "C" int run_ui(int argc, char **argv) {
     app.setDesktopFileName("myted");
     initIconResource();
     app.setWindowIcon(launcherIcon());
+#ifdef MYTED_QA_FIXTURES
     if (qEnvironmentVariableIsSet("MYTED_SMOKE"))
         return smoke();
     if (qEnvironmentVariableIsSet("MYTED_BENCH"))
@@ -1676,6 +1699,7 @@ extern "C" int run_ui(int argc, char **argv) {
        (qEnvironmentVariable("MYTED_PRIVATE_NATIVE_DELETE")!="1"||
         !QGuiApplication::platformName().startsWith("wayland")||
         !qEnvironmentVariableIsSet("WAYLAND_DISPLAY")||QFileInfo::exists("/home/a")))return 168;
+#endif
     auto lockPath = QString::fromUtf8(take(instance_lock_path()));
     if (lockPath.isEmpty()) {
         QMessageBox::warning(nullptr, "MyTed", "Cannot access the recovery directory.");
@@ -1690,8 +1714,10 @@ extern "C" int run_ui(int argc, char **argv) {
         QMessageBox::warning(nullptr, "MyTed", "Unable to contact the running editor.");
         return 2;
     }
+#ifdef MYTED_QA_FIXTURES
     if (auto test = runWindowChecks(app))
         return *test;
+#endif
     Window w;
     int fd = -1;
     std::unique_ptr<void, decltype(&instance_free)> server(instance_bind(&fd), instance_free);
@@ -1716,11 +1742,13 @@ extern "C" int run_ui(int argc, char **argv) {
     }
     w.openArguments(app.arguments().mid(1));
     w.show();
+#ifdef MYTED_QA_FIXTURES
     if (qEnvironmentVariableIsSet("MYTED_SCREENSHOT")) {
         QTimer::singleShot(100, &w, [&] {
             w.grab().save(qEnvironmentVariable("MYTED_SCREENSHOT"));
             app.quit();
         });
     }
+#endif
     return app.exec();
 }

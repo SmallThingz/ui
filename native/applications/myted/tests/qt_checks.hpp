@@ -7,8 +7,8 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QScopeGuard>
-// Compiled into the same binary as the desktop application. Tests are only
-// entered via explicit MYTED_* switches in an isolated state directory.
+// Compiled only into the separate optimized QA target. Tests are entered via
+// explicit MYTED_* switches in an isolated state directory.
 class QtChecks final : public Window {
 public:
     bool nativeFileDropSmoke(){

@@ -265,12 +265,13 @@ class Highlight : public QObject {
     }
 
 public:
+    bool viewportWindowed()const{return doc&&windowed();}
+#ifdef MYTED_QA_FIXTURES
     bool visualWorkPending()const{return deferredRefresh||deferredSlice||timer.isActive()||formatting.isActive();}
     bool visualTimerActive()const{return timer.isActive()||formatting.isActive();}
     // Native fixture observes accepted generation, not merely a timer or
     // Qt's inherited color on a newly inserted character.
     bool revisionStyled()const{return !pending&&formatGeneration==generation;}
-    bool viewportWindowed()const{return doc&&windowed();}
     int multiViewportUnits()const{
         int units=0;for(const auto &w:coveredMulti)units+=w.second-w.first;return units;
     }
@@ -302,6 +303,7 @@ public:
         OrdinaryWindow eof{0,20000};
         return eof.valid(0,requested,20000);
     }
+#endif
     void setPresented(bool show){
         if(presented==show)return;
         presented=show;
@@ -592,6 +594,7 @@ private:
         }));
     }
 public:
+#ifdef MYTED_QA_FIXTURES
     // Native fixture only: admit the actual ranged worker, then run a
     // synchronous edit/viewport sequence before its main-thread completion.
     bool verifyPendingViewportTransition(const std::function<bool()> &transition) {
@@ -652,4 +655,5 @@ public:
             dispatch();
         }
     }
+#endif
 };
