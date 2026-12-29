@@ -145,6 +145,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     removeButton_->hide();
 
     filter_ = new QLineEdit(this);
+    filter_->setInputMethodHints(Qt::ImhNoPredictiveText);
     filter_->setPlaceholderText(tr("Search dictionaries"));
     filter_->setAccessibleName(filter_->placeholderText());
     filter_->setClearButtonEnabled(true);
@@ -669,7 +670,7 @@ void LibraryDialog::saveSources() {
 void LibraryDialog::addSource() {
     bool ok = false;
     const QString text = QInputDialog::getText(this, QStringLiteral("Add catalogue source"),
-        QStringLiteral("HTTPS catalogue URL"), QLineEdit::Normal, QString(), &ok).trimmed();
+        QStringLiteral("HTTPS catalogue URL"), QLineEdit::Normal, QString(), &ok, Qt::WindowFlags(), Qt::ImhUrlCharactersOnly | Qt::ImhNoPredictiveText).trimmed();
     if (!ok || text.isEmpty()) return;
     const QUrl url(text, QUrl::StrictMode);
     if (!LibraryStorage::isHttpsUrl(url)) { finishOperation(QStringLiteral("Enter an HTTPS URL without credentials or a fragment."), true); return; }

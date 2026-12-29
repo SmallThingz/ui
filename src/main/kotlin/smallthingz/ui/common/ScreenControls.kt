@@ -1,6 +1,7 @@
 package smallthingz.ui.common
 
 import android.app.Activity
+import android.text.InputType
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
@@ -74,13 +75,14 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
             if (accessory != null) setAccessory(accessory)
         }
 
-    fun field(hint: String) = NativeTextField(activity, colors.pageControls).apply {
+    fun field(hint: String, suggestions: Boolean = true) = NativeTextField(activity, colors.pageControls).apply {
         setSingleLine(true)
+        if (!suggestions) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         setHint(hint)
         contentDescription = hint
     }
 
-    fun searchField(label: String, value: String) = field(label).apply {
+    fun searchField(label: String, value: String, suggestions: Boolean = true) = field(label, suggestions).apply {
         applyPalette(colors.pageControls.copy(raised = colors.surfaceContainerHighest))
         applyStyle(NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false,
             filled = true, endPaddingDp = 48f))

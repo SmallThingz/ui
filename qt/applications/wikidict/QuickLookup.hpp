@@ -52,6 +52,7 @@ public:
         setWindowFlag(Qt::WindowStaysOnTopHint);
         setWindowTitle(tr("Quick definition"));
         resize(440, 320);
+        input_->setInputMethodHints(Qt::ImhNoPredictiveText);
         input_->setPlaceholderText(tr("Search words"));
         input_->setClearButtonEnabled(true);
         matches_->setColumnCount(2);

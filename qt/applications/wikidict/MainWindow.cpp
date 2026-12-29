@@ -107,6 +107,7 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
         else openSavedWord(words.at(QRandomGenerator::global()->bounded(words.size())));
     });
     search_ = new QLineEdit;
+    search_->setInputMethodHints(Qt::ImhNoPredictiveText);
     search_->setPlaceholderText(tr("Search words"));
     search_->setClearButtonEnabled(true);
     search_->addAction(systemIcon(*this, "edit-find", QStyle::SP_FileDialogContentsView), QLineEdit::LeadingPosition);
@@ -811,6 +812,7 @@ void MainWindow::showLearningDialog(int tab) {
         }
     };
     auto *scrambleInput = new ScrambleAnswerEdit(scramblePage);
+    scrambleInput->setInputMethodHints(Qt::ImhNoPredictiveText);
     scrambleInput->setPlaceholderText(QStringLiteral("Type the word"));
     scrambleInput->setAccessibleName(QStringLiteral("Unscramble answer"));
     auto *scrambleResult = new QLabel(scramblePage);

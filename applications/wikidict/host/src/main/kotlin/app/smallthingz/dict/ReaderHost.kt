@@ -422,7 +422,7 @@ internal class ReaderHost(
             else body.line(ui.row(url, accessory = ui.action(Icon.Close, "Remove source", idle) { library.removeSource(url) }))
         }
         if (adding) {
-            val url = ui.field("HTTPS catalogue URL")
+            val url = ui.field("HTTPS catalogue URL", suggestions = false)
             url.setText(address)
             url.doAfterTextChanged { address = it.toString() }
             body.line(url, gap)
@@ -469,7 +469,7 @@ internal class ReaderHost(
             }
         }
         if (filtering) {
-            val input = ui.searchField("Find a language or pair", filter)
+            val input = ui.searchField("Find a language or pair", filter, suggestions = false)
             input.doAfterTextChanged { filter = it.toString(); show() }
             body.line(ui.clearableSearch(input) { filtering = false; draw(true) }, gap)
             input.post {
@@ -521,7 +521,7 @@ internal class ReaderHost(
         screen.onNearEnd(20, ::load)
         refresh()
         if (actions == null) return
-        val input = ui.searchField("Search words", query)
+        val input = ui.searchField("Search words", query, suggestions = false)
         actions.apply {
             setPadding(gap, 0, gap / 2, 0)
             flex(ui.clearableSearch(input, clearFirst = false) {
@@ -896,7 +896,7 @@ internal class ReaderHost(
                 }
                 2 -> {
                     header(scramble(word.title))
-                    val guess = ui.field("Answer")
+                    val guess = ui.field("Answer", suggestions = false)
                     body.line(guess, gap)
                     body.line(ui.action(Icon.Check, "Check") { answer(scrambleAnswerMatches(guess.text.toString(), word.title)) })
                 }
