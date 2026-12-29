@@ -22,6 +22,18 @@ inline QString qaFixtureRoot(){
     if(root.isEmpty()||root==QStringLiteral("/")||QFileInfo(root).ownerId()!=geteuid())return {};
     return root;
 }
+// All native QA fixtures and screenshots use the same owned project scratch
+// directory, independent of the executable's build/qa versus relocated layout.
+inline QString qaScratchRoot(){
+    const auto root=qaFixtureRoot();if(root.isEmpty())return {};
+    const QFileInfo scratch(root+QStringLiteral("/.tmp"));
+    if(!scratch.isDir()||scratch.isSymLink()||scratch.ownerId()!=geteuid()||scratch.canonicalFilePath()!=root+QStringLiteral("/.tmp"))return {};
+    return scratch.canonicalFilePath();
+}
+inline QString qaScratchPath(const QString&leaf){
+    const auto root=qaScratchRoot();if(root.isEmpty()||leaf.isEmpty()||leaf.contains('/')||leaf==QStringLiteral(".")||leaf==QStringLiteral(".."))return {};
+    return root+QStringLiteral("/")+leaf;
+}
 inline QString qaMockWorker(){
     const auto root=qaFixtureRoot(),fixture=qEnvironmentVariable("MYFM_TEST_CORE");
     if(root.isEmpty()||fixture.isEmpty())return {};

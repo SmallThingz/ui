@@ -206,7 +206,7 @@
      parent->removePrivatePreview(name,receipt);finish();return;
     }
     mtpTaskProgress(1,1);QPointer<Window> owner(this);finish();if(!owner||shuttingDown||!current())return;
-    if(archiveFile(dest)){archiveOrigins.insert(dest,origin);navigate(archiveRoot(dest));}
+    if(archiveFile(dest)){archiveOrigins.insert(dest,ArchiveOrigin{origin,locationDisplay(origin)});navigate(archiveRoot(dest));}
     else openLocalFiles({dest},false);
    },[finish](QString error){finish(std::move(error));},ticket,false,false,{},0,{},parent->identity());
   },false,admitted,QStringLiteral("Open device file"));
