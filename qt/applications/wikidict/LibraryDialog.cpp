@@ -2,7 +2,8 @@
 #include "DictApi.hpp"
 
 #include <QComboBox>
-#include <QDialogButtonBox>
+#include <QAbstractTableModel>
+#include <QPropertyAnimation>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
@@ -32,6 +33,46 @@
 #include <stdexcept>
 
 namespace {
+class CatalogModel final : public QAbstractTableModel {
+    QList<LibraryStorage::CatalogItem> items;
+    QList<int> rows;
+    QSet<QByteArray> hashes;
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+    int columnCount(const QModelIndex & = {}) const override { return 2; }
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : rows.size(); }
+    QVariant headerData(int column, Qt::Orientation orientation, int role) const override {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return {};
+        return column ? tr("Download") : tr("Dictionary");
+    }
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid() || index.row() >= rows.size()) return {};
+        const int i = rows[index.row()];
+        const auto &item = items[i];
+        if (role == Qt::UserRole) return i;
+        if (role == Qt::UserRole + 1) return hashes.contains(item.sha256);
+        if (role == Qt::ToolTipRole) return item.label;
+        if (role == Qt::DisplayRole) {
+            if (!index.column()) return item.label;
+            return hashes.contains(item.sha256) ? tr("Installed") : LibraryStorage::formatBytes(item.transferSize());
+        }
+        return {};
+    }
+    void filter(const QList<LibraryStorage::CatalogItem> &catalog, const QString &text,
+                const QList<LibraryStorage::Dictionary> &installed) {
+        beginResetModel();
+        items = catalog;
+        rows.clear();
+        hashes.clear();
+        for (const auto &d : installed) if (!d.sha256.isEmpty()) hashes.insert(d.sha256);
+        const auto terms = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (int i = 0; i < catalog.size(); ++i)
+            if (std::all_of(terms.begin(), terms.end(), [&](const auto &term) {
+                return catalog[i].label.contains(term, Qt::CaseInsensitive);
+            })) rows.append(i);
+        endResetModel();
+    }
+};
 const QTreeWidgetItem *selectedDictionary(const QTreeWidget *tree) {
     const auto selected = tree->selectedItems();
     return selected.size() == 1 ? selected.first() : nullptr;
@@ -104,7 +145,15 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     availableActions->addWidget(filter_, 1);
 
     layout->addLayout(availableActions);
-    available_ = dictionaryList(this, {QStringLiteral("Available to download"), QStringLiteral("Size"), QStringLiteral("Status")});
+    available_ = new QTreeView(this);
+    available_->setModel(new CatalogModel(available_));
+    available_->setRootIsDecorated(false);
+    available_->setAlternatingRowColors(true);
+    available_->setUniformRowHeights(true);
+    available_->header()->setStretchLastSection(false);
+    available_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    available_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    available_->header()->setResizeContentsPrecision(0);
     available_->setObjectName(QStringLiteral("availableDictionaries"));
     available_->setAccessibleName(QStringLiteral("Available dictionaries"));
     layout->addWidget(available_, 1);
@@ -163,7 +212,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     actions->addWidget(downloadButton_);
     layout->addLayout(actions);
     filter_->setFocus();
-    connect(available_, &QTreeWidget::itemDoubleClicked, this, [this] {
+    connect(available_, &QTreeView::doubleClicked, this, [this] {
         if (downloadButton_->isEnabled()) downloadSelected();
     });
     connect(chooseButton_, &QPushButton::clicked, this, &LibraryDialog::chooseRoot);
@@ -178,9 +227,9 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     connect(installed_, &QTreeWidget::itemSelectionChanged, this, [this] {
         removeButton_->setEnabled(!busy_ && selectedDictionary(installed_));
     });
-    connect(available_, &QTreeWidget::itemSelectionChanged, this, [this] {
-        const auto *item = selectedDictionary(available_);
-        downloadButton_->setEnabled(!busy_ && item && !item->data(0, Qt::UserRole + 1).toBool());
+    connect(available_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] {
+        const auto item = available_->currentIndex();
+        downloadButton_->setEnabled(!busy_ && item.isValid() && !item.data(Qt::UserRole + 1).toBool());
     });
     refreshInstalled([this](const QString &error) {
         finishOperation(error, !error.isEmpty());
@@ -214,8 +263,8 @@ void LibraryDialog::setBusy(bool busy, const QString &label) {
     removeSourceButton_->setEnabled(!busy && sources_->count() > 0);
     refreshButton_->setEnabled(!busy && sources_->count() > 0);
     removeButton_->setEnabled(!busy && selectedDictionary(installed_));
-    const auto *item = selectedDictionary(available_);
-    downloadButton_->setEnabled(!busy && item && !item->data(0, Qt::UserRole + 1).toBool());
+    const auto item = available_->currentIndex();
+    downloadButton_->setEnabled(!busy && item.isValid() && !item.data(Qt::UserRole + 1).toBool());
     progress_->setVisible(busy);
     cancelButton_->setVisible(busy);
     cancelButton_->setEnabled(busy);
@@ -345,35 +394,11 @@ void LibraryDialog::refreshInstalled(std::function<void(const QString &)> finish
     }, false);
 }
 void LibraryDialog::refreshCatalogView() {
-    const auto *selected = selectedDictionary(available_);
-    const QString selectedUrl = selected ? selected->data(0, Qt::UserRole + 2).toString() : QString();
-    available_->clear();
-    QSet<QByteArray> hashes;
-    for (const auto &dictionary : dictionaries_) if (!dictionary.sha256.isEmpty()) hashes.insert(dictionary.sha256);
-    QString installedEdition;
-    bool validEdition = true;
-    try {
-        installedEdition = LibraryStorage::editionIdentity(root_);
-    } catch (const std::exception &) {
-        validEdition = false;
-    }
-    const auto terms = filter_->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    for (int i = 0; i < catalog_.size(); ++i) {
-        const auto &entry = catalog_[i];
-        if (!std::all_of(terms.begin(), terms.end(), [&](const auto &term){ return entry.label.contains(term, Qt::CaseInsensitive); })) continue;
-        const bool installed = validEdition && LibraryStorage::catalogItemInstalled(entry, installedEdition, hashes);
-        auto *item = new QTreeWidgetItem(available_, {entry.label, LibraryStorage::formatBytes(entry.transferSize()),
-            installed ? QStringLiteral("Installed") : QString()});
-        item->setData(0, Qt::UserRole, i);
-        item->setData(0, Qt::UserRole + 1, installed);
-        item->setData(0, Qt::UserRole + 2, entry.url.toString());
-        item->setToolTip(0, entry.url.toString());
-        if (entry.url.toString() == selectedUrl) available_->setCurrentItem(item);
-    }
-    if (!catalog_.isEmpty()) availableSummary_->setText(QStringLiteral("%1 of %2 dictionaries shown").arg(available_->topLevelItemCount()).arg(catalog_.size()));
-    else availableSummary_->setText(sources_->count() == 0
-        ? QStringLiteral("No catalogue")
-        : QStringLiteral("Refresh catalogue"));
+    downloadButton_->setEnabled(false);
+    auto *model = static_cast<CatalogModel *>(available_->model());
+    model->filter(catalog_, filter_->text(), dictionaries_);
+    availableSummary_->setVisible(model->rowCount() == 0 && !busy_);
+    availableSummary_->setText(catalog_.isEmpty() ? tr("No downloads") : tr("No matches"));
 }
 void LibraryDialog::noteRootChange(const QString &root) {
     const QString canonical = QFileInfo(root).canonicalFilePath();
@@ -563,9 +588,9 @@ void LibraryDialog::fetchNextCatalog() {
     });
 }
 void LibraryDialog::downloadSelected() {
-    const auto *selected = selectedDictionary(available_);
-    if (!selected) return;
-    const auto item = catalog_.at(selected->data(0, Qt::UserRole).toInt());
+    const auto selected = available_->currentIndex();
+    if (!selected.isValid() || busy_ || selected.data(Qt::UserRole + 1).toBool()) return;
+    const auto item = catalog_.at(selected.data(Qt::UserRole).toInt());
     if (!QDir().mkpath(root_)) { finishOperation(QStringLiteral("Cannot create the dictionary folder."), true); return; }
     const QStorageInfo storage(root_);
     qint64 limit = LibraryStorage::MaxDownloadBytes;
@@ -601,10 +626,18 @@ void LibraryDialog::downloadSelected() {
         }
     };
     connect(reply, &QNetworkReply::readyRead, this, read);
-    connect(reply, &QNetworkReply::downloadProgress, this, [this, item](qint64 bytes, qint64 total) {
+    auto *motion = new QPropertyAnimation(progress_, "value", reply);
+    motion->setDuration(130);
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, item, motion](qint64 bytes, qint64 total) {
         if (item.transferSize() > 0) total = item.transferSize();
         status_->setText(QStringLiteral("Downloading %1  %2").arg(item.label, LibraryStorage::formatBytes(bytes)));
-        if (total > 0) { progress_->setRange(0, 1000); progress_->setValue(int(std::min(1000.0, 1000.0 * bytes / total))); }
+        if (total > 0) {
+            progress_->setRange(0, 1000);
+            motion->stop();
+            motion->setStartValue(std::max(0, progress_->value()));
+            motion->setEndValue(int(std::min(1000.0, 1000.0 * bytes / total)));
+            motion->start();
+        }
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, received, item, read] {
         if (reply->error() == QNetworkReply::NoError) read();

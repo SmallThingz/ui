@@ -17,6 +17,7 @@ class QPushButton;
 class QTemporaryFile;
 class QThread;
 class QTreeWidget;
+class QTreeView;
 
 class LibraryDialog final : public QDialog {
 public:
@@ -72,7 +73,7 @@ private:
     QLabel *availableSummary_ = nullptr;
     QLabel *status_ = nullptr;
     QTreeWidget *installed_ = nullptr;
-    QTreeWidget *available_ = nullptr;
+    QTreeView *available_ = nullptr;
     QLineEdit *filter_ = nullptr;
     QComboBox *sources_ = nullptr;
     QProgressBar *progress_ = nullptr;
