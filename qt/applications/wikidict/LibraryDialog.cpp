@@ -6,6 +6,8 @@
 #include <QMenu>
 #include <QShortcut>
 #include <QAbstractTableModel>
+#include <QCheckBox>
+#include <QCryptographicHash>
 #include <QPropertyAnimation>
 #include <QDebug>
 #include <QDir>
@@ -27,6 +29,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QThread>
 #include <QTimer>
@@ -67,7 +70,10 @@ public:
         items = catalog;
         rows.clear();
         hashes.clear();
-        for (const auto &d : installed) if (!d.sha256.isEmpty()) hashes.insert(d.sha256);
+        for (const auto &d : installed) {
+            if (!d.sha256.isEmpty()) hashes.insert(d.sha256);
+            if (!d.catalogueHash.isEmpty()) hashes.insert(d.catalogueHash);
+        }
         const auto terms = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         for (int i = 0; i < catalog.size(); ++i)
             if (std::all_of(terms.begin(), terms.end(), [&](const auto &term) {
@@ -435,13 +441,17 @@ void LibraryDialog::importFile() {
         QStringLiteral("Compiled dictionaries (*.wikblb *.wikblb.xz);;All files (*)"));
     if (!file.isEmpty()) startImport(file);
 }
-void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qint64 bytes, const QString &sourceName, bool packed) {
+void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qint64 bytes, const QString &sourceName, bool packed, bool sections) {
     stopCatalogRefresh();
     setBusy(true, QStringLiteral("Preparing dictionary"));
     auto prepared = std::make_shared<std::shared_ptr<LibraryStorage::PreparedImport>>();
     const QString root = root_;
     const auto progress = progressCallback();
-    runWorker([this, root, file, hash, bytes, prepared, progress, sourceName, packed] {
+    runWorker([this, root, file, hash, bytes, prepared, progress, sourceName, packed, sections] {
+        if (sections) {
+            *prepared = LibraryStorage::prepareSections(root, file, hash, cancelled_, progress, sourceName);
+            return;
+        }
         QTemporaryFile raw(QDir(root).filePath(".unpacked-XXXXXX"));
         if (packed) {
             if (!raw.open()) throw std::runtime_error("Cannot unpack dictionary");
@@ -561,8 +571,8 @@ void LibraryDialog::fetchNextCatalog() {
     connect(reply, &QNetworkReply::readyRead, this, [this, reply, data] {
         if (!catalogRefresh_ || reply_ != reply) return;
         data->append(reply->readAll());
-        if (data->size() > 8 * 1024 * 1024) {
-            reply->setProperty("libraryFailure", QStringLiteral("The catalogue exceeds 8 MiB."));
+        if (data->size() > LibraryStorage::CatalogLimit) {
+            reply->setProperty("libraryFailure", QStringLiteral("The catalogue exceeds 12 MiB."));
             reply->abort();
         }
     });
@@ -583,7 +593,11 @@ void LibraryDialog::fetchNextCatalog() {
                 const auto entries = LibraryStorage::parseCatalog(*data);
                 QSet<QUrl> seen;
                 for (const auto &entry : catalog_) seen.insert(entry.url);
-                for (const auto &entry : entries) if (!seen.contains(entry.url)) { catalog_.append(entry); seen.insert(entry.url); }
+                for (auto entry : entries) if (!seen.contains(entry.url)) {
+                    if (url != QUrl(LibraryStorage::DefaultCatalog)) entry.sectionHash.clear();
+                    seen.insert(entry.url);
+                    catalog_.append(std::move(entry));
+                }
             } catch (const std::exception &e) { error = exceptionText(e); }
         }
         if (!error.isEmpty() && !cancelled_.load()) catalogErrors_.append(QStringLiteral("%1: %2").arg(url.host(), error));
@@ -596,65 +610,179 @@ void LibraryDialog::downloadSelected() {
     const auto selected = available_->currentIndex();
     if (!selected.isValid() || busy_ || selected.data(Qt::UserRole + 1).toBool()) return;
     const auto item = catalog_.at(selected.data(Qt::UserRole).toInt());
-    if (!QDir().mkpath(root_)) { finishOperation(QStringLiteral("Cannot create the dictionary folder."), true); return; }
-    const QStorageInfo storage(root_);
-    qint64 limit = LibraryStorage::MaxDownloadBytes;
-    if (storage.isValid() && storage.bytesAvailable() >= 0) limit = std::min(limit, storage.bytesAvailable() - LibraryStorage::SpaceReserve);
-    if (limit <= 0 || (item.bytes >= 0 && item.bytes > (limit - (item.url.path().endsWith(".zip") ? item.packed : 0)) / 2)) {
-        finishOperation(QStringLiteral("Not enough space"), true);
+    if (!QDir().mkpath(root_)) { finishOperation(tr("Cannot create dictionary folder"), true); return; }
+    download_ = std::make_unique<QTemporaryDir>(QDir(root_).filePath(".download-XXXXXX"));
+    if (!download_->isValid()) { finishOperation(tr("Cannot create download folder"), true); return; }
+    setBusy(true, item.label);
+    if (item.sectionHash.isEmpty()) return downloadFull(item);
+
+    fetchFile(item.sectionUrl(), "index", {0, item.sectionOffset, LibraryStorage::SectionHeaderBytes, {}},
+              0, 0, [this, item](const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return finishOperation(file.errorString(), true);
+        const auto header = file.readAll();
+        file.close();
+        selectSections(item, header);
+    });
+}
+
+void LibraryDialog::selectSections(const LibraryStorage::CatalogItem &item, const QByteArray &header) {
+    QList<LibraryStorage::SectionPart> parts;
+    try { parts = LibraryStorage::parseSections(item, header); }
+    catch (const std::exception &e) { return finishOperation(exceptionText(e), true); }
+    if (parts.size() == 1) return downloadFull(item);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(item.label);
+    auto *layout = new QVBoxLayout(&dialog);
+    const QStringList titles = {tr("Examples"), tr("Etymology"), tr("Pronunciation"), tr("Headword forms"),
+        tr("Synonyms"), tr("Antonyms"), tr("Usage notes"), tr("Related terms"), tr("Derived terms"),
+        tr("Translations"), tr("Inflected forms"), tr("References"), tr("Links")};
+    auto *all = new QCheckBox(tr("All sections"), &dialog);
+    layout->addWidget(all);
+    auto *list = dictionaryList(&dialog, {tr("Section"), tr("Size")});
+    list->setSelectionMode(QAbstractItemView::NoSelection);
+    list->header()->setStretchLastSection(false);
+    list->setMinimumSize(320, 200);
+    layout->addWidget(list);
+    for (const auto &part : parts) {
+        auto *row = new QTreeWidgetItem(list, {part.tag ? titles.at(part.tag - 3) : tr("Definitions"),
+                                              LibraryStorage::formatBytes(part.size)});
+        row->setCheckState(0, Qt::Checked);
+        if (!part.tag) row->setFlags(Qt::NoItemFlags);
+    }
+    dialog.resize(360, std::min(510, 145 + int(parts.size()) * list->sizeHintForRow(0)));
+    auto *actions = new QHBoxLayout;
+    auto *size = new QLabel(&dialog);
+    actions->addWidget(size, 1);
+    auto *cancel = new smallthingz::IconButton(tr("Cancel"), "dialog-cancel", QStyle::SP_DialogCancelButton, &dialog);
+    auto *download = new smallthingz::IconButton(tr("Download"), "download", QStyle::SP_DialogSaveButton, &dialog);
+    actions->addWidget(cancel);
+    actions->addWidget(download);
+    layout->addLayout(actions);
+    connect(cancel, &QToolButton::clicked, &dialog, &QDialog::reject);
+    connect(download, &QToolButton::clicked, &dialog, &QDialog::accept);
+    QList<LibraryStorage::SectionPart> selected;
+    qint64 bytes = 0;
+    auto update = [&] {
+        selected.clear();
+        bytes = 0;
+        for (int i = 0; i < parts.size(); ++i) {
+            if (list->topLevelItem(i)->checkState(0) != Qt::Checked) continue;
+            selected.append(parts[i]);
+            bytes += parts[i].size;
+        }
+        const bool full = selected.size() == parts.size();
+        all->setChecked(full);
+        size->setText(LibraryStorage::formatBytes(full ? item.transferSize() : bytes));
+    };
+    connect(list, &QTreeWidget::itemChanged, &dialog, update);
+    connect(all, &QCheckBox::clicked, &dialog, [&](bool checked) {
+        const QSignalBlocker block(list);
+        for (int i = 1; i < parts.size(); ++i)
+            list->topLevelItem(i)->setCheckState(0, checked ? Qt::Checked : Qt::Unchecked);
+        update();
+    });
+    update();
+    if (!dialog.exec()) return finishOperation({});
+    if (selected.size() == parts.size()) return downloadFull(item);
+    // Distinguish an edition with links but no etymology text from a skipped etymology stream.
+    if (std::none_of(parts.begin(), parts.end(), [](const auto &part) { return part.tag == 4; })) {
+        QFile empty(download_->filePath("4"));
+        if (!empty.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return finishOperation(empty.errorString(), true);
+    }
+    downloadNext(item, selected, 0, bytes);
+}
+
+void LibraryDialog::downloadNext(const LibraryStorage::CatalogItem &item, QList<LibraryStorage::SectionPart> parts,
+                                 qint64 received, qint64 total) {
+    if (parts.isEmpty()) {
+        startImport(download_->path(), item.sha256, -1, item.url.fileName(), false, true);
         return;
     }
-    download_ = std::make_unique<QTemporaryFile>(QDir(root_).filePath(QStringLiteral(".download-XXXXXX")));
-    if (!download_->open()) { finishOperation(QStringLiteral("Cannot create download file"), true); return; }
-    setBusy(true, QStringLiteral("Downloading %1").arg(item.label));
-    auto received = std::make_shared<qint64>(0);
-    const auto range = item.packed ? QByteArray::number(item.offset) + "-" + QByteArray::number(item.offset + item.packed - 1) : QByteArray();
-    auto *reply = get(item.url, range);
+    const auto part = parts.takeFirst();
+    fetchFile(item.sectionUrl(), QString::number(part.tag), part, received, total,
+              [this, item, parts, received, total, part](const QString &) {
+        downloadNext(item, parts, received + part.size, total);
+    });
+}
+
+void LibraryDialog::downloadFull(const LibraryStorage::CatalogItem &item) {
+    const QStorageInfo storage(root_);
+    const qint64 overhead = item.url.path().endsWith(".zip") ? item.packed : 0;
+    if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+        storage.bytesAvailable() - LibraryStorage::SpaceReserve < item.bytes * 2 + overhead)
+        return finishOperation(tr("Not enough space"), true);
+    fetchFile(item.url, "download", {0, item.packed ? item.offset : -1, item.transferSize(), {}},
+              0, item.transferSize(), [this, item](const QString &path) {
+        startImport(path, item.sha256, item.bytes, item.url.fileName(), item.packed && item.url.path().endsWith(".zip"));
+    });
+}
+
+void LibraryDialog::fetchFile(const QUrl &url, const QString &name, const LibraryStorage::SectionPart &part,
+                              qint64 base, qint64 total, std::function<void(const QString &)> done) {
+    const QStorageInfo storage(root_);
+    qint64 limit = LibraryStorage::MaxDownloadBytes;
+    if (storage.isValid() && storage.bytesAvailable() >= 0)
+        limit = std::min(limit, storage.bytesAvailable() - LibraryStorage::SpaceReserve);
+    if (part.size < 0) limit /= 2;
+    if (limit <= 0 || total - base > limit) return finishOperation(tr("Not enough space"), true);
+    auto file = std::make_shared<QFile>(download_->filePath(name));
+    if (!file->open(QIODevice::WriteOnly | QIODevice::NewOnly)) return finishOperation(file->errorString(), true);
+    const auto range = part.offset >= 0 ? QByteArray::number(part.offset) + "-" + QByteArray::number(part.offset + part.size - 1) : QByteArray();
+    auto *reply = get(url, range);
     reply->setReadBufferSize(512*1024);
-    auto read = [this, reply, received, limit, item, range] {
-        if (item.packed && (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 206 ||
+    auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+    auto read = [this, reply, file, hash, limit, part, range] {
+        if (!range.isEmpty() && (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 206 ||
                 !reply->rawHeader("Content-Range").startsWith("bytes " + range + "/"))) {
             reply->setProperty("libraryFailure", tr("Server ignored dictionary range"));
             reply->abort();
             return;
         }
         const QByteArray bytes = reply->readAll();
-        *received += bytes.size();
-        if (*received > limit / 2 || (item.transferSize() > 0 && *received > item.transferSize())) {
-            reply->setProperty("libraryFailure", QStringLiteral("Download too large"));
+        const auto received = file->pos() + bytes.size();
+        if (received > limit || (part.size > 0 && received > part.size)) {
+            reply->setProperty("libraryFailure", tr("Download too large"));
             reply->abort();
             return;
         }
-        if (download_->write(bytes) != bytes.size()) {
-            reply->setProperty("libraryFailure", QStringLiteral("Cannot save the download: %1").arg(download_->errorString()));
+        if (!part.hash.isEmpty()) hash->addData(bytes);
+        if (file->write(bytes) != bytes.size()) {
+            reply->setProperty("libraryFailure", file->errorString());
             reply->abort();
         }
     };
     connect(reply, &QNetworkReply::readyRead, this, read);
     auto *motion = new QPropertyAnimation(progress_, "value", reply);
     motion->setDuration(130);
-    connect(reply, &QNetworkReply::downloadProgress, this, [this, item, motion](qint64 bytes, qint64 total) {
-        if (item.transferSize() > 0) total = item.transferSize();
-        status_->setText(QStringLiteral("Downloading %1  %2").arg(item.label, LibraryStorage::formatBytes(bytes)));
-        if (total > 0) {
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, total, base, motion](qint64 bytes, qint64 expected) {
+        if (!total) return;
+        if (total > 0) expected = total;
+        bytes += base;
+        status_->setText(tr("Downloading %1").arg(LibraryStorage::formatBytes(bytes)));
+        if (expected > 0) {
             progress_->setRange(0, 1000);
             motion->stop();
             motion->setStartValue(std::max(0, progress_->value()));
-            motion->setEndValue(int(std::min(1000.0, 1000.0 * bytes / total)));
+            motion->setEndValue(int(std::min(1000.0, 1000.0 * bytes / expected)));
             motion->start();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, received, item, read] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, part, read, done] {
         if (reply->error() == QNetworkReply::NoError) read();
         QString error = reply->property("libraryFailure").toString();
         if (error.isEmpty() && reply->error() != QNetworkReply::NoError) error = reply->errorString();
         reply_ = nullptr;
         reply->deleteLater();
-        if (cancelled_.load()) { finishOperation(QStringLiteral("Cancelled")); return; }
-        if (!error.isEmpty()) { finishOperation(error, true); return; }
-        if (item.transferSize() > 0 && *received != item.transferSize()) { finishOperation(QStringLiteral("The download is incomplete. Please try again."), true); return; }
-        download_->close();
-        startImport(download_->fileName(), item.sha256, item.bytes, QFileInfo(item.url.path()).fileName(), item.packed && item.url.path().endsWith(".zip"));
+        file->close();
+        if (cancelled_.load()) return finishOperation(tr("Cancelled"));
+        if (!error.isEmpty()) return finishOperation(error, true);
+        if (file->error() != QFileDevice::NoError || (part.size > 0 && file->size() != part.size))
+            return finishOperation(tr("Incomplete download"), true);
+        if (!part.hash.isEmpty() && hash->result() != part.hash)
+            return finishOperation(tr("Section checksum mismatch"), true);
+        done(file->fileName());
     });
 }
 void LibraryDialog::cancelOperation() {

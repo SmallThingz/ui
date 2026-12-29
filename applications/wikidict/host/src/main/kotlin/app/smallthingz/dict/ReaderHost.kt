@@ -27,7 +27,7 @@ import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon as Icon
 import smallthingz.ui.text.NativeTypographyRole as Role
 
-private enum class Page { Library, Browse, Search, Word, Saved, History, Learn, Settings }
+private enum class Page { Library, Sections, Browse, Search, Word, Saved, History, Learn, Settings }
 
 internal class ReaderHost(
     private val activity: ComponentActivity, private val startup: ReaderStartup,
@@ -44,6 +44,9 @@ internal class ReaderHost(
     private var query = ""
     private var filter = ""
     private var address = ""
+    private lateinit var downloadItem: CatalogItem
+    private var downloadPlan: SectionDownload? = null
+    private val downloadTags = mutableSetOf<Int>()
     private var adding = false
     private var filtering = false
     private var list: ScreenList? = null
@@ -263,7 +266,7 @@ internal class ReaderHost(
         adding = false
         filtering = false
         filter = ""
-        if (page == Page.Search && next != Page.Search) {
+        if ((page == Page.Search && next != Page.Search) || next == Page.Sections) {
             activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
         }
@@ -308,7 +311,7 @@ internal class ReaderHost(
         back.isEnabled = history.isNotEmpty() || adding || filtering
         val density = ui.theme.textDensity.density
         val barHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
-        val raised = page != Page.Search && home() == Page.Browse
+        val raised = page != Page.Search && page != Page.Sections && home() == Page.Browse
         val lift = if (raised) (10 * density).toInt() else 0
         val dockHeight = barHeight + lift
         val dock = FrameLayout(activity)
@@ -316,7 +319,7 @@ internal class ReaderHost(
             FrameLayout.LayoutParams(MATCH_PARENT, barHeight, Gravity.BOTTOM))
         val actions = row()
         dock.addView(actions, MATCH_PARENT, MATCH_PARENT)
-        if (page != Page.Search) with(actions) {
+        if (page != Page.Search && page != Page.Sections) with(actions) {
             setPadding(gap, 0, gap, 0)
             fun tab(icon: Icon, label: String, target: Page) {
                 val selected = page == target || target == Page.Settings && page == Page.Library && raised
@@ -384,6 +387,7 @@ internal class ReaderHost(
         }
         when (page) {
             Page.Library -> libraryPage()
+            Page.Sections -> sections(actions)
             Page.Settings -> settings()
             Page.Browse -> search(null)
             Page.Search -> search(actions)
@@ -474,6 +478,7 @@ internal class ReaderHost(
         if (adding) return
         val source = library.catalog
         val installed = library.dictionaries.map { it.id.substringBefore('-') }.toSet()
+        val pairs = library.dictionaries.map { "${it.language} (${it.code} → ${it.edition.substringBefore("wiktionary")})" }.toSet()
         fun show() {
             resultsJob?.cancel()
             resultsJob = scope.launch {
@@ -482,12 +487,17 @@ internal class ReaderHost(
                     source.filter { item -> terms.all { item.label.contains(it, ignoreCase = true) } }
                 }
                 list?.submit(items) { item ->
-                    val present = item.sha256 in installed
+                    val present = item.sha256 in installed || item.sectionHash != null && item.label in pairs
                     val size = (item.packed.takeIf { it > 0 } ?: item.bytes)?.let { Formatter.formatShortFileSize(activity, it) }
                     bind(item.label, size)
                     setAccessory(ui.action(if (present) Icon.Check else Icon.Download,
                         if (present) "Installed ${item.label}" else "Download ${item.label}", idle && !present) {
-                        library.download(item)
+                        if (item.sectionHash == null) library.download(item) else {
+                            downloadItem = item
+                            downloadPlan = null
+                            downloadTags.clear()
+                            go(Page.Sections)
+                        }
                     })
                 }
             }
@@ -505,6 +515,70 @@ internal class ReaderHost(
             }
         }
         show()
+    }
+
+    private fun sections(actions: LinearLayout) {
+        val item = downloadItem
+        header(item.label)
+        actions.setPadding(gap, 0, gap, 0)
+        actions.addView(ui.action(Icon.Close, "Cancel", click = ::navigateBack))
+        val plan = downloadPlan
+        if (plan == null) {
+            val loading = ui.text("Loading sections", muted = true)
+            actions.flex(loading)
+            val spinner = ui.spinner(scope)
+            actions.addView(spinner, gap * 2, gap * 2)
+            pending = scope.launch {
+                try {
+                    val loaded = withContext(Dispatchers.IO) { SectionDownload.load(item) }
+                    if (page != Page.Sections || downloadItem !== item) return@launch
+                    downloadPlan = loaded
+                    loaded.parts.filter { it.tag != 0 }.mapTo(downloadTags) { it.tag }
+                    draw()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    loading.setText("Sections unavailable")
+                    actions.removeView(spinner)
+                    actions.addView(ui.action(Icon.RestartAlt, "Retry") { draw() })
+                    body.line(ui.group(ui.row("All sections", Formatter.formatShortFileSize(activity, item.packed),
+                        ui.action(Icon.Download, "Download all sections") {
+                            navigateBack()
+                            library.download(item)
+                        })), gap)
+                }
+            }
+            return
+        }
+        val labels = listOf("Examples", "Etymology", "Pronunciation", "Headword forms", "Synonyms",
+            "Antonyms", "Usage notes", "Related terms", "Derived terms", "Translations",
+            "Inflected forms", "References", "Links")
+        fun bytes(size: Long) = Formatter.formatShortFileSize(activity, size)
+        val total = ui.text(bytes(plan.bytes(downloadTags)), Role.TITLE_MEDIUM)
+        actions.flex(total)
+        actions.addView(ui.action(Icon.Download, "Download selected sections") {
+            navigateBack()
+            library.download(plan, downloadTags.toSet())
+        })
+        body.line(ui.group(ui.row("Definitions", bytes(plan.parts.first().size))), gap)
+        val optional = plan.parts.drop(1)
+        if (optional.isEmpty()) return
+        fun preset() = if (downloadTags.isEmpty()) "All sections" else "Definitions only"
+        val master = ui.button(preset()) {
+            if (downloadTags.isEmpty()) optional.mapTo(downloadTags) { it.tag } else downloadTags.clear()
+            draw()
+        }
+        body.line(row().apply {
+            flex(ui.text("Sections", Role.TITLE_MEDIUM))
+            addView(master)
+        }, gap)
+        body.line(ui.group(*optional.map { part ->
+            ui.toggle("${labels[part.tag - 3]}  ${bytes(part.size)}", part.tag in downloadTags) { enabled ->
+                if (enabled) downloadTags.add(part.tag) else downloadTags.remove(part.tag)
+                total.setText(bytes(plan.bytes(downloadTags)))
+                master.bind(preset(), true, ui.colors.buttonPalette)
+            }
+        }.toTypedArray()))
     }
 
     private fun search(actions: LinearLayout?) {
