@@ -44,11 +44,12 @@ class Ui(val ctx: Context) {
     val line=colors.outlineVariant
     val keyFace=colors.field
     fun selector(labels:List<String>,index:Int,change:(Int)->Unit):android.view.View {
-        val style=NativeChoiceStyle(radiusDp=9f,minHeightDp=30f,outlined=false,
-            selectedTextRole=NativeTextRole.ON_ACCENT,normalTextRole=NativeTextRole.CONTENT)
-        return NativeSegmentedChoice(ctx,colors.settingsControls,style,singleRow=true,fillRowHeight=true).apply {
-            bind(labels.map {NativeChoice(it,it)},labels[index])
-            onSelectionChange={change(labels.indexOf(it))}
+        val theme=NativeUiAppearance.Default.settingsSelectors.segmented
+        val compact=theme.copy(insetDp=2f,choiceStyle=theme.choiceStyle.copy(minHeightDp=30f))
+        return NativeSegmentedControl(ctx,colors.settingsControls,compact).apply {
+            setOutlineWidth(0f)
+            bind(labels.map {NativeChoice(it,it)},labels[index],colors.settingsControls)
+            onSelectionRequest={id->change(labels.indexOf(id));true}
         }
     }
     val medium=Typeface.create("sans-serif-medium",Typeface.NORMAL)
