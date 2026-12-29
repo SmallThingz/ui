@@ -169,7 +169,7 @@ internal class ReaderHost(
         val density = ui.theme.textDensity.density
         val barHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
         val raised = page != Page.Search && home() == Page.Browse
-        val lift = if (raised) (16 * density).toInt() else 0
+        val lift = if (raised) (10 * density).toInt() else 0
         val dockHeight = barHeight + lift
         val dock = FrameLayout(activity)
         dock.addView(View(activity).apply { nativePanel(ui.colors) },
@@ -177,6 +177,7 @@ internal class ReaderHost(
         val actions = row()
         dock.addView(actions, MATCH_PARENT, MATCH_PARENT)
         if (page != Page.Search) with(actions) {
+            setPadding(gap, 0, gap, 0)
             fun tab(icon: Icon, label: String, target: Page) {
                 val selected = page == target || target == Page.Settings && page == Page.Library && raised
                 addView(ui.navigationItem(icon, label, selected) { go(target) },
@@ -185,9 +186,9 @@ internal class ReaderHost(
             tab(Icon.Save, "Saved", Page.Saved)
             tab(Icon.RestartAlt, "History", Page.History)
             if (raised) {
-                val diameter = barHeight
+                val diameter = barHeight + 2 * lift
                 val slot = FrameLayout(activity).apply {
-                    addView(ui.primaryNavigationAction(Icon.Search, "Search") { go(Page.Search) },
+                    addView(ui.primaryNavigationAction(Icon.Search, "Search") { query = ""; go(Page.Search) },
                         FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
                 }
                 addView(slot, LinearLayout.LayoutParams(0, MATCH_PARENT, 1.5f))
@@ -202,12 +203,19 @@ internal class ReaderHost(
             panel.clipToPadding = false
             panel.setPadding(0, 0, 0, dockHeight)
             var hidden = false
-            panel.setOnScrollChangeListener { _, _, y, _, old ->
-                val next = y > gap && y > old
-                if (next != hidden && y != old) {
-                    hidden = next
-                    dock.animate().translationY(if (next) dockHeight.toFloat() else 0f).setDuration(160).start()
-                }
+            var anchor = 0
+            val reveal = barHeight / 2
+            panel.setOnScrollChangeListener { _, _, offset, _, _ ->
+                // Ignore elastic overscroll and small reversals at the end of a fling.
+                val end = (body.height + panel.paddingBottom - panel.height).coerceAtLeast(0)
+                val position = offset.coerceIn(0, end)
+                anchor = if (hidden) maxOf(anchor, position) else minOf(anchor, position)
+                if (hidden) {
+                    if (position > 0 && anchor - position < reveal) return@setOnScrollChangeListener
+                } else if (position - anchor < gap) return@setOnScrollChangeListener
+                hidden = !hidden
+                anchor = position
+                dock.animate().translationY(if (hidden) dockHeight.toFloat() else 0f).setDuration(160).start()
             }
             root.addView(frame, MATCH_PARENT, MATCH_PARENT)
         } else {
@@ -341,6 +349,9 @@ internal class ReaderHost(
     }
 
     private fun searchField(hint: String, value: String) = ui.field(hint).apply {
+        bindAppearance(ui.colors.pageControls.copy(raised = ui.colors.surfaceContainerHighest),
+            NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false, filled = true))
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
         val glyph = smallthingz.ui.icons.MaterialRoundedIconDrawable(Icon.Search, ui.theme.textDensity.density, ui.colors.muted)
         setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
         compoundDrawablePadding = gap
@@ -365,7 +376,7 @@ internal class ReaderHost(
         }
         refresh()
         if (actions == null) return
-        val input = searchField("Search all dictionaries", query)
+        val input = searchField("Search words", query)
         actions.apply {
             setPadding(gap, 0, gap / 2, 0)
             flex(input)
@@ -381,7 +392,6 @@ internal class ReaderHost(
         }
         input.post {
             if (input.isAttachedToWindow && input.requestFocus()) {
-                input.selectAll()
                 activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                     .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
             }
