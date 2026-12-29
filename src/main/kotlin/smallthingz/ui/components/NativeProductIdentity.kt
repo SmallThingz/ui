@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.ImageView
 import androidx.annotation.DrawableRes
+import androidx.core.content.res.ResourcesCompat
 import smallthingz.ui.common.ControlTheme
 
 /** Product artwork supported by the shared toolbar and About panel. */
@@ -30,32 +31,34 @@ open class NativeProductMarkView protected constructor(
     private val monochromeTint: (NativeColorScheme) -> Int,
 ) : NativeRoundedClipLayout(context) {
     constructor(context: Context) : this(context, null, {}, { NativeUiAppearance.Default.toolbars.contentColor(it) })
-    private val monochrome = object : ImageView(context) {
-        private val artworkMatrix = Matrix()
-        fun alignArtwork() {
-            val bounds = (identity as? NativeProductIdentity.Launcher)?.artworkBounds
-            val art = drawable
-            if (bounds == null || art == null || art.intrinsicWidth <= 0 || art.intrinsicHeight <= 0) {
-                scaleType = ScaleType.FIT_CENTER
-                return
-            }
-            val fit = nativeLauncherArtworkTransform(bounds, art.intrinsicWidth, art.intrinsicHeight, width, height)
-            if (fit == null) {
-                scaleType = ScaleType.FIT_CENTER
-                return
-            }
-            scaleType = ScaleType.MATRIX
-            artworkMatrix.setScale(fit.scale, fit.scale)
-            artworkMatrix.postTranslate(fit.translateX, fit.translateY)
-            imageMatrix = artworkMatrix
-        }
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            alignArtwork()
-        }
-    }.apply {
+    private val artworkMatrix = Matrix()
+    private val monochrome = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
         visibility = GONE
+        // A size change needs the same fit as binding a new identity. Keep the original
+        // platform ImageView and its resource/tint semantics instead of creating a subclass.
+        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) alignArtwork()
+        }
+    }
+
+    private fun alignArtwork() {
+        val bounds = (identity as? NativeProductIdentity.Launcher)?.artworkBounds
+        val art = monochrome.drawable
+        if (bounds == null || art == null || art.intrinsicWidth <= 0 || art.intrinsicHeight <= 0) {
+            monochrome.scaleType = ImageView.ScaleType.FIT_CENTER
+            return
+        }
+        val fit = nativeLauncherArtworkTransform(bounds, art.intrinsicWidth, art.intrinsicHeight,
+            monochrome.width, monochrome.height)
+        if (fit == null) {
+            monochrome.scaleType = ImageView.ScaleType.FIT_CENTER
+            return
+        }
+        monochrome.scaleType = ImageView.ScaleType.MATRIX
+        artworkMatrix.setScale(fit.scale, fit.scale)
+        artworkMatrix.postTranslate(fit.translateX, fit.translateY)
+        monochrome.imageMatrix = artworkMatrix
     }
     private var identity: NativeProductIdentity? = null
     private var launcherConfiguration: Configuration? = null
@@ -78,7 +81,7 @@ open class NativeProductMarkView protected constructor(
         // Launcher resources follow the application/system configuration, even in a forced-theme Activity.
         val resources = context.applicationContext.resources
         if (!force && launcherConfiguration == resources.configuration) return false
-        monochrome.setImageDrawable(resources.getDrawable(value.drawable, null))
+        monochrome.setImageDrawable(ResourcesCompat.getDrawable(resources, value.drawable, null))
         launcherConfiguration = Configuration(resources.configuration)
         return true
     }
@@ -128,7 +131,7 @@ open class NativeProductMarkView protected constructor(
         updateLauncherOutline()
         (identity as? NativeProductIdentity.Launcher)?.let {
             refreshLauncherArtwork(it)
-            monochrome.alignArtwork()
+            alignArtwork()
         }
     }
 
@@ -164,6 +167,6 @@ open class NativeProductMarkView protected constructor(
         if (value is NativeProductIdentity.Monochrome) {
             monochrome.setColorFilter(tintOverride ?: monochromeTint(palette))
         } else monochrome.clearColorFilter()
-        monochrome.alignArtwork()
+        alignArtwork()
     }
 }
