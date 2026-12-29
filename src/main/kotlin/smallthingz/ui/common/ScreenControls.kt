@@ -90,14 +90,14 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         setSelection(value.length)
     }
 
-    fun clearableSearch(input: NativeTextField, close: () -> Unit) = FrameLayout(activity).apply {
+    fun clearableSearch(input: NativeTextField, clearFirst: Boolean = true, close: () -> Unit) = FrameLayout(activity).apply {
         addView(input, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
         val clear = action(MaterialRoundedIcon.Close, "Clear search") {
-            if (input.length() == 0) close() else input.setText("")
+            if (!clearFirst || input.length() == 0) close() else input.setText("")
         }
-        fun label() = clear.setDescription(if (input.length() == 0) "Close search" else "Clear search")
+        fun label() = clear.setDescription(if (!clearFirst || input.length() == 0) "Close search" else "Clear search")
         label()
-        input.doAfterTextChanged { label() }
+        if (clearFirst) input.doAfterTextChanged { label() }
         addView(clear, FrameLayout.LayoutParams((48 * density).toInt(), -1, Gravity.END))
     }
 

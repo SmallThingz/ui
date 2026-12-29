@@ -208,6 +208,17 @@ internal class ReaderHost(
     private fun header(label: String) = body.line(ui.text(label, Role.TITLE_LARGE), gap)
     private fun language(name: String) = ui.text(name, Role.BODY_MEDIUM, muted = true)
     private fun note(label: String) = body.line(ui.text(label.lineSequence().first(), Role.BODY_MEDIUM, muted = true), gap)
+    private fun searchFromHome() {
+        query = ""
+        if (page != Page.Browse) {
+            while (history.isNotEmpty() && history.last().page != Page.Browse)
+                history.removeLast().controls.close()
+            if (history.isNotEmpty()) return go(Page.Search, reset = true)
+            go(Page.Browse, reset = true)
+        }
+        go(Page.Search)
+    }
+
     private fun go(next: Page, entry: Entry? = null, reset: Boolean = false) {
         back.retirePreview()
         panels.cancel()
@@ -293,7 +304,7 @@ internal class ReaderHost(
             if (raised) {
                 val diameter = barHeight + 2 * lift
                 val slot = FrameLayout(activity).apply {
-                    addView(ui.primaryNavigationAction(Icon.Search, "Search") { query = ""; go(Page.Search) },
+                    addView(ui.primaryNavigationAction(Icon.Search, "Search", ::searchFromHome),
                         FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
                 }
                 addView(slot, LinearLayout.LayoutParams(0, MATCH_PARENT, 1.5f))
@@ -513,7 +524,11 @@ internal class ReaderHost(
         val input = ui.searchField("Search words", query)
         actions.apply {
             setPadding(gap, 0, gap / 2, 0)
-            flex(ui.clearableSearch(input, ::navigateBack))
+            flex(ui.clearableSearch(input, clearFirst = false) {
+                activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(input.windowToken, 0)
+                navigateBack()
+            })
             addView(ui.action(Icon.Shuffle, "Random word") { open { library.random() } })
             alpha = 0f
             scaleX = .8f
