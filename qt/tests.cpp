@@ -72,15 +72,16 @@ int main(int argc, char **argv)
     panel.setPalette(palette);
     auto after = panel.grab().toImage().pixel(1, 1);
     CHECK(before != after && surface(palette, Surface::Chrome).rgb() == QColor(32, 52, 66).rgb());
-    const auto sample = panel.grab().toImage();
-    CHECK(sample == panel.grab().toImage());
-    bool varies = false;
-    for (int x = 0; x < 32; ++x) {
-        const auto c = sample.pixelColor(x, 1);
-        varies |= c.rgb() != after;
-        CHECK(qAbs(c.red()-32) <= 4 && qAbs(c.green()-52) <= 4 && qAbs(c.blue()-66) <= 4);
+    for (auto role : {Surface::Content, Surface::Side, Surface::Chrome}) {
+        Panel flat(role);
+        flat.resize(64, 32);
+        flat.setPalette(palette);
+        const auto image = flat.grab().toImage();
+        const auto fill = surface(palette, role).rgb();
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                CHECK(image.pixelColor(x, y).rgb() == fill);
     }
-    CHECK(varies);
     CHECK(surface(palette, Surface::Content) == palette.base().color());
     CHECK(surface(palette, Surface::Side) != surface(palette, Surface::Chrome));
 

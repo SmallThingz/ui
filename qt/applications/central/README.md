@@ -46,7 +46,6 @@ Android host, transfer, signing, UI package or product integration.
 
 `<smallthingz/central/account.hpp>` supplies `AccountFrame` (native Qt main
 window, toolbar, stacked pages and compact operation status) and `AccountRoster`
-(native resizable device rows). Unlike the Android-inspired shared semantic
-Panel, these desktop surfaces never use procedural grain. Use the shared
+(native resizable device rows). Use the shared
 DesktopUi theme and PropertiesForm for desktop account settings. The host owns
 provider commands, current account/device identity, review and pairing logic.
