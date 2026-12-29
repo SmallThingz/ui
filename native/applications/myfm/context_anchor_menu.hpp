@@ -2,15 +2,18 @@
 #include <QApplication>
 #include <QMenu>
 #include <QMouseEvent>
+#include <functional>
+#include <utility>
 
 // A real secondary press requests context, not an action. Unlike a left
 // click, it must never activate a QMenu action (Qt permits that on Linux).
-// When it repeats at the original anchor, re-enter exec in that exact
-// input turn so the current genuine serial owns the new xdg_popup. On
-// other action rows, keep the current menu and never execute; a non-action
-// border press dismisses it.
+// A repeat over the same source target (including popup chrome) re-enters
+// exec in the genuine input turn. Other action rows and chrome over another
+// target keep the current popup inert; a genuine outside press goes to
+// the appropriate source window through the compositor.
 class ContextAnchorMenu final:public QMenu {
-    QPoint anchor_;
+    QPoint anchor_,reopenAnchor_;
+    std::function<bool(const QPoint&)> current_;
     bool rightInvocation_=false, reopen_=false, primaryHeld_=false;
     bool consumePress(QMenu*menu,QMouseEvent*event){
         if(event->button()==Qt::LeftButton){
@@ -23,9 +26,10 @@ class ContextAnchorMenu final:public QMenu {
         primaryHeld_=false;
         event->accept();
         if(event->spontaneous()&&event->button()==Qt::RightButton){
+            const auto global=event->globalPosition().toPoint();
             reopen_=menu==this&&rightInvocation_&&event->buttons()==Qt::RightButton&&
-                event->globalPosition().toPoint()==anchor_;
-            if(reopen_||!menu->actionAt(event->position().toPoint()))close();
+                (global==anchor_||!menu->actionAt(event->position().toPoint()))&&current_&&current_(global);
+            if(reopen_){reopenAnchor_=global;close();}
         }
         return true;
     }
@@ -45,14 +49,16 @@ public:
     using QMenu::QMenu;
     template<class Current>
     void execAnchored(const QPoint&anchor,Current&&current){
-        anchor_=anchor;
+        anchor_=anchor;current_=std::forward<Current>(current);
         rightInvocation_=QApplication::mouseButtons().testFlag(Qt::RightButton);
         installSubmenuFilters(this);
         do {
             reopen_=primaryHeld_=false;
             QMenu::exec(anchor_);
-        } while(reopen_&&current());
-        rightInvocation_=false;
+            if(!reopen_||!current_(reopenAnchor_))break;
+            anchor_=reopenAnchor_;
+        } while(true);
+        rightInvocation_=false;current_={};
     }
 protected:
     void mousePressEvent(QMouseEvent*event)override{
