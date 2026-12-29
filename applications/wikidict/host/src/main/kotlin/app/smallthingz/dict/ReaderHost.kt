@@ -35,6 +35,7 @@ internal class ReaderHost(
     private var previous = Page.Search
     private var current: Entry? = null
     private var query = ""
+    private var filter = ""
     private var address = ""
     private var adding = false
     private var mode = NativeThemeMode.SYSTEM
@@ -181,7 +182,7 @@ internal class ReaderHost(
                 addView(ui.action(Icon.Add, "Add catalogue") { adding = true; draw() })
             })
             library.sources.forEach { url ->
-                body.line(ui.row(url, accessory = ui.action(Icon.Close, "Remove source", idle) { library.removeSource(url) }))
+                body.line(ui.row(if (url == Catalog.DEFAULT) "Wiktionary" else url, accessory = ui.action(Icon.Close, "Remove source", idle) { library.removeSource(url) }))
             }
         }
         if (adding) {
@@ -210,12 +211,31 @@ internal class ReaderHost(
                     confirm("Remove ${d.language}?") { library.remove(d.id) }
                 }) { go(Page.Search) })
         }
-        if (library.catalog.isNotEmpty()) header("Available")
-        paged(library.catalog) { item ->
-            val installed = library.dictionaries.any { item.sha256 != null && it.id.substringBefore('-') == item.sha256 }
-            ui.row(item.label, item.bytes?.let { Formatter.formatShortFileSize(activity, it) },
-                ui.action(if (installed) Icon.Check else Icon.Save, if (installed) "Installed" else "Download ${item.label}",
-                    idle && !installed) { library.download(item) })
+        if (library.catalog.isNotEmpty()) {
+            val matches = column()
+            val input = ui.field("Find a language or pair").apply { setText(filter) }
+            body.line(input, gap)
+            body.line(matches)
+            fun show() {
+                matches.removeAllViews()
+                val terms = filter.trim().split(' ').filter { it.isNotEmpty() }
+                val items = if (terms.isEmpty()) library.catalog else library.catalog.filter { item ->
+                    terms.all { item.label.contains(it, ignoreCase = true) }
+                }
+                val hashes = library.dictionaries.map { it.id.substringBefore('-') }.toSet()
+                paged(items, target = matches) { item ->
+                    val installed = item.sha256 in hashes
+                    ui.row(item.label, (item.packed.takeIf { it > 0 } ?: item.bytes)?.let { Formatter.formatShortFileSize(activity, it) },
+                        ui.action(if (installed) Icon.Check else Icon.Save, if (installed) "Installed" else "Download ${item.label}",
+                            idle && !installed) { library.download(item) })
+                }
+            }
+            input.doAfterTextChanged {
+                filter = it.toString()
+                resultsJob?.cancel()
+                resultsJob = scope.launch { delay(120); show() }
+            }
+            show()
         }
         library.emptyEditions.forEach { empty ->
             body.line(ui.row(empty.edition, "No entries", ui.action(Icon.Delete, "Remove summary") {
@@ -225,13 +245,13 @@ internal class ReaderHost(
         body.line(ui.button("Import edition folder", enabled = idle, click = edition), gap)
     }
 
-    private fun <T> paged(items: List<T>, start: Int = 0, make: (T) -> View) {
+    private fun <T> paged(items: List<T>, start: Int = 0, target: LinearLayout = body, make: (T) -> View) {
         val end = minOf(start + 40, items.size)
-        for (i in start until end) body.line(make(items[i]))
+        for (i in start until end) target.line(make(items[i]))
         if (end < items.size) {
             lateinit var more: View
-            more = ui.button("Show more") { body.removeView(more); paged(items, end, make) }
-            body.line(more)
+            more = ui.button("Show more") { target.removeView(more); paged(items, end, target, make) }
+            target.line(more)
         }
     }
 
@@ -321,7 +341,7 @@ internal class ReaderHost(
             })
             section.lines.filter { it.tag >= 4 }.groupBy { it.tag }.forEach { (tag, lines) ->
                 val label = listOf("Etymology", "Pronunciation", "Headword", "Synonyms", "Antonyms")[tag-4]
-                val folded = when (tag) { 4 -> prefs.collapseEtymology; 5 -> prefs.collapsePronunciation; else -> prefs.collapseOtherSections }
+                val folded = when (tag) { 4 -> prefs.collapseEtymology; 5 -> prefs.collapsePronunciation; 6 -> prefs.collapseHeadwords; 7 -> prefs.collapseSynonyms; else -> prefs.collapseAntonyms }
                 val block = column()
                 fun expand() {
                     if (block.childCount == 0) lines.forEach { block.line(ui.text(it.text, singleLine = false), gap) }
@@ -337,7 +357,12 @@ internal class ReaderHost(
         }
     }
     private fun saved(history: Boolean) {
-        header(if (history) "History" else "Saved")
+        body.line(row().apply {
+            flex(ui.text(if (history) "History" else "Saved", Role.TITLE_LARGE))
+            if (history && learning.data.history.isNotEmpty()) addView(ui.button("Clear history") {
+                confirm("Clear history?", learning::clearHistory)
+            })
+        }, gap)
         val words = if (history) learning.data.history else learning.data.bookmarks
         if (words.isEmpty()) note("No words")
         paged(words) { word ->
@@ -360,35 +385,43 @@ internal class ReaderHost(
             learning.updateSettings { it.copy(darkMode = choice.name.lowercase()) }
             body.post { if (!activity.isDestroyed && page == Page.Settings) draw(true) }
         }, gap)
-        header("Start folded")
+        header("Collapse when opening a word")
         body.line(ui.group(
             ui.toggle("Examples", s.collapseDetails) { v -> learning.updateSettings { it.copy(collapseDetails = v) } },
             ui.toggle("Pronunciation", s.collapsePronunciation) { v -> learning.updateSettings { it.copy(collapsePronunciation = v) } },
             ui.toggle("Etymology", s.collapseEtymology) { v -> learning.updateSettings { it.copy(collapseEtymology = v) } },
-            ui.toggle("Other sections", s.collapseOtherSections) { v -> learning.updateSettings { it.copy(collapseOtherSections = v) } },
+            ui.toggle("Headword forms", s.collapseHeadwords) { v -> learning.updateSettings { it.copy(collapseHeadwords = v) } },
+            ui.toggle("Synonyms", s.collapseSynonyms) { v -> learning.updateSettings { it.copy(collapseSynonyms = v) } },
+            ui.toggle("Antonyms", s.collapseAntonyms) { v -> learning.updateSettings { it.copy(collapseAntonyms = v) } },
         ), gap)
         header("History")
         body.line(ui.group(ui.toggle("Remember words", s.historyEnabled) { v ->
             learning.updateSettings { it.copy(historyEnabled = v) }
         }), gap)
-        fun limit(title: String, value: Int, range: IntRange, save: (Int) -> Unit) {
-            val label = ui.text("$title · $value", Role.TITLE_MEDIUM)
-            body.line(label, gap)
-            body.line(NativeSlider(activity, ui.colors.pageControls).apply {
-                max = range.last
-                min = range.first
-                progress = value
-                contentDescription = title
-                onValueCommitted = { next -> save(next); label.setText("$title · $next") }
+        val limits = listOf(100, 1000, 2000, 3000, 4000, 5000, 6000, 10000, 20000, 30000, 40000, 50000, 60000, 100000)
+        limit("Words", s.historyLimit, limits) { v -> learning.updateSettings { it.copy(historyLimit = v) } }
+    }
+
+    private fun limit(title: String, value: Int, options: List<Int>, save: (Int) -> Unit) {
+        val index = options.indices.minBy { kotlin.math.abs(options[it] - value) }
+        fun caption(i: Int) = "$title  ${"%,d".format(options[i])}"
+        val label = ui.text(caption(index), Role.TITLE_MEDIUM)
+        body.line(label, gap)
+        body.line(NativeSlider(activity, ui.colors.pageControls).apply {
+            max = options.lastIndex
+            progress = index
+            contentDescription = title
+            stateDescription = caption(index)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, i: Int, user: Boolean) {
+                    label.setText(caption(i))
+                    bar.stateDescription = caption(i)
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) {}
             })
-        }
-        limit("Words", s.historyLimit, 1..10000) { v -> learning.updateSettings { it.copy(historyLimit = v) } }
-        header("Learn")
-        limit("Questions", s.quizLength, 3..50) { v -> learning.updateSettings { it.copy(quizLength = v) } }
-        body.line(ui.segments(listOf(SegmentOption("all", "All"), SegmentOption("history", "History"),
-            SegmentOption("bookmarks", "Saved")), s.randomPool) { v -> learning.updateSettings { it.copy(randomPool = v) } })
-        body.line(ui.button("Clear history") { confirm("Clear history?", learning::clearHistory) })
-        body.line(ui.button("Reset scores") { confirm("Reset scores?", learning::clearStudy) })
+            onValueCommitted = { save(options[it]) }
+        })
     }
 
     private var game = 0
@@ -396,7 +429,28 @@ internal class ReaderHost(
     private var turns = 0
     private var right = 0
     private fun practice() {
-        header("Learn")
+        val s = learning.data.settings
+        body.line(row().apply {
+            flex(ui.text("Learn", Role.TITLE_LARGE))
+            addView(ui.button("Reset scores") { pending?.cancel(); confirm("Reset scores?") {
+                learning.clearStudy()
+                turns = 0
+                right = 0
+            } })
+        }, gap)
+        limit("Questions", s.quizLength, (3..50).toList()) { v ->
+            learning.updateSettings { it.copy(quizLength = v) }
+            body.post { if (page == Page.Learn) draw(true) }
+        }
+        body.line(ui.text("Practice words", Role.TITLE_MEDIUM), gap)
+        body.line(ui.segments(listOf(SegmentOption("all", "All"), SegmentOption("history", "History"),
+            SegmentOption("bookmarks", "Saved")), s.randomPool) { v ->
+            learning.updateSettings { it.copy(randomPool = v) }
+            pool = emptyList()
+            turns = 0
+            right = 0
+            body.post { if (page == Page.Learn) draw() }
+        })
         body.line(ui.segments(listOf(SegmentOption(0, "Quiz"), SegmentOption(1, "Cards"), SegmentOption(2, "Scramble")), game) {
             game = it
             turns = 0
