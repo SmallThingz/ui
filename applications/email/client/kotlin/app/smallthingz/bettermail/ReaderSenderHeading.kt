@@ -61,14 +61,34 @@ internal class ReaderSenderHeading(private val ui: MainActivity, onDetails: OnCl
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    fun bindSender(value: CharSequence, subtitle: CharSequence = "") {
-        sender.text = value
+    private var address: CharSequence = ""
+    private var checks = ""
+
+    fun bindChecks(count: Int, checked: Boolean) {
+        val label = when {
+            count == 0 -> ""
+            checked -> "✓ $count selected"
+            else -> "$count selected"
+        }
+        if (checks == label) return
+        checks = label
+        bindSubtitle()
+    }
+
+    private fun bindSubtitle() {
+        val subtitle = if (checks.isEmpty()) address else checks
         email.text = subtitle
         email.visibility = if (subtitle.isBlank()) GONE else VISIBLE
+        contentDescription = listOf(sender.text, address, checks).filter { it.isNotBlank() }.joinToString(", ")
+    }
+
+    fun bindSender(value: CharSequence, subtitle: CharSequence = "") {
+        sender.text = value
+        address = subtitle
+        bindSubtitle()
         tooltipText = subtitle.ifBlank { value }
         val initial = value.toString().trim().ifBlank { "?" }
         avatar.setContent(null, initial.substring(0, initial.offsetByCodePoints(0, 1)).uppercase())
-        contentDescription = if (subtitle.isEmpty()) value else "$value, $subtitle"
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

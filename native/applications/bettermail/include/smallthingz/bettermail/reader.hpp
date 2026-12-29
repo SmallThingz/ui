@@ -311,7 +311,8 @@ class MessageReader final : public QTextBrowser {
         const auto colors = sourcePalette;
         const auto actionColor = colors.color(QPalette::Text);
         const auto width = viewport()->width();
-        const bool async = text.size() > (html ? 8192 : 32768) || (html && text.contains("data:image/"));
+        const bool async = (backgroundRendering && !text.isEmpty()) ||
+            text.size() > (html ? 8192 : 32768) || (html && text.contains("data:image/"));
         preparing = async;
         if (async && !preserveScroll && !document()->isEmpty()) {
             auto blank = new PassiveDocument(this);
@@ -381,6 +382,8 @@ public:
     // Never print a different document/cursor than the dialog admitted.
     std::function<void()> onPrintReadinessChanged;
     std::function<void(int)> navigate;
+    // Interactive mailboxes can keep even short message layout off the input thread.
+    bool backgroundRendering = false;
     bool printReady() const { return !preparing && !document()->isEmpty(); }
     std::optional<PrintDocument> capturePrint() const {
         if (!printReady()) return std::nullopt;

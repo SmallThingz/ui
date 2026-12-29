@@ -59,7 +59,7 @@ internal class MailActions(
             ?: return ui.notice("Message or folder changed. Select the messages again.")
         if (operation == "move" || operation == "trash") {
             ui.afterTransfer()
-            ui.notice(if (label == null) "Messages moved" else "Moved to $label", undo)
+            ui.notice(if (label == null) "Moving messages" else "Moving to $label", undo)
         }
     }
 

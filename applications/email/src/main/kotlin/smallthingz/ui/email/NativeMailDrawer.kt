@@ -86,6 +86,7 @@ class NativeMailDrawer @JvmOverloads constructor(
         toolbar.setFolderClickListener(scopedChoice)
     }
 
+    val isShowing get() = accountMenu.isShowing || folderMenu.isShowing || fallbackMenu.isShowing
     private var openAccounts: MailAccountMenu? = null
 
     fun onAccountsChanged(current: List<String>) {
