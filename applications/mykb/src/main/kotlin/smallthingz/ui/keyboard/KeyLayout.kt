@@ -111,7 +111,7 @@ class KeyLayout(
                     val line=ClipText(ui,if(data.pin==null)button else 2*button).apply {
                         text=item
                         maxLines=2
-                        textSize=14f
+                        textSize=12f
                         setTextColor(ui.ink)
                         if(item==data.current)typeface=ui.medium
                         background=ui.ripple(0,ui.ink,0)

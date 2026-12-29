@@ -367,6 +367,8 @@ class Window : public QMainWindow {
             return false;
         }
         applyPage(d,page,request);
+        const auto warning=page["warning"].toString();
+        if(!warning.isEmpty())notify(warning);
         return true;
     }
     void pageMetadata(Doc &d,const QJsonObject &page){

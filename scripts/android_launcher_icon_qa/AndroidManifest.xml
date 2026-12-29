@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="smallthingz.qa.launchericon" android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="37"/>
+    <queries>
+        <package android:name="dev.myfm"/>
+        <package android:name="dev.mykb"/>
+        <package android:name="app.smallthings.airbridge"/>
+        <package android:name="com.smallthingz.centeral"/>
+    </queries>
+    <application android:debuggable="true" android:hasCode="true"
+        android:allowBackup="false" android:label="Owned launcher icon QA"/>
+    <instrumentation android:name="smallthingz.qa.icons.IconProbeInstrumentation"
+        android:targetPackage="smallthingz.qa.launchericon" android:functionalTest="true"/>
+</manifest>
