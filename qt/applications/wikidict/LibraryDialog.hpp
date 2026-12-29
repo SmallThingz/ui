@@ -43,12 +43,12 @@ private:
     void downloadSelected();
     void addSource();
     void removeSource();
-    void startImport(const QString &file, const QByteArray &hash = {}, qint64 bytes = -1, const QString &sourceName = {});
+    void startImport(const QString &file, const QByteArray &hash = {}, qint64 bytes = -1, const QString &sourceName = {}, bool packed = false);
     void finishOperation(const QString &message, bool error = false);
     void setBusy(bool busy, const QString &label = {});
     void runWorker(std::function<void()> task, std::function<void(const QString &)> finished, bool reconcileInstalled = true);
     LibraryStorage::Progress progressCallback();
-    QNetworkReply *get(const QUrl &url);
+    QNetworkReply *get(const QUrl &url, const QByteArray &range = {});
     void cancelOperation();
     void saveSources();
     QString root_;
@@ -68,7 +68,6 @@ private:
     QList<LibraryStorage::CatalogItem> catalog_;
     QStringList pendingSources_;
     QStringList catalogErrors_;
-    QLabel *rootLabel_ = nullptr;
     QLabel *installedSummary_ = nullptr;
     QLabel *availableSummary_ = nullptr;
     QLabel *status_ = nullptr;

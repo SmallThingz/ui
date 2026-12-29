@@ -708,10 +708,19 @@ void MainWindow::showLearningDialog(int tab) {
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *rememberHistory = new QCheckBox(settingsPage); rememberHistory->setChecked(learning_.settings().historyEnabled);
-    auto *historyLimit = new QSpinBox(settingsPage); historyLimit->setRange(1, 500); historyLimit->setValue(learning_.settings().historyLimit);
+    static constexpr int limits[] = {100,1000,2000,3000,4000,5000,6000,10000,20000,30000,40000,50000,60000,100000};
+    auto *historyLimit = new QSlider(Qt::Horizontal, settingsPage);
+    historyLimit->setRange(0, std::size(limits)-1);
+    historyLimit->setTickPosition(QSlider::TicksBelow);
+    historyLimit->setTickInterval(1);
+    historyLimit->setValue(std::lower_bound(std::begin(limits), std::end(limits), learning_.settings().historyLimit)-std::begin(limits));
+    auto *historyValue = new QLabel(QLocale().toString(limits[historyLimit->value()]), settingsPage);
+    auto *limitRow = new QHBoxLayout;
+    limitRow->addWidget(historyLimit);
+    limitRow->addWidget(historyValue);
     historyLimit->setObjectName(QStringLiteral("learningHistoryLimit"));
-    auto *quizLength = new QSpinBox(settingsPage); quizLength->setRange(3, 50); quizLength->setValue(learning_.settings().quizLength);
-    auto *randomPool = new QComboBox(settingsPage);
+    auto *quizLength = new QSpinBox(learnPage); quizLength->setRange(3, 50); quizLength->setValue(learning_.settings().quizLength);
+    auto *randomPool = new QComboBox(learnPage);
     randomPool->addItem(QStringLiteral("All dictionary words"), QStringLiteral("all"));
     randomPool->addItem(QStringLiteral("History"), QStringLiteral("history"));
     randomPool->addItem(QStringLiteral("Bookmarks"), QStringLiteral("bookmarks"));
@@ -723,19 +732,27 @@ void MainWindow::showLearningDialog(int tab) {
     collapsePronunciation->setChecked(learning_.settings().collapsePronunciation);
     auto *collapseEtymology = new QCheckBox(settingsPage);
     collapseEtymology->setChecked(learning_.settings().collapseEtymology);
-    auto *resetStudy = new QPushButton(QStringLiteral("Reset learning scores"), settingsPage);
+    auto *resetStudy = new QPushButton(QStringLiteral("Reset scores"), learnPage);
     form->addRow(QStringLiteral("Remember viewed words"), rememberHistory);
-    form->addRow(QStringLiteral("History limit"), historyLimit);
-    form->addRow(QStringLiteral("Quiz length"), quizLength);
-    form->addRow(QStringLiteral("Random word source"), randomPool);
+    form->addRow(tr("History limit"), limitRow);
+    auto *practiceOptions = new QFormLayout;
+    practiceOptions->addRow(tr("Questions"), quizLength);
+    practiceOptions->addRow(tr("Practice words"), randomPool);
+    learnLayout->insertLayout(1, practiceOptions);
     form->addRow(QStringLiteral("Theme"), theme);
-    form->addRow(QStringLiteral("Fold pronunciation by default"), collapsePronunciation);
-    form->addRow(QStringLiteral("Fold etymology by default"), collapseEtymology);
-    form->addRow(resetStudy);
+    form->addRow(new QLabel(tr("Collapse when opening a word")));
+    form->addRow(tr("Pronunciation"), collapsePronunciation);
+    form->addRow(QStringLiteral("Etymology"), collapseEtymology);
+    learnLayout->addWidget(resetStudy);
     addScrollablePage(settingsPage, QStringLiteral("Settings"), QStringLiteral("learningSettingsScroll"));
 
     connect(rememberHistory, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setHistoryEnabled(value); });
-    connect(historyLimit, &QSpinBox::valueChanged, &dialog, [this](int value) { learning_.setHistoryLimit(value); });
+    auto saveLimit = [this,historyLimit] { learning_.setHistoryLimit(limits[historyLimit->value()]); };
+    connect(historyLimit, &QSlider::valueChanged, &dialog, [=](int i) {
+        historyValue->setText(QLocale().toString(limits[i]));
+        if (!historyLimit->isSliderDown()) saveLimit();
+    });
+    connect(historyLimit, &QSlider::sliderReleased, &dialog, saveLimit);
     connect(quizLength, &QSpinBox::valueChanged, &dialog, [this](int value) { learning_.setQuizLength(value); });
     auto refreshPractice = [&] {
         pool = learningPool();
@@ -755,7 +772,7 @@ void MainWindow::showLearningDialog(int tab) {
     connect(collapseEtymology, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setCollapseEtymology(value); resetFolding(); });
     connect(theme, &QComboBox::currentIndexChanged, &dialog, [&, theme](int) { learning_.setTheme(theme->currentData().toString()); applyTheme(); });
     connect(resetStudy, &QPushButton::clicked, &dialog, [&] {
-        if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Clear all scores?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) learning_.clearStudy();
+        if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Clear all scores?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) { learning_.clearStudy(); refreshPractice(); }
     });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);

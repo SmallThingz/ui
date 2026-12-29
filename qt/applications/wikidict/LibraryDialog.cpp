@@ -59,8 +59,8 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     if (originalRoot_.isEmpty()) originalRoot_ = root_;
     setWindowTitle(QStringLiteral("Dictionary library"));
     setObjectName(QStringLiteral("libraryDialog"));
-    resize(780, 680);
-    setMinimumSize(580, 480);
+    resize(560, 510);
+    setMinimumSize(420, 340);
     if (network && (network->parent() || network->thread() != thread()))
         throw std::invalid_argument("Injected network manager must be unparented and on the dialog thread");
     if (network) {
@@ -71,26 +71,10 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     }
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(10);
-    auto *heading = new QLabel(QStringLiteral("Dictionary library"), this);
-    QFont headingFont = heading->font();
-    headingFont.setPointSize(headingFont.pointSize() + 6);
-    headingFont.setBold(true);
-    heading->setFont(headingFont);
-    layout->addWidget(heading);
-    auto *folderRow = new QHBoxLayout;
-    rootLabel_ = new QLabel(root_, this);
-    rootLabel_->setWordWrap(false);
-    rootLabel_->setTextFormat(Qt::PlainText);
-    rootLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    rootLabel_->setAccessibleName(QStringLiteral("Dictionary folder"));
-    rootLabel_->setAccessibleDescription(root_);
-    chooseButton_ = new QPushButton(QStringLiteral("Choose folder..."), this);
-    chooseButton_->setObjectName(QStringLiteral("chooseDictionaryFolder"));
-    folderRow->addWidget(rootLabel_, 1);
-    folderRow->addWidget(chooseButton_);
-    layout->addLayout(folderRow);
-
     auto *installedActions = new QHBoxLayout;
+    chooseButton_ = new QPushButton(tr("Open folder…"), this);
+    chooseButton_->setObjectName("chooseDictionaryFolder");
+    chooseButton_->setToolTip(root_);
     installedSummary_ = new QLabel(this);
     installedSummary_->setWordWrap(false);
     importButton_ = new QPushButton(QStringLiteral("Import file..."), this);
@@ -98,7 +82,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     removeButton_ = new QPushButton(QStringLiteral("Remove"), this);
     removeButton_->setObjectName(QStringLiteral("removeDictionary"));
     installedActions->addWidget(installedSummary_, 1);
-    installedActions->addWidget(importButton_);
+
     installedActions->addWidget(removeButton_);
     layout->addLayout(installedActions);
     installed_ = dictionaryList(this, {QStringLiteral("On this device"), QStringLiteral("Words"), QStringLiteral("Size")});
@@ -106,6 +90,9 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     installed_->setObjectName(QStringLiteral("installedDictionaries"));
     installed_->setAccessibleName(QStringLiteral("Installed dictionaries"));
     layout->addWidget(installed_, 1);
+    installed_->hide();
+    installedSummary_->hide();
+    removeButton_->hide();
 
     auto *availableActions = new QHBoxLayout;
     filter_ = new QLineEdit(this);
@@ -115,7 +102,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     downloadButton_ = new QPushButton(QStringLiteral("Download"), this);
     downloadButton_->setObjectName(QStringLiteral("downloadDictionary"));
     availableActions->addWidget(filter_, 1);
-    availableActions->addWidget(downloadButton_);
+
     layout->addLayout(availableActions);
     available_ = dictionaryList(this, {QStringLiteral("Available to download"), QStringLiteral("Size"), QStringLiteral("Status")});
     available_->setObjectName(QStringLiteral("availableDictionaries"));
@@ -126,7 +113,9 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     availableSummary_->setWordWrap(false);
     layout->addWidget(availableSummary_);
 
-    auto *sourcesRow = new QHBoxLayout;
+    auto *options = new QWidget(this);
+    auto *sourcesRow = new QHBoxLayout(options);
+    sourcesRow->setContentsMargins(0,0,0,0);
     sources_ = new QComboBox(this);
     sources_->setAccessibleName(QStringLiteral("Catalogue sources"));
     sources_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -134,7 +123,7 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     sources_->setToolTip(QStringLiteral("HTTPS catalogues provide downloadable dictionaries."));
     QSettings settings;
     const QStringList saved = settings.value(QStringLiteral("library/catalogSources"),
-        QStringList{}).toStringList();
+        QStringList{LibraryStorage::DefaultCatalog}).toStringList();
     for (const auto &source : saved) if (LibraryStorage::isHttpsUrl(QUrl(source))) sources_->addItem(source);
     addSourceButton_ = new QPushButton(QStringLiteral("Add source..."), this);
     addSourceButton_->setObjectName(QStringLiteral("addCatalogueSource"));
@@ -144,8 +133,9 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     sourcesRow->addWidget(sources_, 1);
     sourcesRow->addWidget(addSourceButton_);
     sourcesRow->addWidget(removeSourceButton_);
-    sourcesRow->addWidget(refreshButton_);
-    layout->addLayout(sourcesRow);
+    sourcesRow->addWidget(importButton_);
+    layout->addWidget(options);
+    options->hide();
 
     status_ = new QLabel(this);
     status_->setObjectName(QStringLiteral("libraryStatus"));
@@ -162,9 +152,20 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     progressRow->addWidget(progress_, 1);
     progressRow->addWidget(cancelButton_);
     layout->addLayout(progressRow);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, this, &LibraryDialog::reject);
+    auto *actions = new QHBoxLayout;
+    auto *more = new QPushButton(tr("More"), this);
+    more->setCheckable(true);
+    connect(more, &QPushButton::toggled, options, &QWidget::setVisible);
+    actions->addWidget(chooseButton_);
+    actions->addWidget(more);
+    actions->addStretch();
+    actions->addWidget(refreshButton_);
+    actions->addWidget(downloadButton_);
+    layout->addLayout(actions);
+    filter_->setFocus();
+    connect(available_, &QTreeWidget::itemDoubleClicked, this, [this] {
+        if (downloadButton_->isEnabled()) downloadSelected();
+    });
     connect(chooseButton_, &QPushButton::clicked, this, &LibraryDialog::chooseRoot);
     connect(importButton_, &QPushButton::clicked, this, &LibraryDialog::importFile);
     connect(removeButton_, &QPushButton::clicked, this, &LibraryDialog::removeSelected);
@@ -205,6 +206,7 @@ void LibraryDialog::reject() {
 }
 void LibraryDialog::setBusy(bool busy, const QString &label) {
     busy_ = busy;
+    status_->setVisible(busy);
     chooseButton_->setEnabled(!busy || catalogRefresh_);
     importButton_->setEnabled(!busy || catalogRefresh_);
     sources_->setEnabled(!busy);
@@ -232,6 +234,7 @@ void LibraryDialog::finishOperation(const QString &message, bool error) {
     const bool nativeValidation = nativeValidationFailure_;
     nativeValidationFailure_ = false;
     if (!nativeValidation) status_->setProperty("validationDiagnostic", QString());
+    status_->setVisible(error);
     status_->setText(error && !nativeValidation ? QStringLiteral("Could not finish: %1").arg(message) : message);
     if (closeWhenDone_) QDialog::reject();
 }
@@ -332,6 +335,9 @@ void LibraryDialog::refreshInstalled(std::function<void(const QString &)> finish
         } else {
             installedSummary_->setText(QStringLiteral("Cannot read this dictionary folder."));
         }
+        installed_->setVisible(!dictionaries_.isEmpty());
+        installedSummary_->setVisible(!dictionaries_.isEmpty());
+        removeButton_->setVisible(!dictionaries_.isEmpty());
         installed_->setColumnHidden(1, !hasWordCounts);
         refreshCatalogView();
         if (finished) finished(error);
@@ -351,14 +357,13 @@ void LibraryDialog::refreshCatalogView() {
     } catch (const std::exception &) {
         validEdition = false;
     }
-    const QString filter = filter_->text().trimmed();
+    const auto terms = filter_->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
     for (int i = 0; i < catalog_.size(); ++i) {
         const auto &entry = catalog_[i];
-        if (!filter.isEmpty() && !entry.label.contains(filter, Qt::CaseInsensitive)
-            && !entry.url.toString().contains(filter, Qt::CaseInsensitive)) continue;
+        if (!std::all_of(terms.begin(), terms.end(), [&](const auto &term){ return entry.label.contains(term, Qt::CaseInsensitive); })) continue;
         const bool installed = validEdition && LibraryStorage::catalogItemInstalled(entry, installedEdition, hashes);
-        auto *item = new QTreeWidgetItem(available_, {entry.label, LibraryStorage::formatBytes(entry.bytes),
-            installed ? QStringLiteral("Installed") : QStringLiteral("Available")});
+        auto *item = new QTreeWidgetItem(available_, {entry.label, LibraryStorage::formatBytes(entry.transferSize()),
+            installed ? QStringLiteral("Installed") : QString()});
         item->setData(0, Qt::UserRole, i);
         item->setData(0, Qt::UserRole + 1, installed);
         item->setData(0, Qt::UserRole + 2, entry.url.toString());
@@ -383,10 +388,13 @@ void LibraryDialog::chooseRoot() {
     root_ = folder;
     noteRootChange(root_); // Choosing the original folder explicitly reloads external changes.
     changed_ = true;
-    rootLabel_->setText(root_);
-    rootLabel_->setAccessibleDescription(root_);
+    chooseButton_->setToolTip(root_);
     status_->clear();
-    refreshInstalled();
+    refreshInstalled([this](const QString &error) {
+        finishOperation(error, !error.isEmpty());
+        if (error.isEmpty() && !dictionaries_.isEmpty()) accept();
+        else if (error.isEmpty()) refreshCatalogs();
+    });
 }
 void LibraryDialog::importFile() {
     stopCatalogRefresh();
@@ -394,14 +402,20 @@ void LibraryDialog::importFile() {
         QStringLiteral("Compiled dictionaries (*.wikblb *.wikblb.xz);;All files (*)"));
     if (!file.isEmpty()) startImport(file);
 }
-void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qint64 bytes, const QString &sourceName) {
+void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qint64 bytes, const QString &sourceName, bool packed) {
     stopCatalogRefresh();
     setBusy(true, QStringLiteral("Preparing dictionary"));
     auto prepared = std::make_shared<std::shared_ptr<LibraryStorage::PreparedImport>>();
     const QString root = root_;
     const auto progress = progressCallback();
-    runWorker([this, root, file, hash, bytes, prepared, progress, sourceName] {
-        *prepared = LibraryStorage::prepareImport(root, file, hash, bytes, cancelled_, progress, sourceName);
+    runWorker([this, root, file, hash, bytes, prepared, progress, sourceName, packed] {
+        QTemporaryFile raw(QDir(root).filePath(".unpacked-XXXXXX"));
+        if (packed) {
+            if (!raw.open()) throw std::runtime_error("Cannot unpack dictionary");
+            LibraryStorage::unpackMember(file, raw, bytes, cancelled_);
+            raw.close();
+        }
+        *prepared = LibraryStorage::prepareImport(root, packed ? raw.fileName() : file, hash, bytes, cancelled_, progress, sourceName);
     }, [this, prepared, root](const QString &error) {
         if (!error.isEmpty()) { finishOperation(error, error != QStringLiteral("Cancelled")); return; }
         if (cancelled_.load()) { finishOperation(QStringLiteral("Cancelled")); return; }
@@ -456,8 +470,12 @@ void LibraryDialog::removeSelected() {
             });
         });
 }
-QNetworkReply *LibraryDialog::get(const QUrl &url) {
-    QNetworkRequest request(url);
+QNetworkReply *LibraryDialog::get(const QUrl &url, const QByteArray &range) {
+    QNetworkRequest request(range.isEmpty() ? url : url.adjusted(QUrl::RemoveQuery));
+    if (!range.isEmpty()) {
+        request.setRawHeader("Range", "bytes=" + range);
+        request.setRawHeader("Accept-Encoding", "identity");
+    }
     request.setTransferTimeout(30000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     auto *reply = network_->get(request);
@@ -513,8 +531,8 @@ void LibraryDialog::fetchNextCatalog() {
     connect(reply, &QNetworkReply::readyRead, this, [this, reply, data] {
         if (!catalogRefresh_ || reply_ != reply) return;
         data->append(reply->readAll());
-        if (data->size() > 2 * 1024 * 1024) {
-            reply->setProperty("libraryFailure", QStringLiteral("The catalogue exceeds 2 MiB."));
+        if (data->size() > 8 * 1024 * 1024) {
+            reply->setProperty("libraryFailure", QStringLiteral("The catalogue exceeds 8 MiB."));
             reply->abort();
         }
     });
@@ -552,7 +570,7 @@ void LibraryDialog::downloadSelected() {
     const QStorageInfo storage(root_);
     qint64 limit = LibraryStorage::MaxDownloadBytes;
     if (storage.isValid() && storage.bytesAvailable() >= 0) limit = std::min(limit, storage.bytesAvailable() - LibraryStorage::SpaceReserve);
-    if (limit <= 0 || (item.bytes >= 0 && item.bytes > limit / 2)) {
+    if (limit <= 0 || (item.bytes >= 0 && item.bytes > (limit - item.packed) / 2)) {
         finishOperation(QStringLiteral("Not enough space"), true);
         return;
     }
@@ -560,11 +578,19 @@ void LibraryDialog::downloadSelected() {
     if (!download_->open()) { finishOperation(QStringLiteral("Cannot create download file"), true); return; }
     setBusy(true, QStringLiteral("Downloading %1").arg(item.label));
     auto received = std::make_shared<qint64>(0);
-    auto *reply = get(item.url);
-    auto read = [this, reply, received, limit, item] {
+    const auto range = item.packed ? QByteArray::number(item.offset) + "-" + QByteArray::number(item.offset + item.packed - 1) : QByteArray();
+    auto *reply = get(item.url, range);
+    reply->setReadBufferSize(512*1024);
+    auto read = [this, reply, received, limit, item, range] {
+        if (item.packed && (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 206 ||
+                !reply->rawHeader("Content-Range").startsWith("bytes " + range + "/"))) {
+            reply->setProperty("libraryFailure", tr("Server ignored dictionary range"));
+            reply->abort();
+            return;
+        }
         const QByteArray bytes = reply->readAll();
         *received += bytes.size();
-        if (*received > limit / 2 || (item.bytes > 0 && *received > item.bytes)) {
+        if (*received > limit / 2 || (item.transferSize() > 0 && *received > item.transferSize())) {
             reply->setProperty("libraryFailure", QStringLiteral("Download too large"));
             reply->abort();
             return;
@@ -576,7 +602,7 @@ void LibraryDialog::downloadSelected() {
     };
     connect(reply, &QNetworkReply::readyRead, this, read);
     connect(reply, &QNetworkReply::downloadProgress, this, [this, item](qint64 bytes, qint64 total) {
-        if (item.bytes > 0) total = item.bytes;
+        if (item.transferSize() > 0) total = item.transferSize();
         status_->setText(QStringLiteral("Downloading %1  %2").arg(item.label, LibraryStorage::formatBytes(bytes)));
         if (total > 0) { progress_->setRange(0, 1000); progress_->setValue(int(std::min(1000.0, 1000.0 * bytes / total))); }
     });
@@ -588,9 +614,9 @@ void LibraryDialog::downloadSelected() {
         reply->deleteLater();
         if (cancelled_.load()) { finishOperation(QStringLiteral("Cancelled")); return; }
         if (!error.isEmpty()) { finishOperation(error, true); return; }
-        if (item.bytes > 0 && *received != item.bytes) { finishOperation(QStringLiteral("The download is incomplete. Please try again."), true); return; }
+        if (item.transferSize() > 0 && *received != item.transferSize()) { finishOperation(QStringLiteral("The download is incomplete. Please try again."), true); return; }
         download_->close();
-        startImport(download_->fileName(), item.sha256, item.bytes, QFileInfo(item.url.path()).fileName());
+        startImport(download_->fileName(), item.sha256, item.bytes, QFileInfo(item.url.path()).fileName(), item.packed != 0);
     });
 }
 void LibraryDialog::cancelOperation() {
