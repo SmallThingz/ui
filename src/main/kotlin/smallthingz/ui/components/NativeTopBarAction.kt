@@ -196,7 +196,7 @@ private class NativeTopBarActionLeaf(
     override val mergedRowAccessibility = MergedRowAccessibility(
         this, NativeMergedRowRole.BUTTON,
         sourceState = { NativeMergedRowAccessibilityState(isEnabled, null, null,
-            accessibilityChildren, rolePresent = rolePresent,
+            accessibilityChildren, rolePresent = rolePresent, selected = isSelected.takeIf { it },
             stateDescription = ViewCompat.getStateDescription(this)) },
         invokeSourceClick = { if (isEnabled && click != null) { click?.invoke(); true } else false },
     )
