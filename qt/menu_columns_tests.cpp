@@ -2,7 +2,7 @@
 #include <smallthingz/sharp_style.hpp>
 #include "../native/applications/myfm/sharp_style.hpp"
 
-#define CHECK(x) do { if (!(x)) qFatal("%s:%d: %s", __FILE__, __LINE__, #x); } while (false)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n", __FILE__, __LINE__, #x); std::abort(); } } while (false)
 
 // Test-only access to Qt's real style option for a presented action. No
 // production dependency on Qt's protected/private menu implementation.
@@ -61,11 +61,14 @@ static int verifyDirectPopup(Keys kind, bool marked, bool fmProfile,
         CHECK(actualLateKeys==(kind==Keys::ExplicitTab?explicitKeys:
             kind==Keys::Visible?longKeys.toString(QKeySequence::NativeText):QString()));
     const QFontMetrics fm(menu.font(),&menu);
-    const int expected=kind==Keys::ExplicitTab?fm.horizontalAdvance(explicitKeys):
+    const int expected=kind==Keys::ExplicitTab?menuShortcutPreviewWidth(compactMenuShortcut(explicitKeys,fm),fm):
         kind==Keys::Visible||(kind==Keys::Hidden&&admission==MenuShortcutAdmission::All)
-            ?fm.horizontalAdvance(longKeys.toString(QKeySequence::NativeText)):0;
+            ?menuShortcutPreviewWidth(compactMenuShortcut(longKeys.toString(QKeySequence::NativeText),fm),fm):0;
     CHECK(measured.keys==expected);
-    CHECK(painted.keys==(keysAdmitted?expected:0));
+    // Paint reserves just the actual row; this first row has no shortcut.
+    CHECK(painted.keys==0);
+    const auto paintedLate=menuColumns(lateOption,&menu,false,12,admission);
+    if(kind!=Keys::Invisible)CHECK(paintedLate.keys==(keysAdmitted?expected:0));
     CHECK(measured.arrows==12&&painted.arrows==12);
     CHECK(menu.sizeHint().width()>0);
     const int width=menu.actionGeometry(first).width();
@@ -116,9 +119,107 @@ static void verifyMenuBar()
     CHECK(menuShortcutAdmission(&menu)==MenuShortcutAdmission::All);
     CHECK(menuItemKeys(option.text)==longKeys.toString(QKeySequence::NativeText));
     const auto columns=menuColumns(option,&menu,true,12,menuShortcutAdmission(&menu));
-    CHECK(columns.keys==QFontMetrics(menu.font(),&menu).horizontalAdvance(menuItemKeys(option.text)));
+    const QFontMetrics fm(menu.font(),&menu);
+    CHECK(columns.keys==menuShortcutPreviewWidth(compactMenuShortcut(menuItemKeys(option.text),fm),fm));
     menu.close();host.close();
     QApplication::processEvents();
+}
+
+class ShortcutTranslator final : public QTranslator {
+public:
+    QString translate(const char *context,const char *source,const char *,int) const override {
+        if(QByteArray(context)=="QShortcut"&&QByteArray(source)=="Ctrl")return QStringLiteral("Strg");
+        if(QByteArray(context)=="QShortcut"&&QByteArray(source)=="Return")return QStringLiteral("Eingabe");
+        return {};
+    }
+};
+
+static void verifyCompactShortcuts(const char *profile)
+{
+    using namespace smallthingz::detail;
+    const QFont font(QStringLiteral("DejaVu Sans"),12);
+    const QFontMetrics fm(font);
+    const QKeySequence properties(QKeyCombination(Qt::ControlModifier,Qt::Key_Return));
+    const QKeySequence keypad(QKeyCombination(Qt::ControlModifier|Qt::KeypadModifier,Qt::Key_Enter));
+    const auto raw=properties.toString(QKeySequence::NativeText);
+    const auto shown=compactMenuShortcut(raw,fm);
+    CHECK(shown!=raw);
+    CHECK(compactMenuKey(Qt::Key_Return,QStringLiteral("Return"),fm)==
+          (fm.inFontUcs4(0x21b5)?QString(QChar(0x21b5)):QStringLiteral("Ret")));
+    CHECK(fm.horizontalAdvance(shown)<fm.horizontalAdvance(raw));
+    CHECK(compactMenuShortcut(keypad.toString(QKeySequence::NativeText),fm)!=shown);
+    CHECK(compactMenuShortcut(QStringLiteral("Ctrl++"),fm)==QStringLiteral("Ctrl++"));
+    CHECK(compactMenuShortcut(QStringLiteral("Owned arbitrary tab label"),fm)==QStringLiteral("Owned arbitrary tab label"));
+    const QKeySequence multi(QKeyCombination(Qt::ControlModifier|Qt::AltModifier,Qt::Key_Return),
+                             QKeyCombination(Qt::ShiftModifier,Qt::Key_Backspace));
+    const auto multiRaw=multi.toString(QKeySequence::NativeText);
+    const auto multiShown=compactMenuShortcut(multiRaw,fm);
+    CHECK(multiShown.contains(QStringLiteral(", "))&&fm.horizontalAdvance(multiShown)<=fm.horizontalAdvance(multiRaw));
+    const auto bindings=multi.toString(QKeySequence::PortableText);
+    for(const auto key:{Qt::Key_Escape,Qt::Key_Tab,Qt::Key_Backtab,Qt::Key_Backspace,Qt::Key_Delete,
+                         Qt::Key_Left,Qt::Key_Right,Qt::Key_Up,Qt::Key_Down,Qt::Key_PageUp,Qt::Key_PageDown,
+                         Qt::Key_Home,Qt::Key_End,Qt::Key_Space,Qt::Key_Insert}) {
+        const auto original=QKeySequence(QKeyCombination(Qt::AltModifier,key)).toString(QKeySequence::NativeText);
+        const auto preview=compactMenuShortcut(original,fm);
+        CHECK(!preview.isEmpty()&&fm.horizontalAdvance(preview)<=fm.horizontalAdvance(original));
+    }
+    ShortcutTranslator translator;QCoreApplication::installTranslator(&translator);
+    const auto localized=properties.toString(QKeySequence::NativeText);
+    const auto translated=compactMenuShortcut(localized,fm);
+    // Native Qt modifier spelling is preserved, not manually reconstructed.
+    const auto mod=QKeySequence(QKeyCombination(Qt::ControlModifier,Qt::Key_A)).toString(QKeySequence::NativeText);
+    CHECK(translated.startsWith(mod.left(mod.size()-1)));
+    CHECK(fm.horizontalAdvance(translated)<=fm.horizontalAdvance(localized));
+    QCoreApplication::removeTranslator(&translator);
+    CHECK(properties.toString(QKeySequence::NativeText)==raw);
+    CHECK(multi.toString(QKeySequence::PortableText)==bindings);
+
+    for(const auto direction:{Qt::LeftToRight,Qt::RightToLeft}) {
+        MenuOptionProbe menu;menu.setFont(font);menu.setLayoutDirection(direction);smallthingz::useContextMenuColumns(menu);
+        auto *action=menu.addAction(QStringLiteral("Properties"));action->setShortcut(properties);action->setShortcutVisibleInContextMenu(true);
+        auto *other=menu.addAction(QStringLiteral("Very long title to be elided when constrained"));other->setShortcut(multi);other->setShortcutVisibleInContextMenu(true);
+        auto *sub=menu.addMenu(QStringLiteral("Submenu"));sub->addAction(QStringLiteral("Child"));
+        menu.setMaximumWidth(160);
+        menu.popup(QPoint(20,20));QApplication::processEvents();
+        CHECK(menu.isVisible());
+        auto item=menu.actualOption(action);
+        // QMenu::paintEvent fills the actual action rectangle after its
+        // protected initStyleOption call; mirror that exact public geometry.
+        item.rect=menu.actionGeometry(action);
+        const auto preview=menuItemShortcutPreview(item,&menu);
+        CHECK(menuItemKeys(item.text)==raw&&action->shortcut()==properties);
+        CHECK(preview==shown);
+        const auto rawRow=menu.actionGeometry(action);
+        const auto row=menuVisibleItemRect(item,&menu);
+        CHECK(row.height()==rawRow.height()&&row.y()==rawRow.y());
+        const auto cols=menuColumns(item,&menu,false,12,MenuShortcutAdmission::Context);
+        const int available=row.width()-14-cols.arrows-(item.menuHasCheckableItems?15:0)-(item.maxIconWidth>0?20:0);
+        // The actual row has enough width for the compact key preview and
+        // minimum title, even where the neighboring long shortcut is elided.
+        CHECK(cols.keys==menuShortcutPreviewWidth(shown,fm));
+        CHECK(available>=cols.keys+12+20);
+        const auto pix=menu.grab();
+        CHECK(!pix.isNull()&&pix.deviceIndependentSize().width()==menu.width());
+        const qreal dpr=pix.devicePixelRatio();
+        CHECK(qFuzzyCompare(dpr,qEnvironmentVariable("QT_SCALE_FACTOR","1").toDouble()));
+        const int keyRight=row.right()-7-cols.arrows;
+        const auto key=QStyle::visualRect(direction,row,QRect(keyRight-cols.keys+1,row.top(),cols.keys,row.height()));
+        const auto image=pix.toImage().convertToFormat(QImage::Format_ARGB32);
+        const int left=qRound(key.left()*dpr),right=qRound((key.right()+1)*dpr)-1;
+        const int top=qRound(key.top()*dpr),bottom=qRound((key.bottom()+1)*dpr)-1;
+        CHECK(image.rect().contains(QPoint(left,top))&&image.rect().contains(QPoint(right,bottom)));
+        const auto bg=image.pixel(left,top);
+        int ink=0,edgeInk=0;
+        for(int yy=top;yy<=bottom;++yy)for(int xx=left;xx<=right;++xx)if(image.pixel(xx,yy)!=bg){
+            ++ink;if(xx==left||xx==right)++edgeInk;
+        }
+        fprintf(stderr,"pixel probe %s %s widget%d rawRow%d visibleRow%d frame %d,%d..%d,%d ink%d edge%d bg%08x\n",profile,direction==Qt::LeftToRight?"ltr":"rtl",menu.width(),rawRow.width(),row.width(),left,top,right,bottom,ink,edgeInk,bg);
+        CHECK(pix.save(QStringLiteral("properties-%1-%2.png").arg(QString::fromLatin1(profile),direction==Qt::LeftToRight?QStringLiteral("ltr"):QStringLiteral("rtl"))));
+        CHECK(ink>8&&edgeInk==0);
+        fprintf(stderr,"%s %s DPR%.1f row%d shortcut %s → %s advance%d ink_width%d ink_pixels%d edge_pixels%d\n",profile,direction==Qt::LeftToRight?"ltr":"rtl",dpr,row.width(),qPrintable(raw),qPrintable(shown),fm.horizontalAdvance(shown),cols.keys,ink,edgeInk);
+        CHECK(menu.actualOption(action).text==item.text&&action->shortcut()==properties);
+        menu.close();QApplication::processEvents();
+    }
 }
 
 int main(int argc,char **argv)
@@ -139,6 +240,7 @@ int main(int argc,char **argv)
         verifyDirectPopup(Keys::Visible,true,false,direction,280);
     }
     verifyMenuBar();
+    verifyCompactShortcuts("shared");
     app.setStyle(new ::SharpMenuStyle(QStyleFactory::create("Fusion")));
     for(const auto direction:{Qt::LeftToRight,Qt::RightToLeft}) {
         // FM uses exclusively context/direct popup semantics by construction
@@ -148,5 +250,7 @@ int main(int argc,char **argv)
         verifyDirectPopup(Keys::Visible,false,true,direction);
         verifyDirectPopup(Keys::ExplicitTab,false,true,direction);
     }
+    verifyCompactShortcuts("myfm");
+    fprintf(stderr,"SMALLTHINGZ_QT_SHARED_MENU_COLUMNS_PASS\n");
     qInfo("SMALLTHINGZ_QT_SHARED_MENU_COLUMNS_PASS");
 }

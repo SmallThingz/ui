@@ -13,43 +13,159 @@ namespace smallthingz {
 namespace detail {
 enum class MenuShortcutAdmission { All, Context };
 
-struct MenuColumns { int arrows=0, keys=0; };
+struct MenuColumns {
+    int arrows=0, keys=0, nativeKeys=0;
+    bool compactReservationSafe=false;
+};
 
+// Qt still owns the actual QAction shortcut and its accessible metadata.
+// Only canonical native key text is condensed; explicit tab labels that
+// are not a recognized key sequence remain exactly as supplied.
 inline QString menuItemKeys(const QString &text)
 {
     const auto tab=text.indexOf(QLatin1Char('\t'));
     return tab<0?QString():text.mid(tab+1);
 }
 
-// Qt adds the final maximum shortcut width after sizing individual rows.
-// Reserve a consistent gap and arrow column even before reaching a late
-// shortcut. During paint, Qt already supplies the finalized reservation.
+inline QString compactMenuKey(Qt::Key key,const QString &native,const QFontMetrics &fm)
+{
+    QChar glyph;
+    QString fallback=native;
+    switch(key) {
+    case Qt::Key_Return: glyph=QChar(0x21b5); if(native==QStringLiteral("Return"))fallback=QStringLiteral("Ret"); break;
+    case Qt::Key_Tab: glyph=QChar(0x21b9); break;
+    case Qt::Key_Backtab: glyph=QChar(0x21e4); break;
+    case Qt::Key_Backspace: glyph=QChar(0x232b); if(native==QStringLiteral("Backspace"))fallback=QStringLiteral("Bksp"); break;
+    case Qt::Key_Delete: glyph=QChar(0x2326); if(native==QStringLiteral("Delete"))fallback=QStringLiteral("Del"); break;
+    case Qt::Key_Left: glyph=QChar(0x2190); break;
+    case Qt::Key_Up: glyph=QChar(0x2191); break;
+    case Qt::Key_Right: glyph=QChar(0x2192); break;
+    case Qt::Key_Down: glyph=QChar(0x2193); break;
+    case Qt::Key_Space: glyph=QChar(0x2423); break;
+    // Enter is a different key from Return, including a keypad modifier;
+    // keep its native name rather than making the two previews identical.
+    case Qt::Key_Escape: if(native==QStringLiteral("Escape"))fallback=QStringLiteral("Esc"); break;
+    case Qt::Key_PageUp: if(native==QStringLiteral("Page Up"))fallback=QStringLiteral("PgUp"); break;
+    case Qt::Key_PageDown: if(native==QStringLiteral("Page Down"))fallback=QStringLiteral("PgDn"); break;
+    case Qt::Key_Insert: if(native==QStringLiteral("Insert"))fallback=QStringLiteral("Ins"); break;
+    default: break;
+    }
+    if(!glyph.isNull()&&fm.inFontUcs4(glyph.unicode()))return QString(glyph);
+    return fallback;
+}
+
+inline QString compactMenuShortcut(const QString &raw,const QFontMetrics &fm)
+{
+    if(raw.isEmpty())return raw;
+    const auto seq=QKeySequence::fromString(raw,QKeySequence::NativeText);
+    if(seq.isEmpty()||seq.toString(QKeySequence::NativeText)!=raw)return raw;
+    QStringList actual,compact;
+    for(int i=0;i<seq.count();++i) {
+        const auto chord=seq[i];
+        const auto full=QKeySequence(chord).toString(QKeySequence::NativeText);
+        const auto native=QKeySequence(QKeyCombination(Qt::NoModifier,chord.key())).toString(QKeySequence::NativeText);
+        actual.append(full);
+        // Keep the native modifier order, names and separators intact.
+        // When the platform formats a key in another way, leave it alone.
+        if(native.isEmpty()||!full.endsWith(native))compact.append(full);
+        else compact.append(full.left(full.size()-native.size())+compactMenuKey(chord.key(),native,fm));
+    }
+    const QString separator=QStringLiteral(", ");
+    if(actual.join(separator)!=raw)return raw;
+    const QString shown=compact.join(separator);
+    return fm.horizontalAdvance(shown)<=fm.horizontalAdvance(raw)?shown:raw;
+}
+
+inline int menuShortcutPreviewWidth(const QString &shown,const QFontMetrics &fm)
+{
+    // Some fonts give symbols a negative bearing or a wider ink box than
+    // their advance. The painter needs that actual ink width, not just the
+    // nominal native shortcut advance Qt reserved before our style.
+    return shown.isEmpty()?0:qMax(fm.horizontalAdvance(shown),fm.boundingRect(shown).width())+2;
+}
+
+inline QString menuItemShortcutPreview(const QStyleOptionMenuItem &item,const QWidget *widget)
+{
+    return compactMenuShortcut(menuItemKeys(item.text),QFontMetrics(widget?widget->font():item.font,widget));
+}
+
+// Qt adds its final *native* maximum shortcut width after sizing rows.
+// Measure the actual compact preview separately. For unmarked menus with
+// ambiguous context/menu-bar visibility, don't subtract an unproven native
+// reservation. In paint only the actual displayed row needs key space;
+// every shortcut still aligns to the same trailing edge.
 inline MenuColumns menuColumns(const QStyleOptionMenuItem &item,
                                const QWidget *widget, bool measuring,
                                int arrowWidth, MenuShortcutAdmission admission)
 {
     MenuColumns columns;
     const QFontMetrics fm(widget?widget->font():item.font,widget);
-    columns.keys=qMax(item.reservedShortcutWidth,
-                      fm.horizontalAdvance(menuItemKeys(item.text)));
+    const auto raw=menuItemKeys(item.text);
+    columns.nativeKeys=qMax(item.reservedShortcutWidth,fm.horizontalAdvance(raw));
+    columns.keys=menuShortcutPreviewWidth(compactMenuShortcut(raw,fm),fm);
+    int contextNative=0;
     if(item.menuItemType==QStyleOptionMenuItem::SubMenu)columns.arrows=arrowWidth;
     if(const auto *menu=qobject_cast<const QMenu*>(widget)) {
         for(const auto *action:menu->actions()) {
             if(!action->isVisible()||action->isSeparator())continue;
             if(action->menu())columns.arrows=arrowWidth;
             if(!measuring){if(columns.arrows)break;continue;}
+            // A QWidgetAction's widget sets its own geometry, not Qt's
+            // shortcut reservation. Ordinary QWidgetActions with no widget
+            // are unusual; leave their raw reservation conservative.
+            if(const auto *wa=qobject_cast<const QWidgetAction*>(action);wa&&wa->defaultWidget())continue;
             const QString text=action->text();
             const auto tab=text.indexOf(QLatin1Char('\t'));
-            QString keys;
-            if(tab>=0)keys=text.mid(tab+1);
-            else if(admission==MenuShortcutAdmission::All||
-                    action->isShortcutVisibleInContextMenu())
-                keys=action->shortcut().toString(QKeySequence::NativeText);
-            columns.keys=qMax(columns.keys,fm.horizontalAdvance(keys));
+            const bool visibleInContext=tab>=0||action->isShortcutVisibleInContextMenu();
+            const auto keys=tab>=0?text.mid(tab+1):action->shortcut().toString(QKeySequence::NativeText);
+            const int nativeWidth=fm.horizontalAdvance(keys);
+            if(visibleInContext)contextNative=qMax(contextNative,nativeWidth);
+            if(admission==MenuShortcutAdmission::All||visibleInContext) {
+                columns.nativeKeys=qMax(columns.nativeKeys,nativeWidth);
+                columns.keys=qMax(columns.keys,menuShortcutPreviewWidth(compactMenuShortcut(keys,fm),fm));
+            }
         }
     }
+    columns.compactReservationSafe=admission==MenuShortcutAdmission::Context||contextNative==columns.nativeKeys;
     return columns;
 }
+
+inline int menuShortcutWidthAdjustment(const MenuColumns &columns,const QWidget *widget)
+{
+    if(!qobject_cast<const QMenu*>(widget))return columns.keys;
+    return columns.compactReservationSafe?columns.keys-columns.nativeKeys:0;
+}
+
+inline int menuNativeShortcutReservation(const MenuColumns &columns,const QWidget *widget)
+{
+    return qobject_cast<const QMenu*>(widget)?columns.nativeKeys:0;
+}
+// QMenu can still lay out a raw native shortcut wider than a constrained
+// popup QWidget. Paint within the actual visible horizontal row, instead
+// of anchoring shortcuts against an offscreen internal action rectangle.
+// Keep the original vertical geometry so scrolling never shifts baselines.
+inline QRect menuVisibleItemRect(const QStyleOptionMenuItem &item,const QWidget *widget)
+{
+    auto row=item.rect;
+    if(qobject_cast<const QMenu*>(widget)) {
+        row.setLeft(qMax(row.left(),widget->rect().left()+1));
+        row.setRight(qMin(row.right(),widget->rect().right()-1));
+    }
+    return row;
+}
+
+inline void paintMenuShortcut(QPainter *p,const QRect &rect,const QString &keys,
+                              const QFont &font,const QWidget *widget,bool rtl)
+{
+    // The measured +2 px ink allowance also provides a real inner clip
+    // margin, including for a right-aligned symbol with a negative bearing.
+    const auto inner=rect.adjusted(1,0,-1,0);
+    if(inner.isEmpty())return;
+    p->setFont(font);
+    p->drawText(inner,Qt::AlignAbsolute|(rtl?Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter|Qt::TextSingleLine,
+                QFontMetrics(font,widget).elidedText(keys,Qt::ElideLeft,inner.width()));
+}
+
 inline void paintMenuIcon(QPainter*p,const QIcon&icon,const QRect&r,const QColor&fg,bool enabled,bool checked){
   if(icon.isNull()||r.isEmpty())return;
   const auto dpr=p->device()->devicePixelRatioF();
@@ -149,7 +265,7 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
  static int checkSpace(const QStyleOptionMenuItem&m){return m.menuHasCheckableItems?checkWidth:0;}
  static int iconSpace(const QStyleOptionMenuItem&m){return m.maxIconWidth>0||!m.icon.isNull()?iconSize+iconGap:0;}
  static QString label(const QStyleOptionMenuItem&m){return m.text.section('\t',0,0);}
- static QString shortcut(const QStyleOptionMenuItem&m){return detail::menuItemKeys(m.text);}
+ static QString shortcut(const QStyleOptionMenuItem&m,const QWidget*w){return detail::menuItemShortcutPreview(m,w);}
  static QFont itemFont(const QStyleOptionMenuItem&m){auto f=m.font;if(m.menuItemType==QStyleOptionMenuItem::DefaultItem)f.setBold(true);return f;}
  static QFont keysFont(const QStyleOptionMenuItem&m,const QWidget*w){return w?w->font():m.font;}
  static detail::MenuColumns columns(const QStyleOptionMenuItem&m,const QWidget*w,bool measure){
@@ -202,10 +318,10 @@ public:
     const QFontMetrics fm(itemFont(*m),w);const auto c=columns(*m,w,true);
     const int title=fm.size(Qt::TextSingleLine|Qt::TextShowMnemonic,label(*m)).width()+2;
     int width=2*pad+checkSpace(*m)+iconSpace(*m)+title+(c.keys?keyGap:0)+c.arrows;
-    if(!qobject_cast<const QMenu*>(w))width+=c.keys;
+    width+=detail::menuShortcutWidthAdjustment(c,w);
     if(w&&w->screen()){
      const int screenWidth=w->screen()->availableGeometry().width()-2*pixelMetric(PM_MenuDesktopFrameWidth,o,w)-2;
-     width=qMin(width,qMax(1,qMin(screenWidth,w->maximumWidth()-2)-c.keys));
+     width=qMin(width,qMax(1,qMin(screenWidth,w->maximumWidth()-2)-detail::menuNativeShortcutReservation(c,w)));
     }
     return QSize(qMax(1,width),qMax(24,fm.height()+8));
    }
@@ -246,7 +362,7 @@ public:
   if(o&&element==CE_MenuEmptyArea&&menu(o,w)){p->fillRect(o->rect,menuSurface(*o,w));return;}
   if(element!=CE_MenuItem){QProxyStyle::drawControl(element,o,p,w);return;}
   auto*m=qstyleoption_cast<const QStyleOptionMenuItem*>(o);if(!m){QProxyStyle::drawControl(element,o,p,w);return;}
-  const auto r=m->rect;const bool enabled=m->state&State_Enabled,selected=enabled&&(m->state&State_Selected);
+  const auto r=detail::menuVisibleItemRect(*m,w);if(r.isEmpty())return;const bool enabled=m->state&State_Enabled,selected=enabled&&(m->state&State_Selected);
   const auto popupGroup=menuGroup(*m,w);
   const auto group=enabled?popupGroup:QPalette::Disabled;
   const auto surface=menuSurface(*m,w);
@@ -263,7 +379,7 @@ public:
   }
   if(!m->icon.isNull()){auto ir=vr(QRect(left+check,cy-iconSize/2,iconSize,iconSize));detail::paintMenuIcon(p,m->icon,ir,fg,enabled,m->checked);}
   const auto f=itemFont(*m);p->setFont(f);p->setPen(fg);
-  const auto keys=shortcut(*m);const auto c=columns(*m,w,false);
+  const auto keys=shortcut(*m,w);const auto c=columns(*m,w,false);
   const int right=r.right()-pad-c.arrows,leading=left+check+icons;
   const int available=qMax(0,right-leading+1);
   const int keyWidth=keys.isEmpty()?0:qMin(c.keys,qMax(0,available-keyGap-20));
@@ -273,8 +389,7 @@ public:
   const QFontMetrics fm(f,w);const bool rtl=m->direction==Qt::RightToLeft;
   p->drawText(titleRect,int(Qt::AlignAbsolute|(rtl?Qt::AlignRight:Qt::AlignLeft)|Qt::AlignVCenter|Qt::TextSingleLine)|mnemonic,
     fm.elidedText(label(*m),Qt::ElideRight,titleRoom,mnemonic));
-  if(keyWidth){const auto k=vr(QRect(right-keyWidth+1,r.top(),keyWidth,r.height()));const auto kf=keysFont(*m,w);p->setFont(kf);
-   p->drawText(k,Qt::AlignAbsolute|(rtl?Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter|Qt::TextSingleLine,QFontMetrics(kf,w).elidedText(keys,Qt::ElideLeft,keyWidth));}
+  if(keyWidth)detail::paintMenuShortcut(p,vr(QRect(right-keyWidth+1,r.top(),keyWidth,r.height())),keys,keysFont(*m,w),w,rtl);
   if(m->menuItemType==QStyleOptionMenuItem::SubMenu){const auto a=vr(QRect(r.right()-pad-arrowWidth+1,cy-4,arrowWidth,8));const int sign=m->direction==Qt::RightToLeft?-1:1;const int x=a.center().x();p->setPen(QPen(fg,1.2));p->drawLine(x-2*sign,cy-4,x+2*sign,cy);p->drawLine(x+2*sign,cy,x-2*sign,cy+4);}
   p->restore();
  }
