@@ -85,12 +85,6 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         applyStyle(NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false,
             filled = true, endPaddingDp = 48f))
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        val icon = MaterialRoundedIconDrawable(MaterialRoundedIcon.Search, density, colors.muted)
-        icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
-        hint = android.text.SpannableString("   $label").apply {
-            setSpan(android.text.style.ImageSpan(icon, android.text.style.DynamicDrawableSpan.ALIGN_CENTER),
-                0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
         imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
         setText(value)
         setSelection(value.length)
