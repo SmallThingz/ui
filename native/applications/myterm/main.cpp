@@ -1725,7 +1725,7 @@ public:
             const auto result=attachmentStore_.append(data,format.section('/',1),
                 [this](const QByteArray &path){return sendInput(path);});
             QString error;
-            switch(result){
+            switch(result.code){
             case Result::TooLarge:
                 error=QStringLiteral("Image attachment exceeds the 32 MiB limit");break;
             case Result::PaneLimit:
@@ -1733,11 +1733,12 @@ public:
             case Result::ProcessLimit:
                 error=QStringLiteral("Image would exceed MyTerm's 256 MiB or 128-file limit. Close an unused pane to release its attachments.");break;
             case Result::IoError:
-                error=QStringLiteral("Unable to save image attachment");break;
+            case Result::InputRejected:
+                error=result.detail;break;
             default:break;
             }
             if(!retired_&&!error.isEmpty()){
-                QApplication::beep();QToolTip::showText(mapToGlobal(QPoint(margin,margin)),error,this);
+                QApplication::beep();QToolTip::showText(mapToGlobal(QPoint(margin,margin)),Qt::convertFromPlainText(error),this);
             }
             return true;
         }
@@ -5374,12 +5375,6 @@ int main(int argc, char **argv) {
     // reservation per helper thread. Keep an explicit user override intact.
     if(!qEnvironmentVariableIsSet("MALLOC_ARENA_MAX")&&!qEnvironmentVariableIsSet("GLIBC_TUNABLES"))mallopt(M_ARENA_MAX,2);
 #endif
-    if (QByteArray(argv[0]).split('/').last()=="myterm-test") {
-        if(argc==1) return myterm_protocol_test(0);
-        if(argc==2 && QByteArray(argv[1])=="--visual") return myterm_protocol_test(1);
-        fprintf(argc==2 && QByteArray(argv[1])=="--help"?stdout:stderr,"Usage: myterm-test [--visual]\nRun automatic protocol assertions, or print a live terminal gallery.\n");
-        return argc==2 && QByteArray(argv[1])=="--help"?0:2;
-    }
     // These modes must never fall through to GUI or shell startup, even
     // when mixed with options that QApplication would consume.
     for (int i = 1; i < argc; ++i) {
