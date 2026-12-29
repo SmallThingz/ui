@@ -79,11 +79,26 @@ inline Descriptors openFiles(const QList<QUrl>&urls,const std::shared_ptr<std::a
         }
         const int fd=::open(native.constData(),O_PATH|O_NOFOLLOW|O_CLOEXEC);
         if(fd<0){result.error="File sharing could not open the selected item";return result;}
-        QDBusUnixFileDescriptor descriptor;descriptor.giveFileDescriptor(fd);
+        QDBusUnixFileDescriptor pinned;pinned.giveFileDescriptor(fd);
         struct stat st{},named{};
-        if(!descriptor.isValid()||::fstat(fd,&st)!=0||::lstat(native.constData(),&named)!=0||
+        if(!pinned.isValid()||::fstat(fd,&st)!=0||::lstat(native.constData(),&named)!=0||
            st.st_dev!=named.st_dev||st.st_ino!=named.st_ino||
            (!S_ISREG(st.st_mode)&&!S_ISDIR(st.st_mode))){
+            result.error="File sharing selection changed or is unsupported";return result;
+        }
+        // The document portal rejects O_PATH descriptors bearing O_NOFOLLOW.
+        // Reopen the held kernel object, never the selected pathname again.
+        const auto proc=QByteArray("/proc/self/fd/")+QByteArray::number(pinned.fileDescriptor());
+        const int portalFd=::open(proc.constData(),O_PATH|O_CLOEXEC);
+        if(portalFd<0){result.error="File sharing could not prepare the selected item";return result;}
+        QDBusUnixFileDescriptor descriptor;descriptor.giveFileDescriptor(portalFd);
+        struct stat reopened{};
+        const int flags=::fcntl(portalFd,F_GETFL);
+        const int descriptorFlags=::fcntl(portalFd,F_GETFD);
+        if(!descriptor.isValid()||flags<0||(flags&O_PATH)!=O_PATH||(flags&O_NOFOLLOW)||
+           descriptorFlags<0||!(descriptorFlags&FD_CLOEXEC)||
+           ::fstat(portalFd,&reopened)!=0||st.st_dev!=reopened.st_dev||st.st_ino!=reopened.st_ino||
+           (st.st_mode&S_IFMT)!=(reopened.st_mode&S_IFMT)){
             result.error="File sharing selection changed or is unsupported";return result;
         }
         fds.append(descriptor);
