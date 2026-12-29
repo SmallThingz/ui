@@ -4,29 +4,24 @@ import smallthingz.ui.dsl.SettingsSection
 import android.content.Context
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import smallthingz.ui.R as MailUi
-import android.view.View
-import android.widget.LinearLayout
+import android.graphics.drawable.Drawable
 import androidx.appcompat.app.AppCompatDelegate
 import android.widget.FrameLayout
-import smallthingz.ui.common.DropdownContent
-import smallthingz.ui.common.DropdownField
 import smallthingz.ui.common.DropdownGroup
 import smallthingz.ui.common.DropdownSelectionPolicy
 import smallthingz.ui.common.DropdownDismissPolicy
-import smallthingz.ui.common.ToggleRow
-import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.*
 
 // One effective rendering recipe, independent of the storage defaults or
 // number of preference changes while a settings page is open.
-internal data class MailRowPresentation(val previewLines: Int, val left: Int, val right: Int) {
+internal data class MailRowPresentation(val previewLines: Int, val left: Int, val right: Int, val names: Boolean = true) {
     val swipe get() = left != 0 || right != 0
 }
 internal data class MailPresentation(val rows: MailRowPresentation, val fontPercent: Int)
 
 internal class MailSettings(context: Context) {
     private val store = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-    val previewLines get() = if (store.getBoolean("preview", store.getInt("lines", 1) > 0)) 1 else 0
+    val previewLines get() = 1
     val senderAboveSubject get() = true
     val pageOrder get() = MailPageOrder.entries.getOrElse(store.getInt("pageOrder", 0)) { MailPageOrder.Server }
     val left get() = store.getInt("left", if (store.getBoolean("swipe", true)) 4 else 0).coerceIn(0, 4)
@@ -34,7 +29,8 @@ internal class MailSettings(context: Context) {
     val swipe get() = left != 0 || right != 0
     val fontPercent get() = store.getInt("font", 100).coerceIn(80, 160)
     val nightMode get() = store.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-    fun rowPresentation() = MailRowPresentation(previewLines, left, right)
+    val names get() = store.getInt("names", 1) != 0
+    fun rowPresentation() = MailRowPresentation(previewLines, left, right, names)
     fun presentation() = MailPresentation(rowPresentation(), fontPercent)
     fun set(key: String, value: Int) {
         val current = when (key) {
@@ -46,11 +42,6 @@ internal class MailSettings(context: Context) {
             else -> if (store.contains(key)) store.getInt(key, value) else null
         }
         if (current != value) store.edit().putInt(key, value).apply()
-    }
-    fun set(key: String, value: Boolean) {
-        val current = if (key == "preview") previewLines > 0
-            else if (store.contains(key)) store.getBoolean(key, value) else null
-        if (current != value) store.edit().putBoolean(key, value).apply()
     }
 }
 
@@ -73,39 +64,10 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     fun group() = SettingsSection(body.context, colors, recipe).also {
         body.addView(it.view, -1, -2)
     }
-    // Appearance and interactions are ordinary inline rows, without
-    // nested section destinations or section-surface chrome.
-    fun addInline(view: View, title: String, detail: String? = null) {
-        view.filterTouchesWhenObscured = true
-        body.addView(view, -1, -2)
-        search?.add(title, detail) { view.revealSetting() }
-    }
-    fun toggle(title: String, key: String, initial: Boolean) {
-        val state = ToggleState(title, initial, true)
-        lateinit var control: ToggleRow
-        control = ToggleRow(body.context, state, controls) { value ->
-            if (body.isAttachedToWindow) {
-                prefs.set(key, value)
-                control.bind(state.copy(checked = value), controls)
-            }
-        }
-        cleanup += control
-        addInline(control.view, title)
-    }
     val dropdowns by lazy {
         DropdownGroup(controls, { window.findViewById<FrameLayout>(android.R.id.content) },
             { body.isAttachedToWindow }, DropdownSelectionPolicy.EXPLICIT, DropdownDismissPolicy.CANCEL)
             .also { cleanup += it }
-    }
-    fun choice(title: String, key: String, initial: Int, options: List<Int>, suffix: String = "", labels: List<String>? = null) {
-        val content = DropdownContent(title, initial, options) { labels?.get(it) ?: "$it$suffix" }
-        lateinit var field: DropdownField<Int>
-        field = dropdowns.field(body.context, content) { selected ->
-            prefs.set(key, selected)
-            field.bind(content.copy(selected = selected))
-        }
-        cleanup += field
-        addInline(field.view, title, options.joinToString(" · ", transform = content.optionLabel))
     }
     fun open(action: () -> Unit) {
         if (body.isAttachedToWindow) action()
@@ -123,37 +85,57 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
             group.row(item.title, item.detail, icon = glyph(Glyph.Devices), onClick = item.action)
         }
     } else {
-        toggle("Show message preview", "preview", prefs.previewLines > 0)
-        choice("Message text size", "font", prefs.fontPercent, listOf(80, 90, 100, 110, 125, 140, 160), "%")
-        val actions = listOf("None", "Mark read or unread", "Select", "Add or remove star", "Move to Trash")
-        choice("Swipe left", "left", prefs.left, actions.indices.toList(), labels = actions)
-        choice("Swipe right", "right", prefs.right, actions.indices.toList(), labels = actions)
-    }
-    if (home) {
         val general = group()
-        fun destination(title: String, icon: Glyph, action: () -> Unit) {
-            general.row(title, icon = glyph(icon)) { open(action) }
+        fun choice(title: String, icon: Int, initial: String, choices: List<String>, save: (Int) -> Unit) {
+            val drawable = getDrawable(icon)
+            lateinit var row: NativeSettingsRow
+            fun pick(): Unit = open {
+                choose(title, choices) { index ->
+                    if (body.isAttachedToWindow) {
+                        save(index)
+                        row.bind(title, icon = drawable, value = choices[index], onClick = ::pick)
+                    }
+                }
+            }
+            row = general.row(title, value = initial, icon = drawable, onClick = ::pick)
+            search?.add(title, choices.joinToString(" · ")) { row.revealSetting() }
+        }
+        val sizes = listOf(80, 90, 100, 110, 125, 140, 160)
+        choice("Message text size", R.drawable.ic_format_size, "${prefs.fontPercent}%", sizes.map { "$it%" }) {
+            prefs.set("font", sizes[it])
+        }
+        val senders = listOf("Email addresses", "Names")
+        choice("Show senders as", R.drawable.ic_person, senders[if (prefs.names) 1 else 0], senders) {
+            prefs.set("names", it)
+        }
+        val actions = listOf("None", "Mark read or unread", "Select", "Add or remove star", "Move to Trash")
+        choice("Swipe left", R.drawable.ic_swipe_left, actions[prefs.left], actions) { prefs.set("left", it) }
+        choice("Swipe right", R.drawable.ic_swipe_right, actions[prefs.right], actions) { prefs.set("right", it) }
+        fun destination(title: String, icon: Drawable?, action: () -> Unit) {
+            general.row(title, icon = icon) { open(action) }
             search?.add(title) { open(action) }
         }
-        destination("Connections", Glyph.Devices) { connections() }
-        if(android.os.Build.VERSION.SDK_INT>=37)
-            destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
-        destination("Storage used", Glyph.Folder) { storageSettings() }
-        destination("Account backups", Glyph.Folder) {
-            choose("Account backups", listOf("Save encrypted file", "Restore encrypted file",
-                "Save plain JSON (includes passwords)", "Restore plain JSON")) {
+        destination("Connections", glyph(Glyph.Devices)) { connections() }
+        if (android.os.Build.VERSION.SDK_INT >= 37)
+            destination("Local network mail access", getDrawable(R.drawable.ic_wifi)) { requestLocalMailPermission() }
+        destination("Storage", getDrawable(R.drawable.ic_storage)) { storageSettings() }
+        destination("Backup", getDrawable(R.drawable.ic_backup)) {
+            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore")) {
                 when (it) {
-                    0 -> encryptedCredentials(true)
-                    1 -> encryptedCredentials(false)
-                    2 -> exportCredentials()
-                    3 -> importCredentials()
+                    0 -> exportCredentials()
+                    1 -> encryptedCredentials()
+                    2 -> importCredentials()
                 }
             }
         }
         val labels = model.accounts.value.toList()
         if (labels.isNotEmpty()) {
+            body.addView(NativeText(this, colors.pageControls, NativeTextStyle(16f, 22f, 500)).apply {
+                text = "Accounts"
+                isAccessibilityHeading = true
+                setPadding(0, dp(spacing.bodyGapDp), 0, dp(spacing.stackedGapDp))
+            }, -1, -2)
             val accounts = group()
-            (accounts.view.layoutParams as LinearLayout.LayoutParams).topMargin = dp(spacing.stackedGapDp)
             labels.forEachIndexed { index, label ->
                 val user = label.substringBeforeLast(" · ")
                 val host = label.substringAfterLast(" · ")
@@ -165,7 +147,8 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
                         }
                     }
                 }
-                accounts.row(user, host, icon = getDrawable(MailUi.drawable.ic_group), onClick = openAccount)
+                accounts.row(user, host, icon = getDrawable(R.drawable.ic_person), onClick = openAccount)
+                    .setAccessory(accountAvatarView(label, true))
                 search?.addAccount(user, host, openAccount)
             }
         }

@@ -161,6 +161,7 @@ data class NativeSettingsSelectorStyle(
     val sectionTitle: TextStyle = defaultSectionTitle,
     val retentionSection: NativeRetentionSectionLayout = NativeRetentionSectionLayout(),
     val recordingSection: NativeRecordingSectionLayout = NativeRecordingSectionLayout(),
+    val compactTheme: Boolean = false,
 ) {
     internal constructor(typography: NativeTypography) : this(sectionTitle = sectionTitleStyle(typography))
 
@@ -193,7 +194,7 @@ data class NativeSettingsSelectorStyle(
         onSelectionRequest: (NativeThemeMode) -> Boolean,
     ): NativeThemeSelector = NativeThemeSelector(context, palette, selected, palette.content,
         SettingsThemePresentation(context, this, palette, textDensity, fontResolver,
-            onPaintedSurfaceChanged, titlePaintedSurface), textDensity.density, inputAllowed, segmented, onSelectionRequest)
+            onPaintedSurfaceChanged, titlePaintedSurface), textDensity.density, inputAllowed, segmented, onSelectionRequest, compact = compactTheme)
 
     /**
      * The same localized Theme row inside a host that already owns the section's side gutters.
@@ -213,7 +214,7 @@ data class NativeSettingsSelectorStyle(
     ): NativeThemeSelector = NativeThemeSelector(context, palette, selected, palette.content,
         SettingsThemePresentation(context, this, palette, textDensity, fontResolver,
             onPaintedSurfaceChanged, titlePaintedSurface), textDensity.density, inputAllowed, segmented,
-        onSelectionRequest, sectionInsetByHost = true)
+        onSelectionRequest, sectionInsetByHost = true, compact = compactTheme)
 }
 
 data class NativeRetentionSectionLayout(

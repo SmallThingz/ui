@@ -61,22 +61,25 @@ class NativeMailDrawer @JvmOverloads constructor(
     private var presented: String? = null
     private val folderPage = MailFolderPageScope()
 
-    fun bind(user: String?, chooseFolder: (() -> Unit)?, page: Any? = null) {
+    var accountAvatar: ((String, Boolean) -> View?)? = null
+
+    @JvmOverloads
+    fun bind(user: String?, chooseFolder: (() -> Unit)?, page: Any? = null, account: String? = user) {
         val scopedChoice = chooseFolder.takeIf { page != null }
         if (folderPage.bind(page.takeIf { scopedChoice != null })) folderMenu.close()
         if (user.isNullOrBlank()) accountAnchor.unbind() else {
             accountAnchor.bind()
             accountAnchor.setSelection(user)
         }
-        if (presented != user) {
-            presented = user
+        if (presented != account) {
+            presented = account
             toolbar.setNavigationAvatar(when {
                 user.isNullOrBlank() -> null
                 user == "Unified inbox" -> icon(R.drawable.ic_group).apply {
                     val side = (48f * density).roundToInt()
                     layoutParams = FrameLayout.LayoutParams(side, side)
                 }
-                else -> avatar(user, false)
+                else -> accountAvatar?.invoke(account ?: user, false) ?: avatar(user, false)
             })
         }
         if (scopedChoice == null) folderAnchor.unbind() else folderAnchor.bind()
@@ -111,7 +114,7 @@ class NativeMailDrawer @JvmOverloads constructor(
             }
         }, NativeDropdownChoicePresentation(minimumWidthDp = 280, alignLeadingToAnchor = chooser === accountMenu, optionContent = { i, previous ->
             if (i == all) accountOption(previous?.leading ?: icon(R.drawable.ic_group), counts(i), previous)
-            else accountOption(previous?.leading ?: avatar(users[i], true), counts(i), previous)
+            else accountOption(previous?.leading ?: accountAvatar?.invoke(labels[i], true) ?: avatar(users[i], true), counts(i), previous)
         }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
             if (chooser.admitsInput()) add()
         }), showSelectionMark = false, onTerminal = {

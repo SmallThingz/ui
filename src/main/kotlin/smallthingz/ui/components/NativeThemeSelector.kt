@@ -42,6 +42,7 @@ class NativeThemeSelector internal constructor(
     segmented: NativeSegmentedStyle,
     onSelectionRequest: (NativeThemeMode) -> Boolean,
     sectionInsetByHost: Boolean = false,
+    private val compact: Boolean = false,
 ) : ViewGroup(context), NativeInputGate, AutoCloseable {
     constructor(
         context: Context,
@@ -130,11 +131,11 @@ class NativeThemeSelector internal constructor(
             contentLayout.preferredWidth(dp(16)) + 2 * dp(horizontalInsetDp) else MeasureSpec.getSize(w)
         val available = (width - 2 * horizontalInset(width)).coerceAtLeast(0)
         contentLayout.measure(available, inlineGap = dp(16), stackedGap = dp(8))
-        setMeasuredDimension(resolveSize(width, w), resolveSize(2 * dp(12) + contentLayout.measuredHeight + dp(12), h))
+        setMeasuredDimension(resolveSize(width, w), resolveSize(contentLayout.measuredHeight + (if (compact) dp(12) else 3 * dp(12)), h))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        contentLayout.layout(width, horizontalInset(width), dp(12), layoutDirection == LAYOUT_DIRECTION_RTL)
+        contentLayout.layout(width, horizontalInset(width), dp(if (compact) 4 else 12), layoutDirection == LAYOUT_DIRECTION_RTL)
     }
 
     override fun close() {

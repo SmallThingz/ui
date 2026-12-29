@@ -86,12 +86,11 @@ class NativeMailToolbar @JvmOverloads constructor(
 
     /** Mailbox and selection allocation. AppCompat's screen-width heuristics do not
      * know our retained native heading or its actual measured toolbar width. */
-    fun setMailboxActions(searchId: Int? = null, sortId: Int? = null) {
-        setMeasuredActions(listOfNotNull(searchId, sortId).distinct())
+    fun setMailboxActions(searchId: Int? = null, sortId: Int? = null, settingsId: Int? = null) {
+        setMeasuredActions(listOfNotNull(searchId, settingsId, sortId).distinct())
     }
 
-    /** Selection commands are built conditionally in priority order. Keep text
-     * commands (including Select all) in overflow even on wide screens. */
+    /** Allocate selection commands in priority order, then spill into overflow. */
     fun setSelectionActions() {
         val model = menuModel ?: return
         setMeasuredActions(visibleItems(model).filter { it.icon != null }.map { it.itemId })
@@ -728,7 +727,10 @@ class NativeMailToolbar @JvmOverloads constructor(
             val available = innerWidth - native.paddingLeft - native.paddingRight - heading
             // Reserve one overflow slot and the actual navigation slot, and
             // protect the weighted folder heading even in split-screen.
-            val capacity = mailboxSlots(available, slot, navigationIcon != null, mailboxActions.size)
+            val allFit = menuModel?.let { model -> visibleItems(model).all { it.itemId in mailboxActions } } == true &&
+                available >= slot * (mailboxActions.size + if (navigationIcon != null) 1 else 0)
+            val capacity = if (allFit) mailboxActions.size
+                else mailboxSlots(available, slot, navigationIcon != null, mailboxActions.size)
             if (mailboxInlineCapacity != capacity) {
                 mailboxInlineCapacity = capacity
                 hideOverflowMenu()

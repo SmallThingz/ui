@@ -290,6 +290,8 @@ class MessageReader final : public QTextBrowser {
         const int offset = preserveScroll ? verticalScrollBar()->value() : 0;
         QPointer<QTextDocument> old(document());
         next->setParent(this);
+        // Text size can change while a large message is being parsed.
+        if (next->defaultFont() != font()) next->setDefaultFont(font());
         setDocument(next);
         next->resizePresentationFrames(viewport()->width());
         if (old && old->parent() == this) old->deleteLater();

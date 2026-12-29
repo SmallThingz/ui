@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.widget.ImageView
 import android.view.View
 import android.view.ViewGroup
 import org.junit.Assert.*
@@ -17,6 +18,7 @@ import org.robolectric.annotation.GraphicsMode
 import smallthingz.ui.common.ControlTheme
 import smallthingz.ui.components.NativeDecorativeIconView
 import smallthingz.ui.components.NativeSettingsRow
+import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.dsl.SettingsSection
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
@@ -25,6 +27,25 @@ import smallthingz.ui.icons.MaterialRoundedIconDrawable
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MailStorageItemRowHostTest {
+    @Test fun legendDotsKeepDistinctSliceColorsAfterRowTint() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        for (dark in listOf(false, true)) {
+            val scheme = NativeColorScheme.fallback(dark)
+            val group = SettingsSection(context, scheme)
+            val categories = ManagedMailStorage.Category.entries
+            val colors = categories.map { EmailStorageChart.categoryColor(it.ordinal, scheme) }
+            assertEquals(categories.size, colors.distinct().size)
+            for ((category, color) in categories.zip(colors)) {
+                val row = group.row(category.label, value = "1 KB", icon = EmailStorageChart.legendDot(color)) {}
+                val icon = descendants(row).filterIsInstance<ImageView>().single().drawable
+                val image = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+                icon.setBounds(0, 0, 24, 24)
+                icon.draw(Canvas(image))
+                assertEquals(color, image.getPixel(12, 12))
+            }
+        }
+    }
+
     @Test fun actualInventoryRowsShowCompactStateIconsAndOnlyAdmitCachedCopyConfirmation() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
         try {

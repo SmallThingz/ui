@@ -119,14 +119,14 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             addView(fileRows)
         }
         if (localOwner != null) column.addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
-            bind("Save local draft") { saveLocal(closeAfter = true) }
+            bind("Save draft", "Save on this device and sync when available", icon = ui.getDrawable(R.drawable.ic_drafts)) { saveLocal(closeAfter = true) }
         })
         ui.showPage("New message", column, action = "Send", submit = { confirm() }, onBack = guardDraft@{
             if (model.busy.value || model.localDraftBusy.value || loading != null) return@guardDraft
             if (!hasContent() && localReceipt() == null && !localSaveUncertain()) close()
             else if (localOwner != null && model.ownsLocalDraft(localOwner)) {
                 popup = MailSheet(ui).setTitle("Save or discard message?")
-                    .setItems(arrayOf("Save local draft", "Discard")) { _, choice ->
+                    .setItems(arrayOf("Save draft", "Discard")) { _, choice ->
                         if (choice == 0) saveLocal(closeAfter = true) else discardLocal()
                     }.setNegativeButton("Keep editing", null).show()
             } else popup = MailSheet(ui).setTitle("Discard this message?")
@@ -206,12 +206,12 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
                     else if (closeAfter) {
                         close()
                         ui.notice(if (result.optString("durability") == "platform-limited")
-                            "Local draft saved; power-loss durability is limited" else "Saved to Local drafts")
+                            "Draft saved locally. Power loss may erase it." else "Draft saved on this device")
                     } else enable()
                 }
             }.onFailure { error ->
                 if (previous == null && model.draft === fields) fields.put("localSaveUncertain",true)
-                if (current()) failure(if (previous==null) "Local draft save unconfirmed. Reopen Local drafts before discarding." else
+                if (current()) failure(if (previous==null) "Local draft save unconfirmed. Check Recover drafts in account settings before discarding." else
                     error.message ?: "Local draft could not be saved")
                 else if (model.draft === fields) model.events.trySend(JSONObject().put("error","Local draft could not be saved"))
             }
@@ -222,7 +222,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         val receipt = localReceipt()
         if (receipt == null) {
             if (localSaveUncertain()) popup = MailSheet(ui).setTitle("Close editor?")
-                .setMessage("A previous save may have completed. Closing does not remove an unconfirmed local draft. Check Local drafts.")
+                .setMessage("A previous save may have completed. Closing does not remove an unconfirmed local draft. Check Recover drafts in account settings.")
                 .setNegativeButton("Keep editing",null).setPositiveButton("Close") { _, _ -> if(current())close() }.show()
             else close()
             return
@@ -248,7 +248,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             val message = when {
                 outcome.isSuccess && sent -> "Accepted by SMTP server"
                 outcome.isSuccess -> "Local draft discarded"
-                sent -> "Message sent; local draft could not be removed"
+                sent -> "Message sent. The local draft could not be removed."
                 else -> outcome.exceptionOrNull()?.message ?: "Local draft could not be discarded"
             }
             if (current()) {
@@ -260,7 +260,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
                 } else model.events.trySend(JSONObject().put("error",message))
             }
         }) {
-            if (sent) { close(); ui.notice("Message sent; local draft remains") }
+            if (sent) { close(); ui.notice("Message sent. The local draft remains.") }
             else failure("Local draft could not be discarded")
         }
     }
@@ -345,7 +345,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         if (model.busy.value || model.localDraftBusy.value || loading != null) return
         if (!current()) return failure("The sending account changed. Reopen the composer.")
         if (localReceipt() == null && localSaveUncertain())
-            return failure("Local draft save unconfirmed. Save again or reopen Local drafts before sending.")
+            return failure("Local draft save unconfirmed. Save again or check Recover drafts in account settings before sending.")
         if (subject.text.isBlank() && !warnedSubject) {
             warnedSubject = true
             popup = MailSheet(ui).setMessage("Continue without a subject?")
@@ -385,7 +385,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
             if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {
                 if (localReceipt() == null && localSaveUncertain()) {
-                    failure("Local draft save unconfirmed. Save again or reopen Local drafts before sending.")
+                    failure("Local draft save unconfirmed. Save again or check Recover drafts in account settings before sending.")
                     return@setPositiveButton
                 }
                 val submit = {

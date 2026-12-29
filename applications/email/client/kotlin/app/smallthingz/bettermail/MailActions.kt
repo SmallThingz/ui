@@ -2,56 +2,90 @@ package app.smallthingz.bettermail
 
 import org.json.JSONObject
 
-/** Keep actions tied to its original account, folder and message keys. */
+/** Folder keys belong to a single source on the captured page. */
+internal class MailDestinations(page: JSONObject, entries: List<JSONObject>) {
+    private val unified = page.optBoolean("unified")
+    private val sources = entries.map { it.optInt("accountIndex", -1) }.distinct().associateWith {
+        if (unified) UnifiedMailboxRoute.source(page, it)?.value else page
+    }
+    class Folder(val name: String, val key: String)
+    val targets = sources.mapValues { (_, source) ->
+        val current = source?.optInt("folder", -1)
+        source?.optJSONArray("folders")?.objects().orEmpty().mapIndexedNotNull { index, folder ->
+            if (index == current) null else (folder.opt("key") as? String)?.let { Folder(folder.label("name"), it) }
+        }
+    }
+    val available = targets.isNotEmpty() && targets.values.all { it.isNotEmpty() }
+    fun account(index: Int): String {
+        val owner = sources[index]?.optJSONObject("owner") ?: return ""
+        return "${owner.label("user")} · ${owner.label("host")}"
+    }
+
+    private fun matching(names: Set<String>): Map<Int, String>? {
+        if (!available) return null
+        return targets.mapValues { (index, options) ->
+            val source = sources[index] ?: return null
+            val current = source.optJSONArray("folders")?.optJSONObject(source.optInt("folder", -1))
+            if (current?.label("name")?.trim()?.lowercase() in names) return null
+            options.singleOrNull { it.name.trim().lowercase() in names }?.key ?: return null
+        }
+    }
+    val archive = matching(setOf("archive", "archives", "all mail", "[gmail]/all mail", "[google mail]/all mail"))
+    val spam = matching(setOf("spam", "junk", "junk email", "junk e-mail", "[gmail]/spam", "[google mail]/spam"))
+    val common by lazy {
+        val byName = targets.mapValues { (_, options) -> options.groupBy { it.name } }
+        byName.values.firstOrNull()?.keys.orEmpty().mapNotNull { name ->
+            if (name.isBlank()) return@mapNotNull null
+            name to byName.mapValues { (_, options) -> options[name]?.singleOrNull()?.key ?: return@mapNotNull null }
+        }
+    }
+}
+
 internal class MailActions(
     private val ui: MainActivity,
     private val page: JSONObject,
-    private val folders: List<JSONObject>,
+    private val entries: List<JSONObject>,
 ) {
-    private val model = ui.model
-    private val folder = if (page.optBoolean("unified")) folders.indexOfFirst { it.label("name").equals("inbox",true) }
-        else page.optInt("folder", -1)
-    private val targets = folders.filter { it.optInt("id") != folder }
-    private val archive = setOf("archive", "archives", "all mail", "[gmail]/all mail", "[google mail]/all mail")
-    private val junk = setOf("spam", "junk", "junk email", "junk e-mail", "[gmail]/spam", "[google mail]/spam")
-    private fun JSONObject.name() = label("name").trim().lowercase()
-    private val current = folders.getOrNull(folder)?.name()
-    private val spamTarget = targets.singleOrNull { it.name() in junk }
-    private val archiveTarget = targets.singleOrNull { it.name() in archive }
-    val canArchive get() = current !in archive && archiveTarget != null
-    val canSpam get() = current !in junk && spamTarget != null
+    val destinations by lazy { MailDestinations(page, entries) }
 
-    fun batch(entries: List<JSONObject>, operation: String, destination: Int? = null) {
-        val key = destination?.let { id -> folders.singleOrNull { it.optInt("id") == id }?.getString("key") }
-        if (destination != null && key == null || model.transfer(page, entries, operation, key) == null)
-            ui.notice("Message unavailable.")
+    fun batch(operation: String, keys: Map<Int, String>? = null, label: String? = null) {
+        val undo = ui.model.transfer(page, entries, operation, keys)
+            ?: return ui.notice("Message or folder changed. Select the messages again.")
+        if (operation == "move" || operation == "trash") {
+            ui.afterTransfer()
+            ui.notice(if (label == null) "Messages moved" else "Moved to $label", undo)
+        }
     }
 
-    fun markPageRead(entries: List<JSONObject>) {
+    fun markPageRead() {
         val count = entries.size
         MailSheet(ui).setTitle("Mark as read?")
             .setMessage(if (count == 1) "One unread message on this page." else "$count unread messages on this page.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Mark read") { _, _ -> batch(entries, "read") }.show()
+            .setPositiveButton("Mark read") { _, _ -> batch("read") }.show()
     }
 
-    fun move(entries: List<JSONObject>, copy: Boolean = false) {
-        ui.choose(if (copy) "Copy to" else "Move to", targets.map { it.label("name") }) {
-            if (copy) batch(entries, "copy", targets[it].getInt("id"))
-            else transfer(entries, targets[it])
+    fun move(copy: Boolean = false) {
+        val title = if (copy) "Copy to" else "Move to"
+        val operation = if (copy) "copy" else "move"
+        val groups = destinations.targets.entries.toList()
+        fun choose(position: Int, keys: Map<Int, String>) {
+            val (index, options) = groups[position]
+            val heading = if (groups.size == 1) title else "$title · ${destinations.account(index)}"
+            ui.choose(heading, options.map { it.name }) {
+                val target = options[it]
+                val chosen = keys + (index to target.key)
+                if (position < groups.lastIndex) choose(position + 1, chosen)
+                else batch(operation, chosen, target.name.takeIf { groups.size == 1 })
+            }
+        }
+        if (groups.size == 1 || destinations.common.isEmpty()) return choose(0, emptyMap())
+        val common = destinations.common
+        ui.choose(title, common.map { it.first } + "Choose per account") {
+            if (it == common.size) choose(0, emptyMap())
+            else batch(operation, common[it].second, common[it].first)
         }
     }
 
-    fun archive(entries: List<JSONObject>) = archiveTarget?.let { transfer(entries, it) }
-
-    fun spam(entries: List<JSONObject>) = spamTarget?.let { transfer(entries, it) }
-
-    fun trash(entries: List<JSONObject>) = transfer(entries, null)
-
-    private fun transfer(entries: List<JSONObject>, target: JSONObject?) {
-        val undo = model.transfer(page, entries, if (target == null) "trash" else "move", target?.getString("key"))
-            ?: return ui.notice("Message unavailable.")
-        ui.afterTransfer()
-        ui.notice("Moved to " + (target?.label("name") ?: "Trash"), undo)
-    }
+    fun trash() = batch("trash", label = "Trash")
 }

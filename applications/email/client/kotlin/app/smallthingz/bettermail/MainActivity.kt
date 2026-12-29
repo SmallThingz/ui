@@ -30,6 +30,7 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -45,14 +46,12 @@ import smallthingz.ui.components.NativeFloatingActionRecipe
 import smallthingz.ui.components.NativeIndeterminateLinearProgress
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeText
-import smallthingz.ui.components.NativeSwipeDismissLayout
-import smallthingz.ui.components.NativeTextRole
+import smallthingz.ui.dsl.UndoNoticeView
 import smallthingz.ui.components.NativeTextField
 import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
 import smallthingz.ui.platform.AndroidUiFrameClock
-import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
@@ -80,7 +79,10 @@ class MainActivity : AppCompatActivity() {
     internal fun glyph(icon: Glyph, color: Int = palette.onSurfaceVariant) = MaterialRoundedIconDrawable(icon, windowTheme.textDensity.density, color)
     private val root by lazy { column() }
     internal val toolbar by lazy { NativeMailToolbar(this) }
-    private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar, controls) }
+    internal val profilePicker = AccountProfilePicker(this)
+    private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar, controls).apply {
+        accountAvatar = { label, compact -> accountAvatarView(label, compact) }
+    } }
     private val progressSlot by lazy { FrameLayout(this) }
     // The retained search menu item is only transferable to an exact
     // refresh successor of its mailbox page. No previous payload is kept
@@ -178,27 +180,33 @@ class MainActivity : AppCompatActivity() {
     private fun exportPicker(encrypted: Boolean) = registerForActivityResult(
         ActivityResultContracts.CreateDocument(if (encrypted) "application/octet-stream" else "application/json")
     ) { credentialPickerResult(it, true, encrypted) }
-    private fun importPicker(encrypted: Boolean) = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { credentialPickerResult(it, false, encrypted) }
     private val exportCredentialsFile = exportPicker(false)
-    private val importCredentialsFile = importPicker(false)
+    private val importCredentialsFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            val encrypted = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    checkNotNull(contentResolver.openInputStream(uri)).use(CredentialFileCrypto::isEncrypted)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { return@launch notice("Could not read backup") }
+            if (encrypted) encryptedCredentials(uri) else credentialPickerResult(uri, false, false)
+        }
+    }
     private val exportEncryptedFile = exportPicker(true)
-    private val importEncryptedFile = importPicker(true)
     internal fun exportCredentials() = exportCredentialsFile.launch("bettermail-credentials.json")
-    internal fun importCredentials() = importCredentialsFile.launch(arrayOf("application/json", "application/octet-stream"))
+    internal fun importCredentials() = importCredentialsFile.launch(arrayOf("*/*"))
     private enum class CredentialFileField { PASSPHRASE }
-    internal fun encryptedCredentials(export: Boolean) {
+    internal fun encryptedCredentials(restore: Uri? = null) {
         val specs = listOf(CredentialFieldSpec(CredentialFileField.PASSPHRASE, "File passphrase", CredentialKeyboard.PASSWORD))
         var password = ""
         val form = CredentialFieldGroup(this, controls, specs) { _, text -> password = text }
         form.bind(listOf(CredentialFieldState(CredentialFileField.PASSPHRASE, "")))
-        showPage(if (export) "Encrypt credentials" else "Unlock credentials", form.view,
+        showPage(if (restore == null) "Encrypt backup" else "Unlock backup", form.view,
             action = "Continue", submit = {
                 if (password.isNotEmpty()) {
                     credentialFilePassword = password
-                    if (export) exportEncryptedFile.launch("bettermail-credentials.bmcr")
-                    else importEncryptedFile.launch(arrayOf("application/octet-stream", "*/*"))
+                    if (restore == null) exportEncryptedFile.launch("bettermail-credentials.bmcr")
+                    else credentialPickerResult(restore, false, true)
                     mailbox()
                 }
             }, cleanup = { form.close(); password = "" })
@@ -285,10 +293,24 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    model.accounts.collectLatest {
+                        while (true) {
+                            delay(1000)
+                            val before = mailSettings.presentation()
+                            if (model.synchronizePreferences()) {
+                                applyPresentationSettings(before, mailSettings.presentation())
+                                if (delegate.localNightMode != mailSettings.nightMode)
+                                    delegate.localNightMode = mailSettings.nightMode
+                            }
+                            delay(59_000)
+                        }
+                    }
+                }
+                launch {
                     while (true) {
                         delay(1_000)
-                        if (model.refreshDue() && hasWindowFocus() && !model.localDraftBusy.value && !model.signInInProgress &&
-                            !list.isPressed && !mailboxGesture.touchActive && canRefreshMailbox()) refresh()
+                        if (hasWindowFocus() && !model.localDraftBusy.value && !model.signInInProgress &&
+                            !list.isPressed && !mailboxGesture.touchActive && canRefreshMailbox()) model.refreshIfDue()
                     }
                 }
                 launch { model.hidden.collect { if (!inPage) render() } }
@@ -321,61 +343,52 @@ class MainActivity : AppCompatActivity() {
             "connections" -> connections()
             "storage" -> storageSettings()
             "servers" -> serverSettings()
+            "local-drafts" -> model.page.value.optJSONObject("draftOwner")?.let { showLocalDrafts(it) } ?: serverSettings()
         }
     }
 
-    private val feedback = PassiveNoticeOwnership()
+    private val notices by lazy { column() }
+    private val messages = PassiveNoticeOwnership()
+    private val undoMessages = PassiveNoticeOwnership()
+
     internal fun notice(text: String, undo: (() -> Unit)? = null) {
         val key = Any()
-        // Register ownership before a coroutine can create its overlay. A
-        // stale swipe/timeout cannot cancel or remove the replacement.
+        val owner = if (undo == null) messages else undoMessages
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
-            val label = NativeText(this@MainActivity, palette.pageControls, role = NativeTextRole.ON_ACCENT).apply {
-                background = NativeForeground.foregroundDrawable(palette.primary, palette.pageControls)
-                setPadding(dp(18), dp(12), dp(18), dp(12))
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                alpha = 0f
-            }
-            val host = NativeSwipeDismissLayout(this@MainActivity).apply {
-                addView(label, FrameLayout.LayoutParams(-1, -2))
-                if (undo != null) {
-                    label.setPaddingRelative(dp(18), dp(12), dp(110), dp(12))
-                    val button = NativeMaterialButtonView(this@MainActivity,
-                        appearance.buttons.tonal, windowTheme.textDensity, windowTheme.sharedFontResolver) {
-                        undo()
-                        feedback.dismiss(key)
-                    }
-                    button.bind("Undo", true, palette.buttonPalette)
-                    addView(button, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
-                }
-                bindDismissal(key) { feedback.dismiss(key) }
-            }
+            val host = UndoNoticeView(this@MainActivity, palette)
             try {
-                content.addView(host, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                val placement = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
                     bottomMargin = if (compose.isVisible) dp(88) else 0
-                })
-                label.text = text
-                label.animate().alpha(1f).setDuration(150).start()
+                }
+                if (notices.parent == null) content.addView(notices, placement)
+                else notices.layoutParams = placement
+                notices.bringToFront()
+                notices.addView(host, if (undo == null) 0 else notices.childCount, LinearLayout.LayoutParams(-1, -2))
+                host.show(key, text, undo?.let { "Undo" }, { owner.dismiss(key) },
+                    undo?.let { action -> { if (owner.dismiss(key)) action() } })
                 val timeout = if (undo != null) 4300 else if (android.os.Build.VERSION.SDK_INT >= 29)
                     getSystemService(android.view.accessibility.AccessibilityManager::class.java)
                         ?.getRecommendedTimeoutMillis(4500, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT) ?: 4500
                 else 4500
-                kotlinx.coroutines.delay(timeout.toLong())
-                label.animate().alpha(0f).setDuration(150).start()
-                kotlinx.coroutines.delay(150)
+                delay(timeout.toLong())
             } finally {
-                host.bindDismissal(null, null)
-                label.animate().cancel()
-                content.removeView(host)
-                feedback.finish(key)
+                host.clear()
+                notices.removeView(host)
+                if (notices.childCount == 0) content.removeView(notices)
+                owner.finish(key)
             }
         }
-        feedback.replace(key) { job.cancel() }
+        owner.replace(key) { job.cancel() }
         job.start()
     }
 
     private suspend fun handle(event: JSONObject) {
         when {
+            event.has("draftSynced") -> {
+                val owner = event.optJSONObject("draftOwner") ?: return
+                if (editor == null && !inPage && model.ownsLocalDraft(owner))
+                    notice(if (event.optBoolean("draftSynced")) "Draft saved to provider" else "Saved on this device. Provider sync pending.")
+            }
             event.has("localDraftClosed") -> {
                 if (model.draft == null) editor?.close()
                 notice(event.getString("localDraftClosed"))
@@ -404,12 +417,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun accountLabel(row: JSONObject) = model.accounts.value
-        .getOrNull(row.optInt("accountIndex", -1))?.substringBefore(" · ").orEmpty()
+    private var pageLabels = emptyList<String>()
+    private fun accountLabel(row: JSONObject) = pageLabels.getOrNull(row.optInt("accountIndex", -1)).orEmpty()
 
     private fun refreshListProjection() {
-        val labels = model.accounts.value.map { it.substringBefore(" · ") }
         val page = model.page.value
+        // Unified row indexes belong to this page, even if saved accounts just changed order.
+        val labels = if (page.optBoolean("unified")) {
+            val sources = page.optJSONArray("accountCounts")?.objects().orEmpty()
+            val names = MutableList(maxOf(model.accounts.value.size, sources.size)) { "" }
+            for (source in sources) {
+                val index = source.optInt("index", -1)
+                if (index in names.indices) names[index] = source.optJSONObject("owner")?.label("user").orEmpty()
+            }
+            names
+        } else model.accounts.value.map { it.substringBefore(" · ") }
+        pageLabels = labels
         val first = list.firstVisiblePosition
         val offset = list.getChildAt(0)?.top ?: list.paddingTop
         val refreshOrigin = model.refreshSelectionOrigin(page)
@@ -600,26 +623,27 @@ class MainActivity : AppCompatActivity() {
         else toolbar.setHeading(folder?.label("name") ?: "BetterMail", model.activeUser.takeIf { folder != null })
         var actionId = 100
         toolbar.navigationIcon = null
-        fun action(title: String, symbol: Glyph? = null, handler: () -> Unit) {
+        fun action(title: String, symbol: Glyph? = null, icon: Int = 0, handler: () -> Unit) {
             toolbar.menu.add(0, when (title) { "Settings" -> MailUi.id.home_settings; "Select all" -> MailUi.id.select_all; else -> actionId++ }, 0, title).apply {
                 if (symbol != null) { setIcon(glyph(symbol)); setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM) }
+                if (icon != 0) setIcon(icon)
                 // The model owns request admission, deferred navigation and
                 // explicit conflicts. Do not globally block independent UI.
                 setOnMenuItemClickListener { handler(); true }
             }
         }
-        val selectedIndex = if (selecting) page.optJSONArray("rows")?.optJSONObject(rows.selection.first())?.optInt("accountIndex",-1) else null
-        val actionFolders = if (unified && selectedIndex != null)
-            model.source(page, selectedIndex)?.optJSONArray("folders")?.objects().orEmpty() else folders
-        val actions by lazy { MailActions(this, page, actionFolders) }
-        fun destinations(entries: List<JSONObject>) {
-            if (actionFolders.size > 1) action("Move to", if (selecting) Glyph.Folder else null) { actions.move(entries) }
-            if (actionFolders.size > 1) action("Copy to") { actions.move(entries, copy = true) }
-            if (actions.canArchive) action("Archive") { actions.archive(entries) }
-            if (actions.canSpam) action("Move to spam") { actions.spam(entries) }
+        fun destinations(actions: MailActions) {
+            val options = actions.destinations
+            if (options.available) {
+                action("Move to", Glyph.Folder) { actions.move() }
+                action("Copy to", Glyph.ContentCopy) { actions.move(copy = true) }
+            }
+            options.archive?.let { action("Archive", icon = R.drawable.ic_archive) { actions.batch("move", it, "Archive") } }
+            options.spam?.let { action("Move to spam", icon = R.drawable.ic_report) { actions.batch("move", it, "Spam") } }
         }
         if (selecting) {
             val entries = page.getJSONArray("rows").objects().filter { it.getInt("id") in rows.selection }
+            val actions = MailActions(this, page, entries)
             toolbar.setHeading(entries.size.toString())
             toolbar.setNavigationIcon(glyph(Glyph.Close))
             toolbar.navigationContentDescription = "Clear selection"
@@ -627,26 +651,33 @@ class MainActivity : AppCompatActivity() {
             val allRead = entries.all { it.optBoolean("read") }
             val allStarred = entries.all { it.optBoolean("star") }
             action(if (allRead) "Mark unread" else "Mark read", if (allRead) Glyph.VisibilityOff else Glyph.Visibility) {
-                actions.batch(entries, if (allRead) "unread" else "read")
+                actions.batch(if (allRead) "unread" else "read")
             }
-            destinations(entries)
-            if (unified || page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash(entries) }
-            action(if (allStarred) "Remove stars" else "Star") { actions.batch(entries, if (allStarred) "unstar" else "star") }
-            action(if (unified) "Select account messages" else "Select all") { rows.items.filter {
-                !unified || it.optInt("accountIndex") == entries.firstOrNull()?.optInt("accountIndex")
-            }.forEach { rows.selection.add(it.getInt("id")) }; render() }
+            if (unified || page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash() }
+            destinations(actions)
+            action(if (allStarred) "Remove stars" else "Star", icon = if (allStarred) R.drawable.ic_star_border else R.drawable.ic_star) { actions.batch(if (allStarred) "unstar" else "star") }
+            action("Select all", Glyph.SelectAll) {
+                rows.items.mapTo(rows.selection) { it.getInt("id") }
+                render()
+            }
+            if (unified) action("Select account messages", icon = R.drawable.ic_done_all) {
+                val accounts = entries.map { it.getInt("accountIndex") }.toSet()
+                rows.items.filter { it.getInt("accountIndex") in accounts }.mapTo(rows.selection) { it.getInt("id") }
+                render()
+            }
             toolbar.setSelectionActions()
         } else if (reading) {
             toolbar.setNavigationIcon(glyph(Glyph.ArrowBack))
             toolbar.navigationContentDescription = "Back"
             toolbar.setNavigationOnClickListener { back.handleOnBackPressed() }
-            destinations(listOf(row))
+            val actions = MailActions(this, page, listOf(row))
+            destinations(actions)
             val starred = row.optBoolean("star")
-            action(if (starred) "★  Remove star" else "☆  Star") {
+            action(if (starred) "Remove star" else "Star", icon = if (starred) R.drawable.ic_star_border else R.drawable.ic_star) {
                 if (admitReaderAction(page, row)) model.send("star", row.getInt("id"))
             }
             if (page.optBoolean("trash")) action("Trash", Glyph.Delete) {
-                actions.trash(listOf(row))
+                actions.trash()
             }
             if (page.optJSONArray("files")?.length() ?: 0 > 0) {
                 toolbar.menu.add(0, actionId++, 0, "Attachments").apply {
@@ -655,23 +686,26 @@ class MainActivity : AppCompatActivity() {
                     setOnMenuItemClickListener { attachments(page); true }
                 }
             }
-            action(if (row.optBoolean("read")) "Mark unread" else "Mark read") {
+            action(if (row.optBoolean("read")) "Mark unread" else "Mark read",
+                icon = if (row.optBoolean("read")) R.drawable.ic_markunread else R.drawable.ic_drafts) {
                 if (admitReaderAction(page, row)) model.send("seen", row.getInt("id"))
             }
             val images = toolbar.menu.add(0, actionId++, 0, "Load images").apply {
+                    setIcon(R.drawable.ic_image)
                 isVisible = false
                 setOnMenuItemClickListener { reader().images(); true }
             }
             page.optJSONObject("original")?.let { original ->
-                action("Save as .eml") { documents.save(original) }
+                action("Save as .eml", Glyph.Save) { documents.save(original) }
             }
             val format = if (page.originalSourceId() != null && (page.label("rich").isNotEmpty() || page.optBoolean("responsive"))) {
                 toolbar.menu.add(0, actionId++, 0, "Show plain text").apply {
+                    setIcon(R.drawable.ic_description)
                     setOnMenuItemClickListener { reader().toggleFormat(); true }
                 }
             } else null
-            if (page.originalSourceId() != null) action("Show headers") { showMessageHeaders(page) }
-            action("Print") { reader().printAdmission(page)?.let { printMessage(page, it) } }
+            if (page.originalSourceId() != null) action("Show headers", Glyph.Info) { showMessageHeaders(page) }
+            action("Print", icon = R.drawable.ic_print) { reader().printAdmission(page)?.let { printMessage(page, it) } }
             reader().display(page, images, format)
         } else {
             if (mailbox) {
@@ -716,7 +750,7 @@ class MainActivity : AppCompatActivity() {
                         true
                     }
                 }
-                toolbar.setMailboxActions(searchId = 99, sortId = pageSortId)
+                toolbar.setMailboxActions(searchId = 99, sortId = pageSortId, settingsId = MailUi.id.home_settings)
                 val chooseFolder: () -> Unit = {
                     if (!drawer.admitsFolderPage(page, model.page.value) || inPage || model.reading || rows.selection.isNotEmpty()) {
                         notice("Mailbox changed. Open the folder list again.")
@@ -729,27 +763,26 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (unified) drawer.bind("Unified inbox", null)
-                else drawer.bind(model.activeUser, chooseFolder.takeIf { folders.size > 1 }, page)
+                else drawer.bind(model.activeUser, chooseFolder.takeIf { folders.size > 1 }, page,
+                    "${model.activeUser} · ${model.activeHost}")
                 val entries = page.getJSONArray("rows").objects()
-                if (!unified && entries.isNotEmpty()) {
+                if (entries.isNotEmpty()) {
                     val unread = entries.filterNot { it.optBoolean("read") }
-                    if (unread.isNotEmpty()) action("Mark page as read") { actions.markPageRead(unread) }
+                    if (unread.isNotEmpty()) action("Mark page as read", icon = R.drawable.ic_drafts) { MailActions(this, page, unread).markPageRead() }
                 }
                 val stars = entries.filter { it.optBoolean("star") }
-                if (stars.isNotEmpty()) action("Starred on page (${stars.size})") {
+                if (stars.isNotEmpty()) action("Starred on page (${stars.size})", icon = R.drawable.ic_star) {
                     choose("Starred", stars.map { it.label("subject").ifBlank { "(No subject)" } }) {
                         if (model.page.value === page) model.send("read", stars[it].getInt("id"))
                     }
                 }
-                if (page.optBoolean("newer")) action("Newer") { model.send("newer") }
-                if (page.optBoolean("older")) action("Older") { model.send("older") }
+                if (page.optBoolean("newer")) action("Newer", icon = R.drawable.ic_chevron_left) { model.send("newer") }
+                if (page.optBoolean("older")) action("Older", icon = R.drawable.ic_chevron_right) { model.send("older") }
             }
-            if (!unified && page.optJSONObject("draftOwner") != null)
-                action("Local drafts") { showLocalDrafts(page.getJSONObject("draftOwner")) }
             if (authorizing) {
                 if (mailbox) action("Cancel sign-in", Glyph.Close) { model.stopPolling() }
             }
-            else if (mailbox || model.accounts.value.isNotEmpty()) action("Settings") { settings() }
+            else if (mailbox || model.accounts.value.isNotEmpty()) action("Settings", Glyph.Settings) { settings() }
             if (search.query.toString() != model.filter) search.setQuery(model.filter, false)
         }
         if (!reading && web?.isVisible == true) web?.clear()
@@ -822,6 +855,8 @@ class MainActivity : AppCompatActivity() {
             (page.optBoolean("unified") || page.optJSONArray("folders")?.optJSONObject(page.optInt("folder", -1)) != null)
     }
 
+    internal fun scheduleAutoRefresh() = model.scheduleAutoRefresh()
+
     internal fun refresh() {
         if (!canRefreshMailbox()) return
         if (model.page.value.optBoolean("unified")) model.syncUnified() else model.send("refresh")
@@ -883,13 +918,7 @@ class MainActivity : AppCompatActivity() {
             render()
         }
         private fun toggle(id: Int) {
-            val page = model.page.value
-            val source = page.optJSONArray("rows") ?: return
-            if (page.optBoolean("unified") && selection.isNotEmpty() &&
-                source.optJSONObject(selection.first())?.optInt("accountIndex") != source.optJSONObject(id)?.optInt("accountIndex")) {
-                notice("Select messages from one account at a time.")
-                return
-            }
+            if (model.page.value.optJSONArray("rows")?.optJSONObject(id) == null) return
             if (!selection.add(id)) selection.remove(id)
             render()
         }
@@ -919,7 +948,7 @@ class MainActivity : AppCompatActivity() {
                     val page = model.page.value
                     val entry = page.optJSONArray("rows")?.optJSONObject(id)
                     if (entry != null && (page.optBoolean("unified") || page.optBoolean("trash")))
-                        MailActions(this@MainActivity, page, page.optJSONArray("folders")?.objects().orEmpty()).trash(listOf(entry))
+                        MailActions(this@MainActivity, page, listOf(entry)).trash()
                     else notice("No Trash folder available.")
                 }
                 else -> null
@@ -939,7 +968,9 @@ class MainActivity : AppCompatActivity() {
             val item = items[position]
             val binding = projection.actionBindingAt(position, item)
             val message = NativeMessageItemView.Message(
-                item.getInt("id"), item.label("subject"), item.label("sender"), item.label("address"),
+                item.getInt("id"), item.label("subject"),
+                if (recipe.names) item.label("sender") else item.label("address").ifBlank { item.label("sender") },
+                item.label("address"),
                 item.label("preview"), item.optBoolean("read"), item.optBoolean("star"),
                 answered = item.optBoolean("answered"), forwarded = item.optBoolean("forwarded"),
                 attachments = item.optBoolean("attachments"), threadCount = item.optInt("threadCount"),

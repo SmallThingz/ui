@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import smallthingz.ui.components.NativeButtonTouchTarget
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeMaterialButtonView
-import smallthingz.ui.components.NativeSwipeDismissLayout
+import smallthingz.ui.dsl.UndoNoticeView
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.dsl.SettingsSection
 import smallthingz.ui.text.font.createFontFamilyResolver
@@ -74,20 +74,12 @@ class ControlChrome(
         addView(navigation, -1, -2)
     }
     private val viewport = FrameLayout(context)
-    private val swipe = NativeSwipeDismissLayout(context)
-    private val feedback = SettingsSection(context, colors)
-    private val noticeRow = feedback.row("").apply {
-        titleView.maxLines = 2
-        titleView.ellipsize = TextUtils.TruncateAt.END
-    }
+    private val swipe = UndoNoticeView(context, colors)
     private val targets = mutableMapOf<String, NativeButtonTouchTarget>()
     private var previous = emptyList<ChromeAction>()
 
     init {
         orientation = VERTICAL
-        swipe.visibility = GONE
-        swipe.addView(feedback.view, -1, -2)
-        noticeRow.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         addView(bar, -1, -2)
         viewport.addView(content, -1, -1)
         viewport.addView(swipe, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -125,19 +117,10 @@ class ControlChrome(
         bindOverflow(overflow)
         navigation.visibility = if (commands.isEmpty() && overflow == null) GONE else VISIBLE
         if (notice == null) {
-            swipe.bindDismissal(null, null)
-            swipe.visibility = GONE
-            noticeRow.bind("")
+            swipe.clear()
         } else {
-            swipe.bindDismissal(notice.id) {
-                swipe.visibility = GONE
-                host.dismiss(notice.id)
-            }
-            if (!swipe.acceptsNativeInput) return
-            noticeRow.bind(notice.message, value = notice.undoLabel) {
-                swipe.runNoticeAction { host.undo(notice.id) }
-            }
-            swipe.visibility = VISIBLE
+            swipe.show(notice.id, notice.message, notice.undoLabel,
+                { host.dismiss(notice.id) }, { host.undo(notice.id) })
         }
     }
 
@@ -194,8 +177,7 @@ class ControlChrome(
     override fun close() {
         if (owner == null) return
         owner = null
-        swipe.bindDismissal(null, null)
-        noticeRow.bind("")
+        swipe.clear()
         location.bind("")
         targets.values.forEach { it.button.close() }
         bindOverflow(null)

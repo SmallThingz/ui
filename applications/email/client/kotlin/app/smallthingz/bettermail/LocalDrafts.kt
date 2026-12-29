@@ -19,12 +19,12 @@ import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 
-/** Local device-only drafts, deliberately separate from an account's IMAP Drafts folder. */
+/** Recovery reads only this account's durable editor snapshots. */
 internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
     if (!model.ownsLocalDraft(owner)) return
     val rows = column()
     val summary = NativeText(this, palette.pageControls, NativeTextStyle(14f,20f)).apply {
-        text = "Only on this device"
+        text = "Saved copies for ${owner.getString("user")}. Your provider may also have a copy."
         setTextColor(palette.onSurfaceVariant)
         setPadding(0,0,0,dp(12))
     }
@@ -34,12 +34,12 @@ internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
     rows.addView(status, LinearLayout.LayoutParams(-2,-2).apply { gravity = Gravity.CENTER_HORIZONTAL })
     var job: Job? = null
     var loadRevision = 0L
-    showPage("Local drafts",rows,route="local-drafts",cleanup={job?.cancel()})
+    showPage("Recover drafts",rows,route="local-drafts",onBack={serverSettings()},cleanup={job?.cancel()})
     fun current(): Boolean {
         if (!rows.isAttachedToWindow || model.route != "local-drafts") return false
         if (model.ownsLocalDraft(owner)) return true
         while (rows.childCount > 2) rows.removeViewAt(2)
-        status.bind(EmailPageStatus.draftsFailed("Account changed. Reopen Local drafts."),palette)
+        status.bind(EmailPageStatus.draftsFailed("Account changed. Open Recover drafts again."),palette)
         return false
     }
     fun load() {

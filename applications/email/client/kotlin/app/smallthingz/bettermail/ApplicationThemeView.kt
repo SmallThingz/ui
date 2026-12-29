@@ -9,6 +9,7 @@ import smallthingz.ui.components.NativeThemeMode
 internal fun MainActivity.themeView(dropdowns: DropdownGroup) = NativeAdaptiveThemeSelector(
     context = this,
     dropdownOwner = dropdowns,
+    appearance = controls.uiAppearance.run { copy(settingsSelectors = settingsSelectors.copy(compactTheme = true)) },
     colors = { palette },
     currentMode = {
         when (mailSettings.nightMode) {

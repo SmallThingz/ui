@@ -1,5 +1,7 @@
 # Sources and licenses
 
+BetterMail's Android action and settings vectors use [Google Material Icons Rounded](https://github.com/google/material-design-icons/tree/master/src) under Apache-2.0, converted from SVG to Android vector XML.
+
 The library originated in the `native-ui` directory of [Reverb](https://github.com/SmallThingz/reverb/tree/16f220f9cd24f925513f915350abc56ec8c4a93c/native-ui). First-party library code uses the [Apache License 2.0](../LICENSE.txt).
 
 - AndroidX Compose UI, UI Text, Foundation and Animation 1.11.2 supplied text, gesture, motion and window behavior and localized platform resources. The adaptations retain Android Open Source Project notices. The Hindi empty-state translation was corrected to `खाली`, and delayed tween velocity uses the delay-adjusted timeline.

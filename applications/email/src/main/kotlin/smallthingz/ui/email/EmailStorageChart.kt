@@ -1,24 +1,28 @@
 package smallthingz.ui.email
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
+import android.graphics.drawable.ShapeDrawable
+import android.graphics.drawable.shapes.OvalShape
 import android.graphics.Path
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
 import smallthingz.ui.components.NativeColorScheme
+import smallthingz.ui.graphics.hct.Cam16Color
 import smallthingz.ui.graphics.ViewGrain
 import smallthingz.ui.graphics.bindGrainLayer
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Proportional storage ring. The host supplies a visible, accessible category legend in the same order. */
-class EmailStorageChart(context: Context) : View(context) {
+class EmailStorageChart @JvmOverloads constructor(context: Context, diameterDp: Int = 128) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val bounds = RectF()
     private val grainMask = Path()
     private var grain: ViewGrain? = null
-    private val preferredDiameter = (128 * resources.displayMetrics.density).roundToInt()
+    private val preferredDiameter = (diameterDp * resources.displayMetrics.density).roundToInt()
     private var ends = FloatArray(0)
     private var palette: NativeColorScheme? = null
     private var slicePaints: IntArray? = null
@@ -64,7 +68,7 @@ class EmailStorageChart(context: Context) : View(context) {
         val availableHeight = height - paddingTop - paddingBottom
         val diameter = min(min(availableWidth, availableHeight), preferredDiameter).toFloat()
         if (diameter <= 0f) return
-        paint.strokeWidth = diameter * .19f
+        paint.strokeWidth = diameter * .145f
         val radius = (diameter - paint.strokeWidth) / 2f
         val centerX = paddingLeft + availableWidth / 2f
         val centerY = paddingTop + availableHeight / 2f
@@ -100,14 +104,16 @@ class EmailStorageChart(context: Context) : View(context) {
     }
 
     companion object {
-        fun categoryColor(index: Int, colors: NativeColorScheme): Int = when (index % 6) {
-            0 -> colors.primary
-            1 -> colors.tertiary
-            2 -> colors.secondary
-            3 -> colors.outline
-            4 -> colors.onSurface
-            // The sixth managed category otherwise repeats the first at the ring seam.
-            else -> colors.onSurfaceVariant
+        fun categoryColor(index: Int, colors: NativeColorScheme): Int {
+            val hue = Cam16Color.fromArgb(colors.primary).hue
+            val tone = if (android.graphics.Color.luminance(colors.surface) < .5f) 75f else 45f
+            return Cam16Color.toneToArgb((hue + index * 60f) % 360f, 56f, tone)
+        }
+
+        /** Settings rows tint ordinary icons. A legend key must match its slice. */
+        fun legendDot(color: Int) = object : ShapeDrawable(OvalShape()) {
+            init { paint.color = color }
+            override fun setTintList(tint: ColorStateList?) = Unit
         }
     }
 }

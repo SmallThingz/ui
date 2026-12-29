@@ -2,6 +2,10 @@ package app.smallthingz.bettermail
 
 import smallthingz.ui.dsl.SettingsSection
 import android.text.format.Formatter
+import android.view.Gravity
+import android.util.TypedValue
+import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeTextStyle
 import android.widget.LinearLayout
 import android.widget.FrameLayout
 import smallthingz.ui.components.NativeForeground
@@ -35,7 +39,7 @@ internal fun MainActivity.storageSettings() {
     fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
     fun group() = SettingsSection(body.context, colors, recipe).also {
         body.addView(it.view, LinearLayout.LayoutParams(-1, -2).apply {
-            if (body.childCount > 1) topMargin = dp(spacing.stackedGapDp)
+            if (body.childCount > 0) topMargin = dp(spacing.stackedGapDp)
         })
     }
     lateinit var render: () -> Unit
@@ -93,21 +97,29 @@ internal fun MainActivity.storageSettings() {
     render = {
         body.removeAllViews()
         val snapshot = current
-        val overview = group()
-        val storageRow = overview.row("Storage used", if (flight.working) null else if (snapshot?.partial == true)
-            "Partial inventory • at least ${size(snapshot.bytes)}" else "Logical file sizes in managed storage",
-            if (!flight.working && snapshot != null && !snapshot.partial) size(snapshot.bytes) else null)
-        if (flight.working) storageRow.setAccessory(nativeActionSpinner(this, colors.primary).apply {
+        if (flight.working) group().row("Storage used").setAccessory(nativeActionSpinner(this, colors.primary).apply {
             NativeForeground.bindProgress(this, colors.pageControls)
             contentDescription = "Updating local storage"
-        }, FrameLayout.LayoutParams(dp(24),dp(24)))
+        }, FrameLayout.LayoutParams(dp(24), dp(24)))
         if (snapshot != null) {
             val selected = drilldown.category
+            if (snapshot.partial) group().row("Partial inventory", "At least ${size(snapshot.bytes)} in managed storage")
             if (selected == null) {
-                val chart = EmailStorageChart(body.context).apply {
+                val total = size(snapshot.bytes)
+                val chart = EmailStorageChart(body.context, 176).apply {
                     bind(ManagedMailStorage.Category.entries.map { snapshot.totals.getValue(it) }, colors, categoryColors)
                 }
-                body.addView(chart, LinearLayout.LayoutParams(-1, dp(144)))
+                val label = NativeText(this, colors.pageControls, NativeTextStyle(22f, weight = 600)).apply {
+                    text = if (snapshot.partial) "≥ $total" else total
+                    contentDescription = "Storage used, $text"
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(10, 22, 1, TypedValue.COMPLEX_UNIT_DIP)
+                }
+                body.addView(FrameLayout(this).apply {
+                    addView(chart, -1, -1)
+                    addView(label, FrameLayout.LayoutParams(dp(112), dp(48), Gravity.CENTER))
+                }, -1, dp(200))
                 val categories = group()
                 for (entry in ManagedMailStorage.Category.entries) {
                     val count = snapshot.entries(entry).size
@@ -117,7 +129,7 @@ internal fun MainActivity.storageSettings() {
                         else -> "$count items"
                     }
                     categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
-                        icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
+                        icon = EmailStorageChart.legendDot(categoryColors[entry.ordinal]),
                         onClick = { navigate { drilldown.open(entry) } })
                 }
             } else {
@@ -139,9 +151,7 @@ internal fun MainActivity.storageSettings() {
                 if (page.hasNext) items.row("Next items", onClick = { navigate { drilldown.move(1) } })
             }
         }
-        val info = group()
-        info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected. A shield marks protected items; a trash icon marks cached copies you can remove after confirmation.")
-        info.row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
+        group().row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
             onClick = { refresh() })
     }
     showPage("Storage", body, "storage", onBack = {
