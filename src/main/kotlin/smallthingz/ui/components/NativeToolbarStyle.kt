@@ -35,7 +35,7 @@ data class NativeToolbarStyle(
 
     fun actionTint(palette: NativeColorScheme, tone: NativeToolbarActionTone): Int = when (tone) {
         NativeToolbarActionTone.MUTED -> palette.muted
-        NativeToolbarActionTone.ACCENT -> palette.primary
+        NativeToolbarActionTone.SELECTED -> palette.onPrimaryContainer
         NativeToolbarActionTone.NEUTRAL -> contentColor(palette)
         NativeToolbarActionTone.DESTRUCTIVE, NativeToolbarActionTone.ALERT -> palette.error
     }
@@ -57,7 +57,7 @@ data class NativeToolbarStyle(
     }
 }
 
-enum class NativeToolbarActionTone { MUTED, NEUTRAL, DESTRUCTIVE, ALERT, ACCENT }
+enum class NativeToolbarActionTone { MUTED, NEUTRAL, DESTRUCTIVE, ALERT, SELECTED }
 
 /** Visible icon, rounded action and independently admitted minimum touch target. */
 data class NativeToolbarActionStyle(

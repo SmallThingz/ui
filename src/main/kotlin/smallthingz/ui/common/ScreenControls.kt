@@ -1,6 +1,9 @@
 package smallthingz.ui.common
 
 import android.app.Activity
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.view.Gravity
 import android.view.View
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
@@ -84,6 +87,23 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
             style = appearance.toolbars).apply {
             setGlyph(MaterialRoundedIconDrawable(icon, density, colors.ink), colors.ink)
             bindToolbarAction(density, colors, enabled, NativeToolbarActionTone.NEUTRAL, click)
+        }
+
+    fun navigationItem(icon: MaterialRoundedIcon, label: String, selected: Boolean, click: () -> Unit) =
+        action(icon, label, click = click).apply {
+            isSelected = selected
+            val tone = if (selected) NativeToolbarActionTone.SELECTED else NativeToolbarActionTone.MUTED
+            bindToolbarAction(density, colors, true, tone, click)
+            if (selected) {
+                val indicator = GradientDrawable().apply {
+                    setColor(colors.primaryContainer)
+                    cornerRadius = 16f * density
+                }
+                background = LayerDrawable(arrayOf(indicator)).apply {
+                    setLayerSize(0, (56 * density).toInt(), (32 * density).toInt())
+                    setLayerGravity(0, Gravity.CENTER)
+                }
+            }
         }
 
     fun toggle(label: String, checked: Boolean, change: (Boolean) -> Unit): View {

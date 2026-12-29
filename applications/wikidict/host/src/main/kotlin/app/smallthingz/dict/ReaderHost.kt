@@ -164,11 +164,8 @@ internal class ReaderHost(
             nativePanel(ui.colors)
             fun tab(icon: Icon, label: String, target: Page) {
                 val selected = page == target || target == home() && (page == Page.Word || page == Page.Library)
-                val tone = if (selected) NativeToolbarActionTone.ACCENT else NativeToolbarActionTone.MUTED
-                val button = ui.action(icon, label) { go(target) }
-                button.isSelected = selected
-                button.bindToolbarAction(density, ui.colors, true, tone) { go(target) }
-                flex(button)
+                addView(ui.navigationItem(icon, label, selected) { go(target) },
+                    LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             }
             tab(Icon.Save, "Saved", Page.Saved)
             tab(Icon.RestartAlt, "History", Page.History)
