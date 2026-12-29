@@ -827,7 +827,7 @@ internal class ReaderHost(
                     12 -> "Translations" to prefs.collapseTranslations
                     13 -> "Inflected forms" to prefs.collapseForms
                     14 -> "References" to prefs.collapseReferences
-                    else -> error("Unknown section type")
+                    else -> "Other" to true
                 }
                 val block = detailBlock(group, !folded)
                 body.line(row().apply {
