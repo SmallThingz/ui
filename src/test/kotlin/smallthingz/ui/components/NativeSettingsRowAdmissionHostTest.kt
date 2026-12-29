@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -139,6 +141,60 @@ class NativeSettingsRowAdmissionHostTest {
         assertTrue(row.performLongClick())
         assertEquals("Coordinate overload must restore the ordinary no-coordinate fallback", 1, row.contextMenus)
         assertEquals(2, declinedLongs)
+    }
+
+    @Test fun absentLabelsDoNotMutateTextOnRepeatedBinds() = withRow { row, _ ->
+        class Changes : TextWatcher {
+            var count = 0
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { this.count++ }
+            override fun afterTextChanged(s: Editable?) = Unit
+        }
+        val detailChanges = Changes()
+        val valueChanges = Changes()
+        var oldClicks = 0
+        var latestClicks = 0
+        val latestAction: () -> Unit = { latestClicks++; Unit }
+        row.bind("Fixture", onClick = { oldClicks++ })
+        row.detailView.addTextChangedListener(detailChanges)
+        row.valueView.addTextChangedListener(valueChanges)
+        layoutRow(row, 320)
+        val before = geometry(row)
+        repeat(1_000) { row.bind("Fixture", onClick = latestAction) }
+        assertEquals("Absent detail must not repeatedly enter TextView.setText", 0, detailChanges.count)
+        assertEquals("Absent value must not repeatedly enter TextView.setText", 0, valueChanges.count)
+        assertFalse(row.isLayoutRequested)
+        assertEquals(before, geometry(row))
+        assertEquals("Fixture", row.contentDescription)
+        assertTrue(row.performClick())
+        assertEquals(0, oldClicks)
+        assertEquals(1, latestClicks)
+
+        row.bind("Fixture", "Detail", value = "Value", onClick = latestAction)
+        assertEquals(1, detailChanges.count)
+        assertEquals(1, valueChanges.count)
+        assertEquals("Fixture, Detail, Value", row.contentDescription)
+        assertEquals(View.VISIBLE, row.detailView.visibility)
+        assertEquals(View.VISIBLE, row.valueView.visibility)
+        layoutRow(row, 320)
+
+        row.bind("Fixture", onClick = latestAction)
+        assertEquals(2, detailChanges.count)
+        assertEquals(2, valueChanges.count)
+        assertEquals(View.GONE, row.detailView.visibility)
+        assertEquals(View.GONE, row.valueView.visibility)
+        layoutRow(row, 320)
+        repeat(20) {
+            row.bind("Fixture", detail = "", value = "", onClick = latestAction)
+            row.bind("Fixture", onClick = latestAction)
+        }
+        assertEquals(2, detailChanges.count)
+        assertEquals(2, valueChanges.count)
+        assertFalse(row.isLayoutRequested)
+        assertEquals(before, geometry(row))
+        assertEquals("Fixture", row.contentDescription)
+        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(2, latestClicks)
     }
 
     @Test fun identicalGeometryKeepsLatestActionAndSemanticsWithoutRequestingLayout() = withRow { row, _ ->

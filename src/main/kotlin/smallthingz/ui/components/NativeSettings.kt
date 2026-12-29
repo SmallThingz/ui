@@ -411,7 +411,9 @@ open class NativeSettingsRow(
     override fun getBaseline(): Int = titleView.baseline.takeIf { it >= 0 }?.let { textColumn.top + it } ?: -1
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
     private fun setText(view: TextView, value: CharSequence?) {
-        if (!TextUtils.equals(view.text, value)) view.text = value
+        // TextView stores null as empty. Compare the same representation before rebinding.
+        val next = value ?: ""
+        if (!TextUtils.equals(view.text, next)) view.text = next
     }
 }
 
