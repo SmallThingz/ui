@@ -464,12 +464,10 @@ void LibraryDialog::startImport(const QString &file, const QByteArray &hash, qin
                 if (!commitError.isEmpty()) { finishOperation(commitError, true); return; }
                 noteRootChange(root);
                 changed_ = true;
-                const auto &dictionary = (*prepared)->dictionary;
-                const QString message = QStringLiteral("Installed %1: %2 %3.").arg(dictionary.heading,
-                    QLocale().toString(dictionary.words), dictionary.words == 1 ? QStringLiteral("word") : QStringLiteral("words"));
-                refreshInstalled([this, message](const QString &error) {
-                    finishOperation(error.isEmpty() ? message : error, !error.isEmpty());
-                });
+                if (dictionaries_.isEmpty()) {
+                    finishOperation({});
+                    if (!closeWhenDone_) accept();
+                } else refreshInstalled();
             });
     });
 }
