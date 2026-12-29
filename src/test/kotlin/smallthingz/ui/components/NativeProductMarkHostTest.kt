@@ -30,7 +30,12 @@ class NativeProductMarkHostTest {
             val image = mark.getChildAt(0) as ImageView
             val launcher = NativeProductIdentity.Launcher(android.R.drawable.ic_menu_camera)
             mark.bind(launcher, light)
+            // Initially GONE artwork needs its normal next layout after the bind makes it visible.
+            mark.measure(exact(96), exact(96))
+            mark.layout(0, 0, 96, 96)
             val retained = requireNotNull(image.drawable)
+            assertTrue("Laid-out artwork must have a real slot", image.width > 0 && image.height > 0)
+            assertTrue("Fixture drawable must have intrinsic bounds", retained.intrinsicWidth > 0 && retained.intrinsicHeight > 0)
             assertEquals(View.VISIBLE, image.visibility)
             assertEquals(ImageView.ScaleType.FIT_CENTER, image.scaleType)
             assertNull(image.imageTintList)
