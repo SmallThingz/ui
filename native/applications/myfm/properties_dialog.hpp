@@ -111,19 +111,20 @@ class FilePropertiesDialog final : public QDialog {
         const auto status=msg["status"].toString();
         bool a=false,b=false;const auto apparent=msg["apparent"].toString().toULongLong(&a),allocated=msg["allocated"].toString().toULongLong(&b);
         const auto items=msg["items"].toInteger(-1),errors=msg["errors"].toInteger(-1);
-        if(msg["version"].toInt()!=1||!a||!b||items<0||errors<0||(status!="scanning"&&status!="complete"&&status!="error")){
+        if(msg["version"].toInt()!=1||!a||!b||items<0||errors<0||(status!="scanning"&&status!="complete"&&status!="partial"&&status!="error")){
             contentsUnavailable("Invalid contents response");return;
         }
         // Values are known scanned descendants, never advertised as a
         // complete total before the backend settles every requested branch.
-        setField("size",sizeText(QString::number(apparent)));
-        setField("allocated",sizeText(QString::number(allocated)));
+        setField("size",(errors?(status=="scanning"?QStringLiteral("≈ "):QStringLiteral("≥ ")):QString())+sizeText(QString::number(apparent)));
+        setField("allocated",(errors?(status=="scanning"?QStringLiteral("≈ "):QStringLiteral("≥ ")):QString())+sizeText(QString::number(allocated)));
         auto text=QStringLiteral("%1 items").arg(QLocale().toString(items));
         if(status=="scanning")text+=QStringLiteral(" · calculating…");
+        else if(status=="partial")text+=QStringLiteral(" · skipped entries !");
         else if(status=="error")text+=QStringLiteral(" · incomplete");
         if(errors)text+=QStringLiteral(" · %1 errors").arg(QLocale().toString(errors));
         setField("contentsStatus",text);
-        fields.value("contentsStatus")->setToolTip(QStringLiteral("All mounted folders; symbolic links are not followed. Hardlinked data is counted once.")+(msg["message"].toString().isEmpty()?QString():QStringLiteral("\n")+msg["message"].toString().left(512)));
+        fields.value("contentsStatus")->setToolTip(QStringLiteral("<qt>All mounted folders; symbolic links are not followed. Hardlinked data is counted once.")+ (msg["message"].toString().isEmpty()?QString():QStringLiteral("<br>")+msg["message"].toString().toHtmlEscaped().replace('\n',"<br>"))+QStringLiteral("</qt>"));
         setProperty("contentsState",status);setProperty("contentsApparent",QString::number(apparent));
         setProperty("contentsAllocated",QString::number(allocated));setProperty("contentsItems",items);
         if(status!="scanning")stopContents();
