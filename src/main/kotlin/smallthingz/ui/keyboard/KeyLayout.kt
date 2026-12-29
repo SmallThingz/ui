@@ -67,8 +67,9 @@ class KeyLayout(
             val data=clipboard()
             val dc=data.remote
             var query=data.query
-            val body=h*4+extra
-            val bar=row(dp(34))
+            val gap=dp(2)
+            val body=h*4+extra-2*gap
+            val bar=row(dp(34)+2*gap)
             val clips=ui.column()
             val scroll=ScrollView(ui.ctx).apply { addView(clips) }
             board.addView(scroll,-1,body)
@@ -156,7 +157,7 @@ class KeyLayout(
             val back=side("Back"){}
             if(dc && data.newer)side("Left"){data.page(-1)}
             val tabs=ui.selector(listOf("Phone","DC"),if(dc)1 else 0){data.select(it==1)}
-            bar.slot(tabs)
+            bar.addView(tabs,LinearLayout.LayoutParams(0,-1,1f).apply {setMargins(gap,gap,gap,gap)})
             bar.slot(field)
             if(dc && data.older)side("Right"){data.page(1)}
             val search=side("Search"){}
