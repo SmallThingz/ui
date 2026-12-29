@@ -5,6 +5,10 @@ import android.view.*
 import android.widget.*
 import kotlin.math.roundToInt
 
+data class ClipboardSearchMode(val open:Boolean=false,val typing:Boolean=false) {
+    init { require(!typing || open) }
+}
+
 data class ClipboardPanel(
     val values:List<String>, val current:String, val remote:Boolean,
     val linked:Boolean, val newer:Boolean, val older:Boolean,
@@ -12,7 +16,9 @@ data class ClipboardPanel(
     val page:(Int)->Unit, val query:String="", val onQuery:(String)->Unit={},
     val pasteSensitive:(()->Unit)?=null,
     val pins:Set<String> = emptySet(), val pin:((String)->Unit)?=null,
-    val remove:(String)->Unit={}
+    val remove:(String)->Unit={},
+    val searchMode:ClipboardSearchMode=ClipboardSearchMode(query.isNotEmpty(),query.isNotEmpty()),
+    val onSearchMode:(ClipboardSearchMode)->Unit={}
 )
 
 class KeyLayout(
@@ -163,8 +169,9 @@ class KeyLayout(
             val search=side("Search"){}
             val clear=side("Clear search"){update("")}
             side("Delete"){if(searching)update(query.dropLast(1)) else press("Delete")}
-            fun searchMode(open:Boolean,typing:Boolean=open) {
+            fun searchMode(open:Boolean,typing:Boolean=open,notify:Boolean=true) {
                 searching=open
+                if(notify)data.onSearchMode(ClipboardSearchMode(open,typing))
                 tabs.visibility=if(open)View.GONE else View.VISIBLE
                 field.visibility=if(open)View.VISIBLE else View.GONE
                 clear.visibility=field.visibility
@@ -176,7 +183,7 @@ class KeyLayout(
             search.setOnClickListener {searchMode(true)}
             field.setOnClickListener {searchMode(true)}
             keyboard.searchKeys(ui,keyHeight,{query},::update){searchMode(true,false)}
-            searchMode(query.isNotEmpty())
+            searchMode(data.searchMode.open,data.searchMode.typing,notify=false)
             render()
         } else if(mode=="Emoji") {
             board.addView(emojiGrid(ui,dp(if(wide)34 else 42),4*h+extra,commit,{press("Back")},{press("Delete")}),-1,-2)
