@@ -47,4 +47,4 @@ the keyboard and its emoji data. For several adapters use a comma-separated
 list. Put app-specific code, resources and assets together under
 `applications/<name>/src/main`. Keep host code that depends on an app's
 model in that app's `host` directory and compile it in the app target.
-The standalone library build includes all adapters for cross-app tests.
+Use `-PuiApplications=all` for the standalone cross-app test suite only.

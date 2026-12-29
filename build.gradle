@@ -23,7 +23,7 @@ import org.gradle.process.ExecOperations
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; freeCompilerArgs.add('-jvm-default=no-compatibility') } }
 // A consumer builds the shared controls and only its requested adapters.
 def applicationRoots = file('applications').listFiles().findAll { new File(it, 'src/main').isDirectory() }.sort { it.name }
-def requestedApplicationRoots = providers.gradleProperty('uiApplications').orElse(project == rootProject ? 'all' : '').get().trim()
+def requestedApplicationRoots = providers.gradleProperty('uiApplications').orElse('').get().trim()
 def selectedApplicationRoots = requestedApplicationRoots != 'all'
 def applicationRootError = null
 if (selectedApplicationRoots) {
