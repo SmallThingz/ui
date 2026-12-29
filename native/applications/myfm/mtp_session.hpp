@@ -1,4 +1,5 @@
 #pragma once
+#include "core_worker.hpp"
 #include <QtWidgets>
 #include "operation_tasks.hpp"
 #include "mtp_stage_cleanup.hpp"
@@ -199,7 +200,7 @@ private:
    struct stat old{},now{};const auto path=QFile::encodeName(dir.path());
    if(root<0||::fstat(root,&old)!=0||::lstat(path.constData(),&now)!=0||!S_ISDIR(now.st_mode)||old.st_dev!=now.st_dev||old.st_ino!=now.st_ino||now.st_uid!=::geteuid()||(now.st_mode&077))return;
    const auto id=QString("%1:%2:%3:%4:%5:%6").arg(qulonglong(now.st_dev)).arg(qulonglong(now.st_ino)).arg(qlonglong(now.st_ctim.tv_sec)).arg(qlonglong(now.st_ctim.tv_nsec)).arg(qlonglong(now.st_size)).arg(qlonglong(now.st_mode));
-   QProcess cleanup;cleanup.setProgram(core);cleanup.setArguments({"batch","delete",QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact)),dir.path()});
+   QProcess cleanup;cleanup.setProgram(core);cleanup.setArguments(CoreWorker::args({"batch","delete",QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact)),dir.path()}));
    cleanup.setStandardOutputFile(QProcess::nullDevice());cleanup.setStandardErrorFile(QProcess::nullDevice());cleanup.startDetached();
   }
   ~TreeStage(){if(root>=0)::close(root);}
@@ -220,7 +221,7 @@ private:
   connect(p,&QProcess::finished,this,[this,p](int,QProcess::ExitStatus){if(p!=process){p->deleteLater();return;}auto why=QString::fromUtf8(diagnostics+p->readAllStandardError()).trimmed();finish(p,why.isEmpty()?QStringLiteral("MTP device session ended"):why);});
   connect(p,&QProcess::errorOccurred,this,[this,p](QProcess::ProcessError e){if(p==process&&e==QProcess::FailedToStart)finish(p,p->errorString());});
   const auto parts=mount.split('/');const auto node=QStringLiteral("/dev/bus/usb/%1/%2").arg(parts.value(1).toUInt(),3,10,QChar('0')).arg(parts.value(2).toUInt(),3,10,QChar('0'));clearWatch();if(QFileInfo::exists(node))watch.addPath(node);
-  p->start(core,{"mtp-session",mount});
+  p->start(core,CoreWorker::args({"mtp-session",mount}));
  }
  void closeGracefully(){if(!process||closing)return;closing=true;ready=false;idle.stop();process->closeWriteChannel();auto p=QPointer<QProcess>(process);QTimer::singleShot(2000,this,[this,p]{if(p&&p==process&&closing&&p->state()!=QProcess::NotRunning)p->terminate();});QTimer::singleShot(4000,this,[this,p]{if(p&&p==process&&closing&&p->state()!=QProcess::NotRunning)p->kill();});}
  void abort(const QString&reason){if(!process)return;diagnostics=reason.toUtf8();closing=true;broken=true;ready=false;process->terminate();auto p=QPointer<QProcess>(process);QTimer::singleShot(2000,this,[this,p]{if(p&&p==process&&p->state()!=QProcess::NotRunning)p->kill();});}

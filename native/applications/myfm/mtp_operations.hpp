@@ -55,8 +55,8 @@
  static bool mtpKnownSize(quint64 size){return size>0&&size<=quint64(std::numeric_limits<qint64>::max())&&size!=quint64(std::numeric_limits<quint32>::max());}
  QJsonArray mtpSelectionRows(bool folders,bool removing)const{
   QJsonArray rows;if(!mtpListed()||mtpStorage(path).isEmpty()||!view)return rows;
-  auto indexes=view->selectionModel()->selectedIndexes();if(indexes.isEmpty()&&view->currentIndex().isValid())indexes<<view->currentIndex();QSet<int> seen;
-  for(const auto&i:indexes){if(i.column()||seen.contains(i.row()))continue;seen.insert(i.row());const auto uri=mtpObjectUri(i.row()),name=model.file(i.row());const auto folder=model.dir(i.row());const auto size=model.fileSize(i.row());
+  auto indexes=view->selectionModel()->selectedIndexes();if(indexes.isEmpty()&&view->currentIndex().isValid())indexes<<view->currentIndex();const auto selected=MyfmFileRows::canonical(indexes);if(!selected)return {};
+  for(const auto&i:*selected){const auto uri=mtpObjectUri(i.row()),name=model.file(i.row());const auto folder=model.dir(i.row());const auto size=model.fileSize(i.row());
    if(!model.safe(i.row())||uri.isEmpty()||!mtpName(name)||(!folders&&folder)||(removing&&(model.accessFlags(i.row())&4))||rows.size()>=maxMtpItems)return {};
    rows.append(QJsonObject{{"uri",uri},{"name",name},{"size",QString::number(size)},{"folder",folder},{"deleteDenied",bool(model.accessFlags(i.row())&4)}});
   }return rows;
@@ -650,8 +650,8 @@
   if(!mtpListed()||cooperativeMtpOutgoing)return;const auto rows=mtpSelectionRows(true,false);if(rows.isEmpty()){showOperationError("Select device files or folders to copy");return;}
   if(!grid)return;const auto gesture=grid->dragGesture(),tab=activeTabIdentity(),requestGeneration=generation;const auto origin=path;
   const QPointer<Window> owner(this);const QPointer<FileGrid> source(grid);
-  const auto admitted=[owner,source,gesture,tab,requestGeneration,origin]{
-   return owner&&!owner->shuttingDown&&source&&owner->mtp&&source->heldDrag(gesture)&&owner->generation==requestGeneration&&owner->path==origin&&owner->activeTabIdentity()==tab&&owner->view==source.data();
+  const auto admitted=[owner,source,gesture,tab,requestGeneration,origin,rows]{
+   return owner&&!owner->shuttingDown&&source&&owner->mtp&&source->heldDrag(gesture)&&owner->generation==requestGeneration&&owner->path==origin&&owner->activeTabIdentity()==tab&&owner->view==source.data()&&owner->mtpSelectionRows(true,false)==rows;
   };
   pinMtpRows(rows,[owner,source,tab,requestGeneration,origin,admitted](QString token,QJsonArray rows){
    if(!owner)return;owner->endMtpWork();if(!owner)return;

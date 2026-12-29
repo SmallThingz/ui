@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
+import android.view.Choreographer
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.ViewCompat
@@ -22,6 +23,9 @@ import kotlinx.coroutines.launch
 import smallthingz.ui.animation.core.Animatable
 import smallthingz.ui.animation.core.AnimationSpec
 import smallthingz.ui.animation.view.ViewColorTransition
+import smallthingz.ui.platform.AndroidUiFrameClock
+import smallthingz.ui.runtime.MonotonicFrameClock
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -101,16 +105,23 @@ internal class PullRefreshInk(
     private var target: Float,
     private val invalidate: () -> Unit,
 ) {
-    private class Attachment(parent: CoroutineScope, alpha: Float) {
-        val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
+    private class Attachment(parent: CoroutineContext, alpha: Float) {
+        val scope = CoroutineScope(parent + Job(parent[Job]))
         val motion = Animatable(alpha)
     }
 
     private var attachment: Attachment? = null
     val value: Float get() = attachment?.motion?.value ?: target
 
-    fun attach() {
-        if (attachment == null) attachment = Attachment(scope, target)
+    fun attach(fallbackFrameClock: (() -> MonotonicFrameClock)? = null) {
+        if (attachment != null) return
+        val owner = scope.coroutineContext
+        // A regular Android View lifecycleScope has a Main dispatcher but no frame clock.
+        // Preserve an existing caller clock (including deterministic/source-owned frames).
+        val frames = if (owner[MonotonicFrameClock] == null)
+            owner + requireNotNull(fallbackFrameClock) { "Pull-refresh animation requires a frame clock" }.invoke()
+        else owner
+        attachment = Attachment(frames, target)
     }
 
     fun bind(alpha: Float, effects: AnimationSpec<Float>) {
@@ -199,7 +210,7 @@ class NativePullRefreshArrowView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        ink.attach()
+        ink.attach { AndroidUiFrameClock(Choreographer.getInstance()) }
     }
 
     override fun onDetachedFromWindow() {
