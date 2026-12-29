@@ -138,7 +138,7 @@
   const auto task=std::exchange(mtpTaskId,quint64(0));
   const bool cancelled=std::exchange(mtpCancelledClean,false);mtpCancelPending=false;
   if(mtp)mtp->groupedTask=0;
-  mtpBusy=false;
+  mtpBusy=false;scheduleBatchDrain();
   if(task){if(cancelled)operationTasks.acknowledgeCancellation(task);operationTasks.finish(task,error.isEmpty()&&!cancelled,error);}
   if(!mtpDeferredRelease.isEmpty()){auto rows=std::exchange(mtpDeferredRelease,QJsonArray{});auto token=std::exchange(mtpReleaseToken,QString{});releaseMtpRows(token,rows);}
   if(!path.startsWith("mtp:/")&&mtp)mtp->leave();

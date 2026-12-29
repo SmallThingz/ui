@@ -23,13 +23,16 @@ public:
  QVariant data(const QModelIndex&i,int role)const override{
   if(!i.isValid())return {};const auto*r=at(i.row());if(!r)return {};const auto n=amount(*r);const int c=i.column();
   if(role==Qt::DecorationRole&&c==0)return r->dir?compactIcon("folder"):mimeIcon(QMimeDatabase().mimeTypeForFile(r->name,QMimeDatabase::MatchExtension));
+  if(role==Qt::DecorationRole&&c==4&&r->errors)return compactIcon("dialog-warning");
+  if(role==Qt::ToolTipRole&&r->errors){auto detail=diagnostics.value(r->node);auto text=QStringLiteral("%1 unread or incomplete entries; %2.").arg(QLocale().toString(r->errors),r->done?QStringLiteral("size is the known lower bound"):QStringLiteral("scan still in progress"));if(!detail.isEmpty())text+=QStringLiteral("\n")+detail;return QStringLiteral("<qt>")+text.toHtmlEscaped().replace('\n',"<br>")+QStringLiteral("</qt>");}
   if(role==Qt::UserRole){switch(c){case 0:return r->name;case 1:return QVariant::fromValue(n);case 2:return total()?double(n)/double(total()):0.;case 3:return QVariant::fromValue(r->items);case 4:return QVariant::fromValue(r->errors);}}
   if(role==Qt::ForegroundRole&&r->excluded)return QBrush(QApplication::palette().color(QPalette::PlaceholderText));
   if(role==Qt::TextAlignmentRole&&c!=0)return int(Qt::AlignRight|Qt::AlignVCenter);
   if(role!=Qt::DisplayRole)return {};
-  switch(c){case 0:return r->name;case 1:return r->excluded?QStringLiteral("Other filesystem"):QLocale().formattedDataSize(n);case 2:return total()?QString::number(100.*double(n)/double(total()),'f',1)+"%":QStringLiteral("0%");case 3:return QLocale().toString(r->items);case 4:return r->errors?QLocale().toString(r->errors):QString();default:return {};}
+  switch(c){case 0:return r->name;case 1:return r->excluded?QStringLiteral("Other filesystem"):(r->errors?(r->done?QStringLiteral("≥ "):QStringLiteral("≈ ")):QString())+QLocale().formattedDataSize(n);case 2:return total()?QString::number(100.*double(n)/double(total()),'f',1)+"%":QStringLiteral("0%");case 3:return QLocale().toString(r->items);case 4:return r->errors?QLocale().toString(r->errors):QString();default:return {};}
  }
- void reset(bool trim=false){beginResetModel();if(trim&&rows.capacity()>8192){QVector<Row>().swap(rows);QHash<quint64,int>().swap(indices);}else{rows.clear();indices.clear();}allocatedTotal=apparentTotal=0;endResetModel();}
+ void reset(bool trim=false){beginResetModel();if(trim&&rows.capacity()>8192){QVector<Row>().swap(rows);QHash<quint64,int>().swap(indices);}else{rows.clear();indices.clear();}allocatedTotal=apparentTotal=0;diagnostics.clear();endResetModel();}
+ void setDiagnostics(const QJsonArray&details){QHash<quint64,QString> next;for(const auto&v:details){const auto o=v.toObject();const auto node=o.value("node").toInteger(0);const auto message=o.value("message").toString();if(node>0&&!message.isEmpty())next.insert(quint64(node),message);}if(next==diagnostics)return;diagnostics.swap(next);if(rowCount())emit dataChanged(index(0,0),index(rowCount()-1,4),{Qt::ToolTipRole});}
  void setApparent(bool value){if(apparentMode==value)return;apparentMode=value;if(rowCount())emit dataChanged(index(0,1),index(rowCount()-1,2));}
  void apply(QVector<Row>&changes){
   if(changes.isEmpty())return;added.clear();int first=rows.size(),last=-1;const auto oldTotal=total();
@@ -37,9 +40,9 @@ public:
   if(!added.isEmpty()){const int start=rows.size();beginInsertRows({},start,start+added.size()-1);for(auto&r:added)rows.append(std::move(r));added.clear();endInsertRows();}
   if(last>=first)emit dataChanged(index(first,0),index(last,4));if(oldTotal!=total()&&rowCount())emit dataChanged(index(0,2),index(rowCount()-1,2),{Qt::DisplayRole,Qt::UserRole});
  }
- void remove(quint64 node){auto found=indices.find(node);if(found==indices.end())return;const int i=*found;beginRemoveRows({},i,i);allocatedTotal-=rows[i].allocated;apparentTotal-=rows[i].apparent;rows.removeAt(i);indices.erase(found);for(int j=i;j<rows.size();++j)indices[rows[j].node]=j;endRemoveRows();if(rowCount())emit dataChanged(index(0,2),index(rowCount()-1,2),{Qt::DisplayRole,Qt::UserRole});}
+ void remove(quint64 node){auto found=indices.find(node);if(found==indices.end())return;const int i=*found;diagnostics.remove(node);beginRemoveRows({},i,i);allocatedTotal-=rows[i].allocated;apparentTotal-=rows[i].apparent;rows.removeAt(i);indices.erase(found);for(int j=i;j<rows.size();++j)indices[rows[j].node]=j;endRemoveRows();if(rowCount())emit dataChanged(index(0,2),index(rowCount()-1,2),{Qt::DisplayRole,Qt::UserRole});}
 private:
- QVector<Row> rows,added;QHash<quint64,int> indices;quint64 allocatedTotal=0,apparentTotal=0;bool apparentMode=false;
+ QVector<Row> rows,added;QHash<quint64,int> indices;QHash<quint64,QString> diagnostics;quint64 allocatedTotal=0,apparentTotal=0;bool apparentMode=false;
 };
 class UsagePercent final:public QStyledItemDelegate{
 public:using QStyledItemDelegate::QStyledItemDelegate;
@@ -84,7 +87,19 @@ protected:
     // Programmatic model resets and scrollbar changes are not input events.
     refreshSelection.reset();break;
    default:break;
-  }}return QWidget::eventFilter(object,event);
+  }}
+  if((object==table||object==table->viewport())&&event->type()==QEvent::KeyPress&&liveProjection()){
+   auto*key=static_cast<QKeyEvent*>(event);const auto modifiers=key->modifiers();
+   if(modifiers==Qt::NoModifier||modifiers==Qt::KeypadModifier){
+    if(key->key()==Qt::Key_Left){QDir parent(path);if(parent.cdUp()&&navigateRequested)navigateRequested(parent.absolutePath());key->accept();return true;}
+    if(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter||key->key()==Qt::Key_Right){
+     const auto selected=table->selectionModel()->selectedRows();
+     if(selected.size()==1){const auto*r=model->at(proxy->mapToSource(selected.first()).row());if(r&&r->dir&&r->safe&&navigateRequested)navigateRequested(QDir(path).filePath(r->name));}
+     key->accept();return true;
+    }
+   }
+  }
+  return QWidget::eventFilter(object,event);
  }
 private:
  struct RootReceipt{quint64 worker=0,token=0,dev=0,ino=0;bool operator==(const RootReceipt&)const=default;};
@@ -182,10 +197,10 @@ private:
  static QToolButton*button(const QString&icon,const QString&tooltip){auto*b=new QToolButton;b->setAutoRaise(true);b->setIcon(compactIcon(icon));b->setToolTip(tooltip);b->setIconSize({18,18});return b;}
  void subscribe(bool force,bool trim=false){if(activeMenu)activeMenu->close();rememberRefresh(force,trim);if(trim)rootReceipt.reset();flushTimer.stop();pending.clear();model->reset(trim);epoch=0;status="scanning";message.clear();updateSummary();session->subscribe(id,++request,path,!partitionOnly(),force);}
  void flush(){flushTimer.stop();if(!pending.isEmpty()){auto arrived=arrivingSelection();proxy->setDynamicSortFilter(false);model->apply(pending);pending.clear();if(projectionExposed&&(model->rowCount()<=12000||status!="scanning"))proxy->setDynamicSortFilter(true);restoreRefresh(arrived);}updateSummary();}
- void updateSummary(){if(!projectionExposed)return;const bool scanning=status=="scanning";pause->setEnabled(scanning||status=="paused"||status=="stopped");pause->setIcon(compactIcon(scanning?"media-playback-pause":"media-playback-start"));pause->setToolTip(scanning?"Pause scan":"Resume scan");stop->setEnabled(scanning||status=="paused");auto title=status=="idle"?QStringLiteral("Choose a location"):status=="scanning"?QStringLiteral("Scanning"):status=="complete"?QStringLiteral("Complete"):status=="paused"?QStringLiteral("Paused"):status=="stopped"?QStringLiteral("Stopped"):QStringLiteral("Error");if(status=="error"&&!message.isEmpty())title+=": "+message.left(100);else if(status!="idle")title+=" · "+QLocale().formattedDataSize(model->total());summary->setText(title);summary->setToolTip(message);}
+ void updateSummary(){if(!projectionExposed)return;const bool scanning=status=="scanning";pause->setEnabled(scanning||status=="paused"||status=="stopped");pause->setIcon(compactIcon(scanning?"media-playback-pause":"media-playback-start"));pause->setToolTip(scanning?"Pause scan":"Resume scan");stop->setEnabled(scanning||status=="paused");auto title=status=="idle"?QStringLiteral("Choose a location"):status=="scanning"?QStringLiteral("Scanning"):status=="complete"?QStringLiteral("Complete"):status=="partial"?QStringLiteral("Complete · skipped entries !"):status=="paused"?QStringLiteral("Paused"):status=="stopped"?QStringLiteral("Stopped"):QStringLiteral("Error");if(status=="error"&&!message.isEmpty())title+=": "+message.section('\n',0,0).left(100);else if(status!="idle")title+=" · "+(status=="partial"?QStringLiteral("≥ "):QString())+QLocale().formattedDataSize(model->total());summary->setText(title);summary->setToolTip(QStringLiteral("<qt>")+message.toHtmlEscaped().replace('\n',"<br>")+QStringLiteral("</qt>"));}
  void accept(QJsonObject o){if(retired)return;const auto type=o.value("type").toString();if(type=="worker_error"){refreshSelection.reset();rootReceipt.reset();flush();status="error";message=o.value("message").toString();updateSummary();return;}if(quint64(o.value("request").toInteger())!=request)return;const auto e=quint64(o.value("epoch").toInteger());if(type=="begin"){if(activeMenu)activeMenu->close();flushTimer.stop();pending.clear();model->reset();rootReceipt=receipt(o);if(o.value("version").toInt()!=1){refreshSelection.reset();rootReceipt.reset();epoch=0;status="error";message="Unsupported usage worker protocol";updateSummary();return;}epoch=e;const auto resolved=o.value("path").toString();if(refreshSelection){auto&state=*refreshSelection;if(!rootReceipt||state.root!=*rootReceipt||state.path!=resolved||state.request!=request)refreshSelection.reset();else{state.admitted=true;state.found.fill(false);state.remaining=state.selected.size();state.currentDone=!state.current;state.scrollDone=false;state.deferredProjection=false;}}if(resolved.startsWith('/')&&resolved!=path){auto previous=path;path=resolved;if(locationResolved)locationResolved(previous,resolved);}status="scanning";message.clear();updateSummary();return;}if(epoch!=e||(rootReceipt&&decimal(o,"worker_generation")!=std::optional<quint64>(rootReceipt->worker)))return;
   if(type=="rows"){const auto batch=o.value("rows").toArray();if(o.value("version").toInt()!=1||batch.size()>256){refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage row batch";updateSummary();return;}const auto previous=pending.size();for(const auto&v:batch){auto r=v.toArray();if((r.size()!=10&&r.size()!=11)||!r[1].isString()||!r[2].isBool()||!r[7].isBool()||!r[8].isBool()||!r[9].isBool()){pending.resize(previous);refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage row";updateSummary();return;}const qint64 node=r[0].toInteger(-1),allocated=r[3].toInteger(-1),apparent=r[4].toInteger(-1),items=r[5].toInteger(-1),errors=r[6].toInteger(-1);if(node<=0||allocated<0||apparent<0||items<0||errors<0){pending.resize(previous);refreshSelection.reset();rootReceipt.reset();status="error";message="Invalid usage size or identity";updateSummary();return;}auto name=r[1].toString();const bool safe=r[8].toBool()&&!name.isEmpty()&&!name.contains('/')&&name!="."&&name!="..";pending.append({quint64(node),quint64(allocated),quint64(apparent),quint64(items),quint64(errors),std::move(name),r[2].toBool(),r[7].toBool(),safe,r[9].toBool()});}if(projectionExposed&&!flushTimer.isActive())flushTimer.start();if(pending.size()>=2048)flush();}
-  else if(type=="remove"){flush();model->remove(quint64(o.value("node").toInteger()));updateSummary();}else if(type=="state"){status=o.value("status").toString();message=o.value("message").toString();flush();if(projectionExposed&&status!="scanning"&&!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);restoreRefresh({},status=="complete"||status=="error"||status=="stopped");updateSummary();}
+  else if(type=="remove"){flush();model->remove(quint64(o.value("node").toInteger()));updateSummary();}else if(type=="state"){status=o.value("status").toString();message=o.value("message").toString();flush();model->setDiagnostics(o.value("diagnostics").toArray());if(projectionExposed&&status!="scanning"&&!proxy->dynamicSortFilter())proxy->setDynamicSortFilter(true);restoreRefresh({},status=="complete"||status=="partial"||status=="error"||status=="stopped");updateSummary();}
  }
  void context(QPoint point){auto i=table->indexAt(point);
   // The blank viewport represents the current analysis, not a selected

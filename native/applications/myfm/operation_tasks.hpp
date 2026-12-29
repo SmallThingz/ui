@@ -67,10 +67,10 @@ private:
 // registry stores bounded presentation state, never owns another worker.
 class OperationTasks final : public QObject {
 public:
- enum class State {Running,Pausing,Paused,Cancelling,Completed,Failed,Cancelled};
+ enum class State {Running,Pausing,Paused,Cancelling,Completed,Failed,Cancelled,Queued};
  struct Task {
   quint64 id=0; QString title,detail,error,unit; State state=State::Running;
-  quint64 done=0,total=0; bool canPause=false,canCancel=false; QString activity,cancelText;quint64 controlEpoch=0;bool notifyCompletion=true,currentCopyControl=false,unexpectedControlStop=false;QByteArray transferPhase;bool copyScopeFinal=false;
+  quint64 done=0,total=0; bool canPause=false,canCancel=false; QString activity,cancelText;quint64 controlEpoch=0;bool notifyCompletion=true,currentCopyControl=false,unexpectedControlStop=false;QByteArray transferPhase;bool copyScopeFinal=false;bool deletionCounts=false;quint64 discovered=0,deleted=0,failed=0;
  };
  // Zero means membership/order changed; otherwise only that row changed.
  std::function<void(quint64)> changed;
@@ -84,16 +84,30 @@ public:
  int activeCount()const{return activeCount_;}
  quint64 admissionSerial()const{return serial;}
  const Task* row(quint64 id)const{for(const auto&t:tasks)if(t.id==id)return &t;return nullptr;}
- quint64 begin(QString title,QString detail={},quint64 total=0,QString unit={},QProcess*worker=nullptr,bool controlled=false,bool notifyCompletion=true){
+ quint64 begin(QString title,QString detail={},quint64 total=0,QString unit={},QProcess*worker=nullptr,bool controlled=false,bool notifyCompletion=true,bool queued=false){
   if(stopped)return 0;
   auto id=++serial;
-  tasks.append({id,std::move(title),std::move(detail),{},std::move(unit),State::Running,0,total,controlled,controlled});
+  tasks.append({id,std::move(title),std::move(detail),{},std::move(unit),queued?State::Queued:State::Running,0,total,controlled&&!queued,controlled||queued});
   tasks.last().notifyCompletion=notifyCompletion;
-  if(controlled) controls.insert(id,worker);
+  if(controlled&&!queued) controls.insert(id,worker);
   ++activeCount_;emitChanged();if(!stopped&&membershipChanged)membershipChanged(true);return id;
  }
+ bool activateQueued(quint64 id,QProcess*worker,bool controlled){
+  auto*t=find(id);if(!t||t->state!=State::Queued||!worker)return false;
+  customCancels.remove(id);t->state=State::Running;t->canPause=controlled;t->canCancel=controlled;
+  if(controlled)controls.insert(id,worker);emitChanged(id);return true;
+ }
+ bool cancelQueued(quint64 id){
+  auto*t=find(id);if(!t||t->state!=State::Queued)return false;
+  t->notifyCompletion=false;acknowledgeCancellation(id);finish(id,true);return true;
+ }
+ void enableDeletionCounts(quint64 id){auto*t=find(id);if(!t||finished(t->state)||t->deletionCounts)return;t->deletionCounts=true;t->total=t->done=0;t->unit.clear();emitChanged(id);}
+ void deletionProgress(quint64 id,quint64 discovered,quint64 deleted,quint64 failed){
+  auto*t=find(id);if(!t||finished(t->state)||!t->deletionCounts||deleted>discovered||discovered<t->discovered||deleted<t->deleted||failed<t->failed)return;
+  if(t->discovered==discovered&&t->deleted==deleted&&t->failed==failed)return;t->discovered=discovered;t->deleted=deleted;t->failed=failed;emitChanged(id);
+ }
  void progress(quint64 id,quint64 done,quint64 total,QString unit){
-  auto*t=find(id);if(!t||finished(t->state))return;
+  auto*t=find(id);if(!t||finished(t->state)||t->deletionCounts)return;
   done=total?qMin(done,total):done;
   if(t->done==done&&t->total==total&&t->unit==unit)return;
   t->done=done;t->total=total;t->unit=std::move(unit);emitChanged(id);

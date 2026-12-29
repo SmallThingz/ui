@@ -127,10 +127,11 @@ private:
  QFont popupMetricsFont_;
 
  static bool active(State state){
-  return state==State::Running||state==State::Pausing||state==State::Paused||state==State::Cancelling;
+  return state==State::Queued||state==State::Running||state==State::Pausing||state==State::Paused||state==State::Cancelling;
  }
  static QString stateText(State state,bool currentCopy=false){
   switch(state){
+   case State::Queued:return tr("Queued");
    case State::Running:return tr("Running");
    case State::Pausing:return currentCopy?tr("Pausing current copy"):tr("Pausing after current item");
    case State::Paused:return tr("Paused");
@@ -147,6 +148,7 @@ private:
   return QLocale().toString(n);
  }
  static QString progressText(const Task&t){
+  if(t.deletionCounts){auto text=tr("%1 discovered · %2 deleted").arg(QLocale().toString(t.discovered),QLocale().toString(t.deleted));if(t.failed)text+=tr(" · %1 failed").arg(QLocale().toString(t.failed));return text;}
   if(!t.total)return t.done?tr("%1 %2 processed").arg(amount(t.done,t.unit),t.unit==QStringLiteral("bytes")?QString():t.unit).simplified():QString();
   auto text=tr("%1 / %2").arg(amount(t.done,t.unit),amount(t.total,t.unit));
   if(t.unit!=QStringLiteral("bytes")&&!t.unit.isEmpty())text+=QStringLiteral(" ")+t.unit;
@@ -259,7 +261,7 @@ private:
  }
  bool update(Row&r,const Task&t){
   const bool running=active(t.state),known=t.total!=0;
-  const bool resize=!r.initialized||active(r.lastState)!=running||r.wasPause!=t.canPause||r.wasCancel!=t.canCancel;
+  const bool resize=!r.initialized||active(r.lastState)!=running||r.wasPause!=t.canPause||r.wasCancel!=t.canCancel||(r.lastState==State::Queued)!=(t.state==State::Queued);
   if(!r.initialized||r.lastState!=t.state){rowIcon(r,t.state);r.lastState=t.state;}
   r.initialized=true;r.wasPause=t.canPause;r.wasCancel=t.canCancel;
   const auto count=progressText(t);
@@ -272,13 +274,13 @@ private:
   // unsupported cancel or pause. No terminal row allocates extra height.
   assign(r.detail,running?joined({count,t.activity,t.detail}):QString());
   r.summary->setVisible(!running);r.activity->setVisible(running);
-  r.progress->setVisible(running);
+  r.progress->setVisible(running&&t.state!=State::Queued&&!t.deletionCounts);
   if(known){
    constexpr int scale=1000;
    if(r.progress->maximum()!=scale)r.progress->setRange(0,scale);
    const auto value=int(qMin<long double>(1.,static_cast<long double>(t.done)/static_cast<long double>(t.total))*scale);
    if(r.progress->value()!=value)r.progress->setValue(value);
-  }else if(running&&t.state!=State::Paused&&t.state!=State::Pausing){
+  }else if(running&&t.state!=State::Queued&&t.state!=State::Paused&&t.state!=State::Pausing){
    if(r.progress->maximum()!=0)r.progress->setRange(0,0);
   }else{
    if(r.progress->maximum()!=1)r.progress->setRange(0,1);
