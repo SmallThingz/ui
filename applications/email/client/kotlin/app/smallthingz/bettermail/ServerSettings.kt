@@ -64,6 +64,9 @@ internal fun MainActivity.serverSettings() {
                 }
             }
         }
+        identity.row("Folders", "Choose which folders to show", icon = glyph(Glyph.Folder)) {
+            if (current()) folderSettings()
+        }
         identity.row("Recover drafts", "Saved copies on this device", icon = getDrawable(R.drawable.ic_drafts)) {
             if (current()) model.openDraftRecovery(index) { owner ->
                 if (current()) showLocalDrafts(owner)

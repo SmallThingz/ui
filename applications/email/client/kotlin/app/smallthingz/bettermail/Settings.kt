@@ -21,7 +21,8 @@ internal data class MailPresentation(val rows: MailRowPresentation, val fontPerc
 
 internal class MailSettings(context: Context) {
     private val store = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-    val previewLines get() = 1
+    val lines get() = if (store.getInt("lines", 2) == 3) 3 else 2
+    val previewLines get() = lines - 2
     val senderAboveSubject get() = true
     val pageOrder get() = MailPageOrder.entries.getOrElse(store.getInt("pageOrder", 0)) { MailPageOrder.Server }
     val left get() = store.getInt("left", if (store.getBoolean("swipe", true)) 4 else 0).coerceIn(0, 4)
@@ -35,6 +36,7 @@ internal class MailSettings(context: Context) {
     fun set(key: String, value: Int) {
         val current = when (key) {
             "font" -> fontPercent
+            "lines" -> lines
             "left" -> left
             "right" -> right
             "theme" -> nightMode
@@ -103,6 +105,10 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         val sizes = listOf(80, 90, 100, 110, 125, 140, 160)
         choice("Message text size", R.drawable.ic_format_size, "${prefs.fontPercent}%", sizes.map { "$it%" }) {
             prefs.set("font", sizes[it])
+        }
+        val layouts = listOf("2 lines", "3 lines with preview")
+        choice("Message list", R.drawable.ic_description, layouts[prefs.lines - 2], layouts) {
+            prefs.set("lines", it + 2)
         }
         val senders = listOf("Email addresses", "Names")
         choice("Show senders as", R.drawable.ic_person, senders[if (prefs.names) 1 else 0], senders) {

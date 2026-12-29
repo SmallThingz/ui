@@ -4,15 +4,21 @@ import smallthingz.ui.components.NativeThemeMode
 
 import smallthingz.ui.R
 
-import smallthingz.ui.components.NativeToolbarStyle
-import smallthingz.ui.graphics.NoiseDrawable
-import android.view.View
+import smallthingz.ui.components.NativeDarkSurfacePreset
+import smallthingz.ui.components.NativeDefaultColorScheme
 import android.content.Context
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.unit.Density
+
+// One opaque, untextured dark palette for the window, toolbar, menus and controls.
+private val darkSurfaces = NativeDarkSurfacePreset.Amoled.copy(backgroundGrain = 0f, foregroundGrain = 0f)
+val mailAppearance = NativeUiAppearance.Default.copy(colorScheme = { dark, sdk, read ->
+    val colors = NativeDefaultColorScheme.resolve(dark, sdk, read)
+    if (dark) colors.copy(surfacePreset = darkSurfaces) else colors
+})
 
 /** Immutable appearance and current metrics for one app-themed window's retained native content. */
 class ReverbUiEnvironment internal constructor(
@@ -36,9 +42,9 @@ class ReverbUiEnvironment internal constructor(
  */
 fun Context.reverbUiEnvironment(): ReverbUiEnvironment {
     val darkTheme = NativeThemeMode.SYSTEM.isDark(resources.configuration)
-    val colors = NativeUiAppearance.Default.resolveColorScheme(this, darkTheme)
+    val colors = mailAppearance.resolveColorScheme(this, darkTheme)
     return ReverbUiEnvironment(
-        appearance = NativeUiAppearance.Default,
+        appearance = mailAppearance,
         colors = colors,
         textDensity = Density(this),
         fontResolver = createFontFamilyResolver(this),
@@ -48,4 +54,4 @@ fun Context.reverbUiEnvironment(): ReverbUiEnvironment {
 
 
 fun Context.nativeBackIcon() = checkNotNull(getDrawable(R.drawable.ic_arrow_back)).mutate()
-fun Context.nativeColorScheme() = NativeUiAppearance.Default.resolveColorScheme(this, NativeThemeMode.SYSTEM.isDark(resources.configuration))
+fun Context.nativeColorScheme() = mailAppearance.resolveColorScheme(this, NativeThemeMode.SYSTEM.isDark(resources.configuration))

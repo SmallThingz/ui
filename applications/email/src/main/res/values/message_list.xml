@@ -7,6 +7,7 @@
     <item type="id" name="message_list_date"/>
     <item type="id" name="message_list_first_line"/>
     <item type="id" name="message_list_second_line"/>
+    <item type="id" name="message_list_preview"/>
     <item type="id" name="message_list_selected"/>
     <item type="id" name="message_list_star"/>
     <item type="id" name="message_list_star_image"/>

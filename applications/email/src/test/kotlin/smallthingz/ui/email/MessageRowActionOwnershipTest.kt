@@ -30,7 +30,7 @@ class MessageRowActionOwnershipTest {
         try {
             val activity = controller.get()
             val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
-                onOpen = {}, onSelect = {}, onStar = {}, onSeen = {})
+                onOpen = {}, onSelect = {}, onStar = {}, onSeen = {}, previewLines = 1)
             activity.setContentView(row)
             val date = row.findViewById<View>(R.id.message_list_date)
             val title = row.findViewById<View>(R.id.message_list_first_line)
@@ -39,7 +39,10 @@ class MessageRowActionOwnershipTest {
                 attachments = true, threadCount = 12)
             row.bind(message, false, "Wednesday 11:59 PM")
             assertEquals("Library", (title as android.widget.TextView).text.toString())
-            assertEquals("Subject – First second", second.text.toString())
+            val preview = row.findViewById<android.widget.TextView>(R.id.message_list_preview)
+            assertEquals("Subject", second.text.toString())
+            assertEquals("First second", preview.text.toString())
+            assertEquals(1, preview.maxLines)
             assertEquals(1, second.maxLines)
             assertEquals(android.text.TextUtils.TruncateAt.END, second.ellipsize)
             row.bind(message.copy(preview = "long ".repeat(100)), false, "Wednesday 11:59 PM")
@@ -53,7 +56,8 @@ class MessageRowActionOwnershipTest {
                 assertEquals(header.width - header.paddingRight, date.right)
                 assertTrue(date.top < title.bottom)
                 assertEquals(1, second.lineCount)
-                assertTrue(second.layout.getEllipsisCount(0) > 0)
+                assertEquals(1, preview.lineCount)
+                assertTrue(preview.layout.getEllipsisCount(0) > 0)
             }
         } finally {
             controller.pause().stop().destroy()

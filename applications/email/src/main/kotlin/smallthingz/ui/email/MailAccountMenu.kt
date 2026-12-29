@@ -3,9 +3,10 @@ package smallthingz.ui.email
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Row indexes, including the final unified row, belong to one ordered account list. */
+/** Unified keeps the aggregate count index even though it is displayed first. */
 internal class MailAccountMenu(accounts: List<String>) {
     private val labels = accounts.toList()
+    val order = listOf(labels.size) + labels.indices
     fun matches(current: List<String>) = labels == current
 }
 

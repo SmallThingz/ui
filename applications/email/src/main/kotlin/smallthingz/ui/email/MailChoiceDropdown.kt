@@ -33,7 +33,7 @@ internal class MailChoiceDropdown(
         }
         val context = anchor.context
         val control = NativeAnchoredDropdown.forChoiceAnchor(context, host,
-            ownerTheme ?: ControlTheme.resolve(context))
+            ownerTheme ?: ControlTheme.resolve(context, appearance = mailAppearance))
         dropdown = control
         fun retire() {
             if (dropdown === control) {

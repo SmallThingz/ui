@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
         // The Activity uses the normal Android/AppCompat recreation path for
         // uiMode, font and display configuration changes. Resolve once from
         // this new configured window before binding views to the retained model.
-        windowTheme = ControlTheme.resolve(this, NativeThemeMode.SYSTEM)
+        windowTheme = ControlTheme.resolve(this, NativeThemeMode.SYSTEM, smallthingz.ui.email.mailAppearance)
         val centeralAccess = "com.smallthingz.centeral.permission.USE_PROVIDER"
         if (checkSelfPermission(centeralAccess) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
             packageManager.resolveContentProvider("com.smallthingz.centeral.ipc", 0) != null) {
@@ -343,6 +343,7 @@ class MainActivity : AppCompatActivity() {
             "connections" -> connections()
             "storage" -> storageSettings()
             "servers" -> serverSettings()
+            "account-folders" -> folderSettings()
             "local-drafts" -> model.page.value.optJSONObject("draftOwner")?.let { showLocalDrafts(it) } ?: serverSettings()
         }
     }
@@ -575,9 +576,12 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    private fun canTrash(page: JSONObject) = if (page.optBoolean("unified"))
+        UnifiedFolders.current(page) != "trash" else page.optBoolean("trash")
+
     internal fun afterTransfer() {
         rows.selection.clear()
-        render()
+        if (!model.returnToUnified()) render()
     }
 
     private fun render() {
@@ -619,7 +623,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (reading || selecting || !mailbox) drawer.bind(null, null)
         toolbar.setHeadingView(if (reading) reader().senderHeading else null)
-        if (unified) toolbar.setHeading("Unified Inbox")
+        if (unified) toolbar.setHeading("Unified " + (folder?.label("name") ?: "Inbox"))
         else toolbar.setHeading(folder?.label("name") ?: "BetterMail", model.activeUser.takeIf { folder != null })
         var actionId = 100
         toolbar.navigationIcon = null
@@ -653,7 +657,7 @@ class MainActivity : AppCompatActivity() {
             action(if (allRead) "Mark unread" else "Mark read", if (allRead) Glyph.VisibilityOff else Glyph.Visibility) {
                 actions.batch(if (allRead) "unread" else "read")
             }
-            if (unified || page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash() }
+            if (canTrash(page)) action("Trash", Glyph.Delete) { actions.trash() }
             destinations(actions)
             action(if (allStarred) "Remove stars" else "Star", icon = if (allStarred) R.drawable.ic_star_border else R.drawable.ic_star) { actions.batch(if (allStarred) "unstar" else "star") }
             action("Select all", Glyph.SelectAll) {
@@ -751,19 +755,25 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 toolbar.setMailboxActions(searchId = 99, sortId = pageSortId, settingsId = MailUi.id.home_settings)
+                val hidden = if (unified || model.activeHost.isEmpty()) emptySet()
+                    else model.hiddenFolders(model.activeHost, model.activeUser)
+                val visible = folders.indices.filter { UnifiedFolders.visible(folders[it], hidden) }
+                val selected = visible.indexOf(page.optInt("folder", -1))
                 val chooseFolder: () -> Unit = {
                     if (!drawer.admitsFolderPage(page, model.page.value) || inPage || model.reading || rows.selection.isNotEmpty()) {
                         notice("Mailbox changed. Open the folder list again.")
-                    } else drawer.folders(page, folders.map { it.label("name") },
-                        page.getInt("folder"), { folders[it].optInt("unread") }) { index ->
+                    } else drawer.folders(page, visible.map { folders[it].label("name") },
+                        selected, { folders[visible[it]].optInt("unread") }) { position ->
+                        val index = visible.getOrNull(position) ?: return@folders
                         if (drawer.admitsFolderPage(page, model.page.value) && !inPage && !model.reading && rows.selection.isEmpty() && index in folders.indices) {
                             list.setSelection(0)
-                            model.send("folder", index)
+                            if (unified) model.unifiedFolder(page, index) else model.send("folder", index)
                         } else notice("Mailbox changed. Open the folder list again.")
                     }
                 }
-                if (unified) drawer.bind("Unified inbox", null)
-                else drawer.bind(model.activeUser, chooseFolder.takeIf { folders.size > 1 }, page,
+                val folderAction = chooseFolder.takeIf { visible.size > 1 || selected == -1 && visible.isNotEmpty() }
+                if (unified) drawer.bind("Unified inbox", folderAction, page)
+                else drawer.bind(model.activeUser, folderAction, page,
                     "${model.activeUser} · ${model.activeHost}")
                 val entries = page.getJSONArray("rows").objects()
                 if (entries.isNotEmpty()) {
@@ -867,7 +877,9 @@ class MainActivity : AppCompatActivity() {
         if (labels.isEmpty()) return signIn()
         val page = model.page.value
         val unified = page.optBoolean("unified")
-        val selected = if (unified) labels.size else labels.indexOf("${model.activeUser} · ${model.activeHost}")
+        val selected = if (unified) {
+            if (UnifiedFolders.current(page) == UnifiedFolders.INBOX) labels.size else -1
+        } else labels.indexOf("${model.activeUser} · ${model.activeHost}")
         fun valid() = model.accounts.value == labels
         drawer.accounts(labels, selected, counts = { index ->
             if (!valid()) MailAccountCounts() else model.countsForAccount(index).let {
@@ -875,7 +887,7 @@ class MainActivity : AppCompatActivity() {
             }
         },
             add = { if (valid()) signIn() },
-            unified = { if (valid() && !model.page.value.optBoolean("unified")) { list.setSelection(0); model.unified() } },
+            unified = { if (valid()) { list.setSelection(0); model.unified() } },
             select = { if (valid()) { list.setSelection(0); model.signIn(it) } })
     }
 
@@ -947,7 +959,7 @@ class MainActivity : AppCompatActivity() {
                 4 -> { id ->
                     val page = model.page.value
                     val entry = page.optJSONArray("rows")?.optJSONObject(id)
-                    if (entry != null && (page.optBoolean("unified") || page.optBoolean("trash")))
+                    if (entry != null && canTrash(page))
                         MailActions(this@MainActivity, page, listOf(entry)).trash()
                     else notice("No Trash folder available.")
                 }

@@ -10,6 +10,7 @@ class MailActivityStateTest {
         val labels = mutableListOf("A", "B")
         val menu = MailAccountMenu(labels)
         assertTrue(menu.matches(labels.toList()))
+        assertEquals(listOf(2, 0, 1), menu.order)
         labels.reverse()
         assertFalse(menu.matches(labels))
         assertFalse(menu.matches(listOf("A")))

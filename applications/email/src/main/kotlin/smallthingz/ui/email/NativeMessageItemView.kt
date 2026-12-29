@@ -15,10 +15,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.SpannableString
-import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
-import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -48,7 +46,7 @@ class NativeMessageItemView(
     private val onSeen: (Int) -> Unit,
     private val showAvatar: Boolean = true,
     private val senderFirst: Boolean = true,
-    previewLines: Int = 1,
+    previewLines: Int = 0,
     private val swipe: Boolean = true,
     val unified: Boolean = false,
     private val swipeLeft: ((Int) -> Unit)? = onSeen,
@@ -209,7 +207,7 @@ class NativeMessageItemView(
             gravity = Gravity.TOP
         }
         content.addView(secondLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        secondLine.addView(label(previewText(), null).apply {
+        secondLine.addView(label(secondText(), null).apply {
             id = R.id.message_list_second_line
         }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = if (showStar) dp(8) else 0
@@ -223,6 +221,9 @@ class NativeMessageItemView(
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
+        if (previewLinesEnabled) content.addView(label("", null).apply {
+            id = R.id.message_list_preview
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(32) })
 
         actionTarget(
             R.id.message_list_avatar, showAvatar, selectedRow,
@@ -342,7 +343,8 @@ class NativeMessageItemView(
             visibility = if (hasAttachments) VISIBLE else GONE
             imageTintList = ColorStateList.valueOf(foregroundColor)
         }
-        updateLabel(R.id.message_list_second_line, previewText(), null).apply {
+        if (previewLinesEnabled) updateLabel(R.id.message_list_preview, excerpt, null, palette.copy(content = previewColor))
+        updateLabel(R.id.message_list_second_line, secondText(), null).apply {
             val params = layoutParams as LinearLayout.LayoutParams
             val margin = if (showStar) dp(8) else 0
             if (params.marginEnd != margin) { params.marginEnd = margin; layoutParams = params }
@@ -476,16 +478,7 @@ class NativeMessageItemView(
         val whitespace = Regex("""\s+""")
     }
 
-    private fun previewText(): CharSequence {
-        return SpannableStringBuilder(boldWhenUnread(if (senderFirst) subject else sender)).apply {
-            val prefixLength = length
-            if (excerpt.isNotEmpty()) append(" – ").append(excerpt)
-            if (length > prefixLength) {
-                setSpan(ForegroundColorSpan(previewColor), prefixLength, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-    }
-
+    private fun secondText() = boldWhenUnread(if (senderFirst) subject else sender)
 
     private fun updateAvatar() {
         val frame = findViewById<MessageAvatarFrame>(R.id.message_list_avatar_graphic)

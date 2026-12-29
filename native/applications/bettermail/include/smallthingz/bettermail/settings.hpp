@@ -3,6 +3,7 @@
 #include <smallthingz/desktop_ui.hpp>
 #include <smallthingz/bettermail/list_presentation.hpp>
 #include "cache_presentation.hpp"
+#include "folder_icon.hpp"
 #include <smallthingz/wrapped_selectable_text.hpp>
 #include <atomic>
 #include <memory>
@@ -179,10 +180,12 @@ class MailSettings final : public QWidget {
     };
     QComboBox *theme = new QComboBox;
     QSpinBox *textSize = new QSpinBox;
+    QComboBox *lines = new QComboBox;
     QCheckBox *names = new QCheckBox(tr("Show names"));
     QComboBox *owners = new QComboBox;
     QComboBox *interval = new QComboBox;
     QLineEdit *nickname = new QLineEdit;
+    QListWidget *folderList = new QListWidget;
     smallthingz::WrappedSelectableText *server = new smallthingz::WrappedSelectableText;
     QFormLayout *connections = nullptr;
     bool applying = false;
@@ -195,6 +198,30 @@ class MailSettings final : public QWidget {
     static QString refreshKey(const QByteArray &id) {
         return "refresh/" + QString::fromLatin1(id.toHex());
     }
+    static QString foldersKey(const QByteArray &id) {
+        return "folders/" + QString::fromLatin1(id.toHex());
+    }
+    static QString folderId(const QJsonObject &folder) {
+        const auto key = folder.value("key").toString();
+        if (key.isEmpty() || folder.value("unifiedFolder") == "inbox" ||
+            folder.value("name").toString().trimmed().compare("inbox", Qt::CaseInsensitive) == 0) return {};
+        return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+    }
+    void bindFolders() {
+        const QSignalBlocker block(folderList);
+        folderList->clear();
+        const auto hidden = prefs.value(foldersKey(accountId(selectedOwner()))).toStringList();
+        for (auto entry : owners->currentData(Qt::UserRole + 1).toJsonArray()) {
+            const auto folder = entry.toObject();
+            const auto name = folder.value("name").toString();
+            const auto id = folderId(folder);
+            auto item = new QListWidgetItem(smallthingz::bettermail::folderIcon(name, palette()), name, folderList);
+            item->setData(Qt::UserRole, id);
+            item->setCheckState(hidden.contains(id) ? Qt::Unchecked : Qt::Checked);
+            if (id.isEmpty()) item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+        }
+        folderList->parentWidget()->setVisible(folderList->count() > 0);
+    }
     void changed() {
         if (!applying && onPreferencesChanged) onPreferencesChanged();
     }
@@ -204,6 +231,7 @@ class MailSettings final : public QWidget {
         interval->setCurrentIndex(interval->findData(refreshMinutes(owner)));
         interval->setEnabled(!owner.isEmpty());
         openInbox->setEnabled(!owner.isEmpty());
+        bindFolders();
         nickname->setEnabled(!owner.isEmpty());
         nickname->setText(prefs.value("label/" + QString::fromLatin1(accountId(owner).toHex())).toString());
         nickname->setPlaceholderText(owner.value("user").toString());
@@ -417,6 +445,11 @@ public:
         textSize->setKeyboardTracking(false);
         textSize->setValue(prefs.value("textSize", 100).toInt());
         form->addRow(tr("Message text size"), textSize);
+        lines->setObjectName("mailMessageLines");
+        lines->addItem(tr("2 lines"), 2);
+        lines->addItem(tr("3 lines with preview"), 3);
+        lines->setCurrentIndex(prefs.value("lines", 2).toInt() == 3 ? 1 : 0);
+        form->addRow(tr("Message list"), lines);
         names->setObjectName("mailCorrespondentNames");
         names->setChecked(prefs.value("showCorrespondentNames", true).toBool());
         names->setToolTip(tr("Show correspondent names instead of addresses"));
@@ -460,6 +493,26 @@ public:
         form->addRow(tr("Auto-refresh"), interval);
         openInbox->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         form->addRow(openInbox);
+        auto folders = group(accounts, tr("Visible folders"));
+        folderList->setObjectName("mailVisibleFolders");
+        folderList->setAccessibleName(tr("Visible folders"));
+        folderList->setFrameShape(QFrame::NoFrame);
+        folderList->setSpacing(2);
+        folderList->setIconSize(QSize(unit + 4, unit + 4));
+        folderList->setMaximumHeight(16 * unit);
+        folders->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        folders->addRow(folderList);
+        connect(folderList, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+            const auto id = item->data(Qt::UserRole).toString();
+            if (id.isEmpty()) return;
+            const auto key = foldersKey(accountId(selectedOwner()));
+            auto hidden = prefs.value(key).toStringList();
+            hidden.removeAll(id);
+            if (item->checkState() == Qt::Unchecked) hidden.append(id);
+            hidden.sort();
+            prefs.setValue(key, hidden);
+            changed();
+        });
         accounts->addStretch();
         connect(owners, &QComboBox::currentIndexChanged, this, &MailSettings::bindOwner);
         connect(interval, &QComboBox::currentIndexChanged, this, [this] {
@@ -503,6 +556,11 @@ public:
             if (onTextSize) onTextSize(value);
             changed();
         });
+        connect(lines, &QComboBox::currentIndexChanged, this, [this] {
+            prefs.setValue("lines", messageLines());
+            if (onListChange) onListChange(false, true);
+            changed();
+        });
         connect(names, &QCheckBox::toggled, this, [this](bool value) {
             prefs.setValue("showCorrespondentNames", value);
             if (onListChange) onListChange(true, false);
@@ -515,6 +573,7 @@ public:
 
     bool avatars() const { return true; }
     bool correspondentNames() const { return names->isChecked(); }
+    int messageLines() const { return lines->currentData().toInt(); }
     int textPercent() const { return textSize->value(); }
     MailListPresentation::DateMode dateMode() const { return MailListPresentation::DateMode::Contextual; }
     QJsonObject selectedOwner() const { return owners->currentData().toJsonObject(); }
@@ -522,12 +581,13 @@ public:
         const auto selected = active.isEmpty() ? selectedOwner() : active;
         const QSignalBlocker block(owners);
         owners->clear();
-        auto add = [&](const QJsonObject &owner) {
+        auto add = [&](const QJsonObject &owner, const QJsonArray &folders = {}) {
             if (accountId(owner).isEmpty() || owners->findData(owner) >= 0) return;
             owners->addItem(owner.value("user").toString() + " · " + owner.value("host").toString(), owner);
+            owners->setItemData(owners->count() - 1, folders, Qt::UserRole + 1);
             if (owner == selected) owners->setCurrentIndex(owners->count() - 1);
         };
-        for (auto entry : entries) add(entry.toObject().value("owner").toObject());
+        for (auto entry : entries) add(entry.toObject().value("owner").toObject(), entry.toObject().value("folders").toArray());
         add(active);
         owners->setEnabled(owners->count() > 0);
         bindOwner();
@@ -551,10 +611,30 @@ public:
     int refreshMinutes(const QJsonObject &owner) const {
         return prefs.value(refreshKey(accountId(owner)), 1).toInt();
     }
-    QJsonObject preferences(const QJsonArray &entries) const {
+    bool folderVisible(const QJsonObject &owner, const QJsonObject &folder) const {
+        return !prefs.value(foldersKey(accountId(owner))).toStringList().contains(folderId(folder));
+    }
+    QJsonObject hiddenFolders(const QJsonArray &entries) const {
         QJsonObject values;
+        auto append = [&](const QByteArray &id) {
+            if (id.size() != 32 || !prefs.contains(foldersKey(id))) return;
+            values["folders." + QString::fromLatin1(id.toBase64())] =
+                QJsonArray::fromStringList(prefs.value(foldersKey(id)).toStringList());
+        };
+        if (entries.isEmpty()) {
+            // Startup runs before the mailbox roster arrives.
+            for (const auto &key : prefs.allKeys())
+                if (key.startsWith("folders/")) append(QByteArray::fromHex(key.mid(8).toLatin1()));
+        } else {
+            for (auto entry : entries) append(accountId(entry.toObject().value("owner").toObject()));
+        }
+        return values;
+    }
+    QJsonObject preferences(const QJsonArray &entries) const {
+        auto values = entries.isEmpty() ? QJsonObject{} : hiddenFolders(entries);
         if (prefs.contains("theme")) values["theme"] = theme->currentIndex() ? theme->currentIndex() : -1;
         if (prefs.contains("showCorrespondentNames")) values["names"] = correspondentNames();
+        if (prefs.contains("lines")) values["lines"] = messageLines();
         if (prefs.contains("textSize")) values["textSize"] = textPercent();
         for (auto entry : entries) {
             const auto owner = entry.toObject().value("owner").toObject();
@@ -569,12 +649,27 @@ public:
         const int mode = values.value("theme").toInt();
         if (mode == -1 || mode == 1 || mode == 2) theme->setCurrentIndex(qMax(0, mode));
         if (values.value("names").isBool()) names->setChecked(values.value("names").toBool());
+        const int count = values.value("lines").toInt();
+        if (count == 2 || count == 3) lines->setCurrentIndex(count - 2);
         const int percent = values.value("textSize").toInt();
         if (percent >= 80 && percent <= 160) textSize->setValue(percent);
         for (auto entry : entries) {
             const auto id = accountId(entry.toObject().value("owner").toObject());
             if (id.isEmpty()) continue;
-            const int minutes = values.value("refresh." + QString::fromLatin1(id.toBase64())).toInt(-1);
+            const auto suffix = QString::fromLatin1(id.toBase64());
+            const int minutes = values.value("refresh." + suffix).toInt(-1);
+            const auto folders = values.value("folders." + suffix);
+            if (folders.isArray()) {
+                static const QRegularExpression digest("^[a-f0-9]{64}$");
+                QStringList hidden;
+                for (auto item : folders.toArray())
+                    if (digest.match(item.toString()).hasMatch()) hidden.append(item.toString());
+                hidden.sort();
+                if (hidden.size() == folders.toArray().size() && prefs.value(foldersKey(id)) != QVariant(hidden)) {
+                    prefs.setValue(foldersKey(id), hidden);
+                    if (accountId(selectedOwner()) == id) bindFolders();
+                }
+            }
             if (interval->findData(minutes) >= 0) prefs.setValue(refreshKey(id), minutes);
         }
         const QSignalBlocker block(interval);

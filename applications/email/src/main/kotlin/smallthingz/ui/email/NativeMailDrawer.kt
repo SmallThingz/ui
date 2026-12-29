@@ -106,7 +106,9 @@ class NativeMailDrawer @JvmOverloads constructor(
         val users = labels.map { it.substringBefore(" · ") }
         val duplicate = users.groupingBy { it }.eachCount()
         val all = labels.size
-        chooser.show(DropdownContent("Account list", selected, (0..all).toList()) { i ->
+        // Open at the first row. Anchoring the wheel at the selected account
+        // rotated the visible list on every switch and hid earlier accounts.
+        chooser.show(DropdownContent("Account list", -1, snapshot.order) { i ->
             when {
                 i == all -> "Unified inbox"
                 labels[i].endsWith(" · Sign in") || duplicate[users[i]] != 1 -> labels[i]
@@ -120,7 +122,9 @@ class NativeMailDrawer @JvmOverloads constructor(
         }), showSelectionMark = false, onTerminal = {
             if (openAccounts === snapshot) openAccounts = null
         }) { i ->
-            if (i == all) unified() else select(i)
+            if (i != selected) {
+                if (i == all) unified() else select(i)
+            }
         }
     }
 
@@ -191,6 +195,7 @@ class NativeMailDrawer @JvmOverloads constructor(
         "sent", "sent mail", "sent items" -> R.drawable.ic_send
         "trash", "bin", "deleted items" -> R.drawable.ic_delete
         "drafts" -> R.drawable.ic_draft
+        "starred" -> R.drawable.message_list_star_filled
         "archive", "all mail" -> R.drawable.ic_archive
         "spam", "junk", "junk email" -> R.drawable.ic_report
         else -> R.drawable.ic_folder

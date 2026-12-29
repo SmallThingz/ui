@@ -21,17 +21,23 @@ internal class MailDestinations(page: JSONObject, entries: List<JSONObject>) {
         return "${owner.label("user")} · ${owner.label("host")}"
     }
 
-    private fun matching(names: Set<String>): Map<Int, String>? {
+    private fun matching(roles: List<String>, names: Set<String>): Map<Int, String>? {
         if (!available) return null
         return targets.mapValues { (index, options) ->
             val source = sources[index] ?: return null
-            val current = source.optJSONArray("folders")?.optJSONObject(source.optInt("folder", -1))
+            val folders = source.optJSONArray("folders") ?: return null
+            val current = folders.optJSONObject(source.optInt("folder", -1))
+            if (current?.has("unifiedFolder") == true) {
+                val destination = roles.firstNotNullOfOrNull { UnifiedFolders.index(source, it) } ?: return null
+                if (destination == source.optInt("folder", -1)) return null
+                return@mapValues folders.optJSONObject(destination)?.opt("key") as? String ?: return null
+            }
             if (current?.label("name")?.trim()?.lowercase() in names) return null
             options.singleOrNull { it.name.trim().lowercase() in names }?.key ?: return null
         }
     }
-    val archive = matching(setOf("archive", "archives", "all mail", "[gmail]/all mail", "[google mail]/all mail"))
-    val spam = matching(setOf("spam", "junk", "junk email", "junk e-mail", "[gmail]/spam", "[google mail]/spam"))
+    val archive = matching(listOf("archive", "all"), setOf("archive", "archives", "all mail", "[gmail]/all mail", "[google mail]/all mail"))
+    val spam = matching(listOf("spam"), setOf("spam", "junk", "junk email", "junk e-mail", "[gmail]/spam", "[google mail]/spam"))
     val common by lazy {
         val byName = targets.mapValues { (_, options) -> options.groupBy { it.name } }
         byName.values.firstOrNull()?.keys.orEmpty().mapNotNull { name ->
