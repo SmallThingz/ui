@@ -302,18 +302,29 @@ internal class ReaderHost(
             tab(Icon.PlayArrow, "Learn", Page.Learn)
             tab(Icon.Settings, "Settings", Page.Settings)
         }
-        if (page == Page.Word && panel is ScrollView) {
+        val header = if (page == Page.Word) column().apply {
+            nativePanel(ui.colors)
+            setPadding(gap, gap / 2, gap, gap / 2)
+        } else null
+        if (header != null && panel is ScrollView) {
+            val articleBody = body
             val frame = FrameLayout(activity)
             frame.addView(panel, MATCH_PARENT, MATCH_PARENT)
+            frame.addView(header, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             frame.addView(dock, FrameLayout.LayoutParams(MATCH_PARENT, dockHeight, Gravity.BOTTOM))
             panel.clipToPadding = false
-            panel.setPadding(0, 0, 0, dockHeight)
             var hidden = false
+            header.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (panel.paddingTop != header.height) {
+                    panel.setPadding(0, header.height, 0, dockHeight)
+                    if (hidden) header.translationY = -header.height.toFloat()
+                }
+            }
             var anchor = 0
             val reveal = barHeight / 2
             panel.setOnScrollChangeListener { _, _, offset, _, _ ->
                 // Ignore elastic overscroll and small reversals at the end of a fling.
-                val end = (body.height + panel.paddingBottom - panel.height).coerceAtLeast(0)
+                val end = (articleBody.height + panel.paddingTop + panel.paddingBottom - panel.height).coerceAtLeast(0)
                 val position = offset.coerceIn(0, end)
                 anchor = if (hidden) maxOf(anchor, position) else minOf(anchor, position)
                 if (hidden) {
@@ -321,6 +332,7 @@ internal class ReaderHost(
                 } else if (position - anchor < gap) return@setOnScrollChangeListener
                 hidden = !hidden
                 anchor = position
+                header.animate().translationY(if (hidden) -header.height.toFloat() else 0f).setDuration(160).start()
                 dock.animate().translationY(if (hidden) dockHeight.toFloat() else 0f).setDuration(160).start()
             }
             root.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -341,7 +353,7 @@ internal class ReaderHost(
             Page.Settings -> settings()
             Page.Browse -> search(null)
             Page.Search -> search(actions)
-            Page.Word -> article(root, requireNotNull(current))
+            Page.Word -> article(requireNotNull(header), requireNotNull(current))
             Page.Saved, Page.History -> saved(page == Page.History)
             Page.Learn -> practice()
         }
@@ -578,12 +590,10 @@ internal class ReaderHost(
         }
     }
 
-    private fun article(root: LinearLayout, entry: Entry) {
+    private fun article(header: LinearLayout, entry: Entry) {
         val hit = entry.origin
         val code = library.dictionaries.firstOrNull { it.id == hit.dictionary }?.code.orEmpty()
         val unavailable = ui.text("No voice for this language", muted = true).apply { visibility = View.GONE }
-        val header = column().apply { setPadding(gap, 0, gap, 0) }
-        root.addView(header, 0, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         header.line(row().apply {
             addView(ui.action(Icon.ArrowBack, "Back", click = ::navigateBack))
             flex(ui.selectableText(activity, hit.title, Role.HEADLINE_SMALL))
@@ -611,7 +621,7 @@ internal class ReaderHost(
                 learning.toggleBookmark(entry)
                 draw(true)
             })
-        }, gap)
+        })
         header.line(unavailable)
         val prefs = learning.data.settings
         if (prefs.onlineImages) {
@@ -657,7 +667,8 @@ internal class ReaderHost(
                 }
             }
             if (examples.isNotEmpty()) heading.foldingAction("${section.title} examples", !prefs.collapseDetails, examples)
-            for ((tag, group) in lines.filter { it.tag >= 4 }.groupBy { it.tag }) {
+            val details = lines.filter { it.tag >= 4 }.groupBy { it.tag }
+            for ((tag, group) in details) {
                 val (label, folded) = when (tag) {
                     4 -> "Etymology" to prefs.collapseEtymology
                     5 -> "Pronunciation" to prefs.collapsePronunciation
@@ -674,9 +685,9 @@ internal class ReaderHost(
                 }
                 val block = detailBlock(group, !folded)
                 body.line(row().apply {
-                    flex(ui.text(label, Role.TITLE_SMALL))
+                    flex(ui.text(label, Role.TITLE_MEDIUM))
                     foldingAction(label, !folded, listOf(block))
-                })
+                }, if (tag == details.keys.first()) gap / 2 else 0)
                 body.line(block)
             }
         }
@@ -704,7 +715,7 @@ internal class ReaderHost(
         arrow = ui.action(Icon.ArrowDropDown, label, click = ::toggle)
         arrow.rotation = if (initial) 180f else 0f
         arrow.stateDescription = if (initial) "Expanded" else "Collapsed"
-        addView(arrow, LinearLayout.LayoutParams(gap * 4, gap * 3))
+        addView(arrow, LinearLayout.LayoutParams(gap * 4, (44 * ui.theme.textDensity.density).toInt()))
         setOnClickListener { toggle() }
     }
 
