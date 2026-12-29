@@ -65,7 +65,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     internal fun ownsActions(page: JSONObject) = current === page && page === ui.model.page.value && !swipe.transitioning
     private fun details() { current?.takeIf(::ownsActions)?.let { ui.messageDetails(it) } }
     internal val senderHeading = ReaderSenderHeading(ui) { details() }
-    private val subject = label(20f, 25f, 600).apply {
+    private fun subjectLabel() = label(20f, 25f, 600).apply {
         maxLines = 3
         setPaddingRelative(0, dp(2), 0, 0)
         gravity = Gravity.CENTER_VERTICAL
@@ -79,12 +79,12 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             true
         }
     }
-    private val recipient = label(13f, 17f).apply {
+    private fun recipientLabel() = label(13f, 17f).apply {
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         textAlignment = View.TEXT_ALIGNMENT_VIEW_START
     }
-    private val date = label(13f, 17f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-    private val metadata = LinearLayout(ui).apply {
+    private fun dateLabel() = label(13f, 17f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+    private fun metadataRow(recipient: NativeText, date: NativeText) = LinearLayout(ui).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = controls.background()
@@ -94,15 +94,21 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         addView(date, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
     }
     private val density = resources.displayMetrics.density
-    private fun button(icon: Int, title: String, action: (JSONObject, View) -> Unit) =
+    private fun button(icon: Int, title: String, action: (JSONObject, View) -> Unit): NativeTopBarAction =
         NativeTopBarAction(ui, density, { this }, title, selectionWrapper = true, sharedSurface = true,
             rolePresent = true, initialTint = colors.primary, actionStyle = ui.controls.uiAppearance.toolbars.action).apply {
             setGlyph(requireNotNull(ui.getDrawable(icon)).mutate().apply { setTint(colors.primary) }, colors.primary)
             accessibilityAction.tooltipText = title
             bindAction(this@MessageReader.density, true, colors.primary, colors.primary) { activePage()?.takeIf(::ownsActions)?.let { action(it, this) } }
         }
+    private val subject = subjectLabel()
+    private val recipient = recipientLabel()
+    private val date = dateLabel()
+    private val metadata = metadataRow(recipient, date)
     private val reply = button(R.drawable.ic_reply, "Reply", ui::reply)
-    private val header = ui.column().apply {
+    private val header = readerHeader(subject, metadata, reply)
+
+    private fun readerHeader(subject: NativeText, metadata: LinearLayout, reply: NativeTopBarAction) = ui.column().apply {
         setPaddingRelative(dp(16), dp(4), dp(8), dp(6))
         setBackgroundColor(colors.surface)
         addView(LinearLayout(ui).apply {
@@ -284,14 +290,24 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 val source = document ?: return
                 if (browser !== view || url == null || source.url != url) return
-                committedDocument = source
-                reveal(view)
+                if (swipe.covering) {
+                    // Commit rules out the preceding message, but the next draw may still be blank.
+                    view.alpha = 1f
+                    awaitPaint(view, source)
+                } else {
+                    committedDocument = source
+                    reveal(view)
+                }
             }
             override fun onPageFinished(view: WebView, url: String?) {
                 val source = document ?: return
                 if (browser !== view || source.url != url) return
                 view.clearHistory()
                 // A finished navigation can still be showing pixels from its predecessor.
+                awaitPaint(view, source)
+            }
+
+            private fun awaitPaint(view: WebView, source: Document) {
                 if (committedDocument !== source) {
                     view.postVisualStateCallback(revision, object : WebView.VisualStateCallback() {
                         override fun onComplete(requestId: Long) {
@@ -354,27 +370,26 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
             text = row.label("preview")
         }
+        val title = subjectLabel().apply { text = row.label("subject").ifBlank { "(No subject)" } }
+        val summary = recipientLabel().apply { text = row.recipientSummary(ui.model.activeUser) }
+        val stamp = dateLabel().apply {
+            isVisible = !row.isNull("date")
+            if (isVisible) text = timestamp(row.getLong("date"))
+        }
         val pane = ui.column().apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = FOCUS_BLOCK_DESCENDANTS
             setBackgroundColor(colors.surface)
-            setPaddingRelative(dp(16), dp(4), dp(16), 0)
-            addView(label(20f, 25f, 600).apply {
-                maxLines = 3
-                minHeight = dp(48)
-                gravity = Gravity.CENTER_VERTICAL
-                text = row.label("subject").ifBlank { "(No subject)" }
-            }, -1, -2)
-            addView(label(13f, 17f).apply {
-                text = row.label("sender").ifBlank { row.label("address") }
-                setPaddingRelative(0, 0, 0, dp(9))
-            }, -1, -2)
+            addView(readerHeader(title, metadataRow(summary, stamp), button(R.drawable.ic_reply, "Reply", ui::reply)), -1, -2)
+            body.setPadding(dp(16), 0, dp(16), dp(24))
             addView(body, -1, -1)
         }
         pane to body
     }
 
     internal fun documentVisible() = current === ui.model.page.value &&
-        (plain.isVisible || committedDocument != null && committedDocument === document)
+        (if (plain.isVisible) text.paddingTop == documentInset && !text.isLayoutRequested
+         else committedDocument != null && committedDocument === document)
 
     override fun onInterceptTouchEvent(event: MotionEvent) = swipe.intercept(event)
     override fun onTouchEvent(event: MotionEvent) = swipe.touch(event)
@@ -618,7 +633,10 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                 val offset=if(plain.isVisible) plain.scrollY else browser?.let {
                     if(it.alpha>0f)it.scrollY else restoreOffset
                 } ?: 0
-                resetBody()
+                // A responsive redraw belongs to this same message. Keep its last frame
+                // until Chromium has a replacement, never across a message change.
+                val retain = isRich && committedDocument != null && committedDocument === document
+                resetBody(keepBrowser = retain)
                 restoreOffset=offset
                 renderBody(body,isRich,true)
             }catch(cancelled:CancellationException){throw cancelled}
@@ -679,10 +697,11 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             }
             if (browser == null) {
                 browserLease.admit(web)
+                web.alpha = 0f
                 addView(web, 0)
             }
             payload = source
-            web.alpha = 0f
+            if (!web.isVisible) web.alpha = 0f
             web.isVisible = true
             requestLayout()
             if (source.missing) fetch(source, false)
@@ -692,12 +711,15 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         scheduleResponsiveLook()
-        if (plain.isVisible && swipe.covering) current?.let(swipe::documentReady)
-        if (width == 0 || (!plain.isVisible && payload == null) || header.height == documentInset) return
-        documentInset = header.height
+        if (width == 0) return
         if (plain.isVisible) {
+            documentInset = header.height
             if (text.paddingTop != documentInset) text.setPadding(dp(16), documentInset, dp(16), dp(24))
-        } else if (payload != null) navigate(document != null)
+            else if (swipe.covering) current?.let(swipe::documentReady)
+        } else if (payload != null && header.height != documentInset) {
+            documentInset = header.height
+            navigate(document != null)
+        }
     }
 
     private fun navigate(keepPosition: Boolean) {
@@ -769,7 +791,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         resetBody()
     }
 
-    private fun resetBody() {
+    private fun resetBody(keepBrowser: Boolean = false) {
         pending?.cancel()
         pending = null
         document = null
@@ -777,10 +799,10 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         payload = null
         documentInset = -1
         restoreOffset = 0
-        browser?.apply { stopLoading(); isVisible = false }
+        browser?.apply { stopLoading(); if (!keepBrowser) isVisible = false }
         plain.isVisible = false
         text.text = ""
-        header.translationY = 0f
+        if (!keepBrowser) header.translationY = 0f
     }
 
     fun clear() {

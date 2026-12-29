@@ -63,16 +63,28 @@ int main(int argc, char **argv) {
     option.widget = &rows;
     option.rect = QRect(0, 0, 380, 120);
     const auto index = rows.model()->index(0, 0);
+    const int stride = option.fontMetrics.lineSpacing() + 1;
+    row->setData(PreviewRole, QString());
+    const int compact = delegate.sizeHint(option, index).height();
+    row->setData(PreviewRole, "  ");
+    require(delegate.sizeHint(option, index).height() == compact);
+    row->setData(PreviewRole, "Short");
+    require(delegate.sizeHint(option, index).height() == compact + stride);
+    row->setData(PreviewRole, QStringLiteral("Long preview ").repeated(24));
     const int regular = delegate.sizeHint(option, index).height();
+    require(regular == compact + 2 * stride);
     settings.lines = 3;
     require(delegate.sizeHint(option, index).height() == regular + option.fontMetrics.lineSpacing() + 1);
+    row->setData(PreviewRole, "Short");
+    require(delegate.sizeHint(option, index).height() == compact + stride);
     require(summary("Subject", "  first\nsecond ") == "Subject – first second");
     require(summary("Subject", " ") == "Subject");
     // Check the pixels for each preview line, including the last one after clipping.
     const auto snippet = QStringLiteral("Line wrapping must preserve the final preview line. ").repeated(10);
     for (int width : {224, 520}) for (int lines : {2, 3}) for (bool selected : {false, true}) {
         settings.lines = lines;
-        option.rect.setSize({width, delegate.sizeHint(option, index).height()});
+        row->setData(PreviewRole, snippet);
+        option.rect.setSize({width, delegate.sizeForWidth(option, index, width).height()});
         option.state.setFlag(QStyle::State_Selected, selected);
         auto render = [&](const QString &preview) {
             row->setData(PreviewRole, preview);

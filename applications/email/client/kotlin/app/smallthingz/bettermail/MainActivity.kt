@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import smallthingz.ui.components.NativeBackPreview
+import smallthingz.ui.components.NativeButtonTouchTarget
 import androidx.core.view.doOnLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -118,8 +119,33 @@ class MainActivity : AppCompatActivity() {
     }
     private val connect by lazy {
         NativeMaterialButtonView(this, appearance.buttons.filled, windowTheme.textDensity, windowTheme.sharedFontResolver) {
-            if (authorizing) model.stopPolling() else accounts()
+            if (!authorizing) accounts()
         }
+    }
+    private var signInBar: LinearLayout? = null
+    private var cancelSignIn: NativeMaterialButtonView? = null
+    private fun updateSignInStatus() {
+        if (authorizing && signInBar == null) {
+            val cancel = NativeMaterialButtonView(this, appearance.buttons.text, windowTheme.textDensity, windowTheme.sharedFontResolver) {
+                if (authorizing) model.stopPolling()
+            }.apply {
+                bind("Cancel", true, palette.buttonPalette)
+                contentDescription = "Cancel sign-in"
+            }
+            cancelSignIn = cancel
+            val status = NativeText(this, palette.pageControls, NativeTextStyle(14f, 20f)).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                text = "Waiting for sign-in"
+            }
+            signInBar = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPaddingRelative(dp(16), 0, dp(8), 0)
+                addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(NativeButtonTouchTarget(cancel), -2, -2)
+                root.addView(this, root.indexOfChild(content), LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        signInBar?.isVisible = authorizing
     }
     private fun startCompose(index: Int? = null) {
         if (!inPage && editor == null && !model.reading)
@@ -164,9 +190,10 @@ class MainActivity : AppCompatActivity() {
         return MailPageMotion.Surface(front, mailboxGesture, listOf(if (rows.count > 0) list else empty))
     }
 
+    private var readerBackOwner: Any? = null
     private val back by lazy {
         NativeBackPreview(false, { backSurface().front }, {
-            pageScroll ?: if (model.reading) model.page.value else toolbar
+            pageScroll ?: if (model.reading) readerBackOwner else toolbar
         }, motion) { navigateBack() }.also { onBackPressedDispatcher.addCallback(this, it) }
     }
 
@@ -537,6 +564,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateMailboxEmptyState(reading: Boolean) {
+        if (motion.revealing(empty)) return
         val message = rows.projection.emptyMessage(model.filter)
         if (reading || message == null || drafts.visible.isNotEmpty()) {
             empty.isVisible = false
@@ -707,6 +735,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun render() {
+        updateSignInStatus()
         if (inPage) return
         val page = model.page.value
         val folders = page.optJSONArray("folders")?.objects().orEmpty()
@@ -715,6 +744,10 @@ class MainActivity : AppCompatActivity() {
         val mailbox = unified || folder != null || drafts.localOnly === page
         val row = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected",-1))
         val reading = model.reading && row != null
+        // Cache and live replies can replace the page during a Back gesture.
+        // Resolve once per render, never in the per-frame progress callback.
+        readerBackOwner = if (reading) CachedMailNavigation.reader(page, page.getInt("selected"))
+            ?.let { Triple(it.owner, it.folder, it.key) } ?: page else null
         if (!reading || rows.selection.isNotEmpty() || rows.cursor != null) refreshListProjection()
         val selecting = !reading && rows.selection.isNotEmpty()
         back.isEnabled = reading || selecting || model.searching || drafts.localOnly === page
@@ -954,10 +987,7 @@ class MainActivity : AppCompatActivity() {
                 else drawer.bind(model.activeUser, folderAction, page,
                     "${model.activeUser} · ${model.activeHost}")
             }
-            if (authorizing) {
-                if (mailbox) action("Cancel sign-in", Glyph.Close) { model.stopPolling() }
-            }
-            else action("Settings", Glyph.Settings) { settings() }
+            if (!authorizing) action("Settings", Glyph.Settings) { settings() }
             if (search.query.toString() != model.filter) search.setQuery(model.filter, false)
         }
         val wasReading = web?.isVisible == true
@@ -970,7 +1000,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         web?.isVisible = reading
-        list.isVisible = !reading && mailbox
+        if (!motion.revealing(list)) list.isVisible = !reading && mailbox
         if (model.searching && !selecting && !reading)
             toolbar.menu.findItem(99)?.takeUnless { it.isActionViewExpanded }?.expandActionView()
         val restoring = !mailbox && model.busy.value && !authorizing
@@ -982,12 +1012,10 @@ class MainActivity : AppCompatActivity() {
                 empty.removeAllViews()
                 empty.addView(ImageView(this).apply { setImageResource(R.drawable.ic_email_launcher_foreground)
                     setBackgroundResource(R.drawable.email_launcher_plate) }, dp(84), dp(84))
-                connect.bind(when {
-                        authorizing -> "Cancel sign-in"
-                        model.accounts.value.isEmpty() -> "Add account"
-                        else -> "Choose account"
-                }, true, palette.buttonPalette)
-                empty.addView(connect, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+                if (!authorizing) {
+                    connect.bind(if (model.accounts.value.isEmpty()) "Add account" else "Choose account", true, palette.buttonPalette)
+                    empty.addView(connect, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+                }
                 if (!authorizing && page.has("draftOwner")) {
                     empty.addView(smallthingz.ui.components.NativeSettingsRow(this, palette.settingsControls).apply {
                         bind("Drafts", icon = getDrawable(R.drawable.ic_drafts)) {
@@ -1289,6 +1317,7 @@ class MainActivity : AppCompatActivity() {
         clearPage()
         compose.close()
         connect.close()
+        cancelSignIn?.close()
         web?.let { content.removeView(it); it.destroy() }
         super.onDestroy()
     }
