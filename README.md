@@ -38,3 +38,13 @@ Add `implementation project(':native-ui')` to the app’s dependencies.
 Use `setNativeContentView` for the screen and `nativePanel` for raised sections.
 
 [First screen](docs/quickstart.md) · [Controls](docs/reference-guide.md) · [Appearance](docs/appearance-controls.md)
+
+## Android application adapters
+
+Android subprojects include only shared controls by default. Set
+`uiApplications=mykb` in the consuming project's gradle.properties to use
+the keyboard and its emoji data. For several adapters use a comma-separated
+list. Put app-specific code, resources and assets together under
+`applications/<name>/src/main`. Keep host code that depends on an app's
+model in that app's `host` directory and compile it in the app target.
+Use `-PuiApplications=all` for the standalone cross-app test suite only.

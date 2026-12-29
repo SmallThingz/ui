@@ -21,22 +21,18 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; freeCompilerArgs.add('-jvm-default=no-compatibility') } }
-// Consumers may opt into their own application source roots; the standalone/default
-// library still exports every application. Validate names rather than silently dropping
-// a misspelled dependency. Keep the original canonical directory ordering.
-// The shared library's full cross-application test suite uses uiApplications=all.
-def applicationRoots = file('applications').listFiles().findAll { it.isDirectory() }.sort { it.name }
-def requestedApplicationRoots = providers.gradleProperty('uiApplications').orNull
-def selectedApplicationRoots = requestedApplicationRoots != null && requestedApplicationRoots.trim() != 'all'
+// A consumer builds the shared controls and only its requested adapters.
+def applicationRoots = file('applications').listFiles().findAll { new File(it, 'src/main').isDirectory() }.sort { it.name }
+def requestedApplicationRoots = providers.gradleProperty('uiApplications').orElse('').get().trim()
+def selectedApplicationRoots = requestedApplicationRoots != 'all'
 def applicationRootError = null
 if (selectedApplicationRoots) {
-    def names = requestedApplicationRoots.split(',', -1).collect { it.trim() }
+    def names = requestedApplicationRoots ? requestedApplicationRoots.split(',', -1).collect { it.trim() } : []
     def known = applicationRoots.collect { it.name }.toSet()
-    if (names.any { it.isEmpty() } || names.toSet().size() != names.size() || names.any { !known.contains(it) }) {
-        applicationRootError = "Invalid uiApplications '${requestedApplicationRoots}'; choose 'all' or distinct application roots from ${known.sort().join(', ')}"
-    } else {
-        applicationRoots = applicationRoots.findAll { names.contains(it.name) }
+    if (names.any { !known.contains(it) } || names.toSet().size() != names.size()) {
+        applicationRootError = "Invalid uiApplications '${requestedApplicationRoots}', choose distinct roots from ${known.sort().join(', ')}"
     }
+    applicationRoots = applicationRoots.findAll { names.contains(it.name) }
 }
 android {
     namespace = 'smallthingz.ui'
@@ -55,7 +51,7 @@ android {
         ['main', 'test', 'androidTest'].each { name ->
             def sources = getByName(name)
             applicationRoots.each { app ->
-                ['kotlin', 'java', 'res'].each { kind ->
+                ['kotlin', 'java', 'res', 'assets'].each { kind ->
                     def directory = new File(app, "src/${name}/${kind}")
                     if (directory.isDirectory()) sources[kind].srcDir(directory)
                 }
