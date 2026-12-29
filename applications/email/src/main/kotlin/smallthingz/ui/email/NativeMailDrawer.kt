@@ -44,6 +44,36 @@ private val accountTones = listOf(
 internal fun accountTone(email: String) =
     accountTones[(email.trim().lowercase().hashCode() and Int.MAX_VALUE) % accountTones.size]
 
+// Match DefaultAvatarMonogramCreator for both toolbar and compact account choices.
+private fun monogram(user: String): String {
+    val name = user.replace(" ", "").ifEmpty { "XX" }
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(name)
+    val end = iterator.next(2)
+    return (if (end == BreakIterator.DONE) name else name.substring(0, end)).uppercase()
+}
+
+fun defaultAccountAvatar(context: android.content.Context, user: String, density: Float, compact: Boolean): TextView {
+    val diameter = ((if (compact) 24 else 48) * density).roundToInt()
+    val (fill, ink) = accountTone(user)
+    return TextView(context).apply {
+        layoutParams = FrameLayout.LayoutParams(diameter, diameter)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(fill)
+            setStroke(density.roundToInt(), (ink and 0xffffff) or 0x28000000)
+        }
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        textSize = if (compact) 11f else 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        letterSpacing = 0.2f / 16f
+        text = monogram(user)
+        setTextColor(ink)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+}
+
 /** The account action and folder heading each own their existing toolbar anchor. */
 class NativeMailDrawer @JvmOverloads constructor(
     private val toolbar: NativeMailToolbar,
@@ -62,6 +92,7 @@ class NativeMailDrawer @JvmOverloads constructor(
     private val folderPage = MailFolderPageScope()
 
     var accountAvatar: ((String, Boolean) -> View?)? = null
+    var accountAlias: ((String) -> String?)? = null
 
     @JvmOverloads
     fun bind(user: String?, chooseFolder: (() -> Unit)?, page: Any? = null, account: String? = user) {
@@ -72,6 +103,7 @@ class NativeMailDrawer @JvmOverloads constructor(
             accountAnchor.setSelection(user)
         }
         if (presented != account) {
+            close()
             presented = account
             toolbar.setNavigationAvatar(when {
                 user.isNullOrBlank() -> null
@@ -104,29 +136,32 @@ class NativeMailDrawer @JvmOverloads constructor(
         val snapshot = MailAccountMenu(labels)
         openAccounts = snapshot
         val chooser = if (toolbar.navigationAnchor.isShown) accountMenu else fallbackMenu
-        val users = labels.map { it.substringBefore(" · ") }
-        val duplicate = users.groupingBy { it }.eachCount()
-        val all = labels.size
-        // Open at the first row. Anchoring the wheel at the selected account
-        // rotated the visible list on every switch and hid earlier accounts.
-        chooser.show(DropdownContent("Account list", -1, snapshot.order) { i ->
-            when {
-                i == all -> "Unified inbox"
-                labels[i].endsWith(" · Sign in") || duplicate[users[i]] != 1 -> labels[i]
-                else -> users[i]
-            }
-        }, NativeDropdownChoicePresentation(minimumWidthDp = 280, alignLeadingToAnchor = chooser === accountMenu, optionContent = { i, previous ->
-            if (i == all) accountOption(previous?.leading ?: icon(R.drawable.ic_group), counts(i), previous)
-            else accountOption(previous?.leading ?: accountAvatar?.invoke(labels[i], true) ?: avatar(users[i], true), counts(i), previous)
-        }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
-            if (chooser.admitsInput()) add()
-        }), showSelectionMark = false, onTerminal = {
+        // Keep Unified first without rotating the account order to the current selection.
+        val aliases = snapshot.labels.map { accountAlias?.invoke(it) }
+        chooser.show(DropdownContent("Account list", -1, snapshot.order, { index ->
+            val address = snapshot.title(index)
+            aliases.getOrNull(index)?.let { "$it\n$address" } ?: address
+        }),
+            NativeDropdownChoicePresentation(minimumWidthDp = 280, alignLeadingToAnchor = chooser === accountMenu,
+                optionContent = { i, previous ->
+                    val leading = previous?.leading ?: if (i == snapshot.unified) icon(R.drawable.ic_group)
+                        else accountAvatar?.invoke(snapshot.labels[i], true) ?: avatar(snapshot.users[i], true)
+                    if (snapshot.pending(i)) NativeDropdownOptionContent(leading, null, null)
+                    else accountOption(leading, counts(i), previous)
+                }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
+                    if (chooser.admitsInput() && snapshot.matches(labels)) add()
+                }), showSelectionMark = false, onTerminal = {
             if (openAccounts === snapshot) openAccounts = null
         }) { i ->
-            if (i != selected) {
-                if (i == all) unified() else select(i)
+            if (openAccounts === snapshot && snapshot.matches(labels) && (i != selected || snapshot.pending(i))) {
+                if (i == snapshot.unified) unified() else select(i)
             }
         }
+    }
+
+    fun refreshAccountAvatar() {
+        val account = presented?.takeUnless { it == "Unified inbox" } ?: return
+        toolbar.setNavigationAvatar(accountAvatar?.invoke(account, false) ?: avatar(account.substringBeforeLast(" · "), false))
     }
 
     fun refreshAccountCounts() {
@@ -167,11 +202,12 @@ class NativeMailDrawer @JvmOverloads constructor(
     fun folders(page: Any, labels: List<String>, selected: Int, unread: (Int) -> Int, select: (Int) -> Unit) {
         if (!folderPage.admits(page, page)) return
         close()
+        val names = labels.toList()
         folderMenu.show(DropdownContent(context.getString(R.string.choose_folder_title), selected,
-            labels.indices.toList()) { labels[it] },
+            names.indices.toList()) { names[it] },
             NativeDropdownChoicePresentation(minimumWidthDp = 280, optionContent = { i, previous ->
-                option(previous?.leading ?: icon(folderIcon(labels[i])), unread(i), previous)
-            })) { if (it != selected && folderPage.admits(page, page)) select(it) }
+                option(previous?.leading ?: icon(folderIcon(names[i])), unread(i), previous)
+            }), keepOrder = true) { if (it != selected && names == labels && folderPage.admits(page, page)) select(it) }
     }
 
     private fun option(leading: View, unread: Int, previous: NativeDropdownOptionContent?): NativeDropdownOptionContent {
@@ -202,35 +238,7 @@ class NativeMailDrawer @JvmOverloads constructor(
         else -> R.drawable.ic_folder
     }
 
-    // Match DefaultAvatarMonogramCreator for both toolbar and compact account choices.
-    private fun monogram(user: String): String {
-        val name = user.replace(" ", "").ifEmpty { "XX" }
-        val iterator = BreakIterator.getCharacterInstance()
-        iterator.setText(name)
-        val end = iterator.next(2)
-        return (if (end == BreakIterator.DONE) name else name.substring(0, end)).uppercase()
-    }
-
-    private fun avatar(user: String, compact: Boolean): View {
-        val diameter = ((if (compact) 24 else 48) * density).roundToInt()
-        val (fill, ink) = accountTone(user)
-        return TextView(context).apply {
-            layoutParams = FrameLayout.LayoutParams(diameter, diameter)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(fill)
-                setStroke(density.roundToInt(), (ink and 0xffffff) or 0x28000000)
-            }
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            textSize = if (compact) 11f else 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            letterSpacing = 0.2f / 16f
-            text = monogram(user)
-            setTextColor(ink)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-    }
+    private fun avatar(user: String, compact: Boolean) = defaultAccountAvatar(context, user, density, compact)
 
     override fun close() {
         openAccounts = null

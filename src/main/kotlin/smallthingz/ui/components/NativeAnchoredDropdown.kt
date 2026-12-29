@@ -181,12 +181,20 @@ class NativeAnchoredDropdown private constructor(
         openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.COMMIT,
             presentation, onTerminal, onSelected, showSelectionMark)
 
+    /** Commands require activation. Browsing followed by Back or an outside tap never runs one. */
+    internal fun <T> openActionChoices(anchor: View, content: NativeDropdownContent<T>,
+        presentation: NativeDropdownChoicePresentation<T>, showSelectionMark: Boolean, compact: Boolean,
+        onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
+        openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.CANCEL,
+            presentation, onTerminal, onSelected, showSelectionMark, compact)
+
     /** Rebind live decoration without changing the wheel's options, selection or focused row. */
     fun refreshOptionContent() { refreshCurrentOptions?.invoke() }
 
     private fun <T> openSession(anchor: View, content: NativeDropdownContent<T>, selectionPolicy: DropdownSelectionPolicy,
         choiceRows: Boolean, dismissPolicy: DropdownDismissPolicy, presentation: NativeDropdownChoicePresentation<T>?,
-        onTerminal: () -> Unit, onSelected: (T) -> Unit, showSelectionMark: Boolean = true): Boolean {
+        onTerminal: () -> Unit, onSelected: (T) -> Unit, showSelectionMark: Boolean = true,
+        compact: Boolean = false): Boolean {
         close()
         // A terminal callback can synchronously establish a newer session.
         if (sessionIdentity != null || !anchor.isAttachedToWindow || !anchor.isShown || anchor.width <= 0 || anchor.height <= 0) return false
@@ -195,7 +203,7 @@ class NativeAnchoredDropdown private constructor(
         if (!content.canOpen(selectionPolicy) && presentation?.footer == null) return false
         require(options.distinct().size == options.size) { "Choice identities must be unique" }
         val session = Session(anchor, content.copy(options = options), selected, selectionPolicy, choiceRows,
-            dismissPolicy, presentation, showSelectionMark, onSelected, onTerminal)
+            dismissPolicy, presentation, showSelectionMark, compact, onSelected, onTerminal)
         sessionIdentity = session
         dismissCurrent = session::dispose
         refreshCurrentOptions = if (presentation != null) session::refreshOptionContent else null
@@ -218,7 +226,7 @@ class NativeAnchoredDropdown private constructor(
         val anchor: View, val content: NativeDropdownContent<T>, val initial: Int,
         val selectionPolicy: DropdownSelectionPolicy, val choiceRows: Boolean,
         val dismissPolicy: DropdownDismissPolicy, val presentation: NativeDropdownChoicePresentation<T>?,
-        val showSelectionMark: Boolean, val select: (T) -> Unit,
+        val showSelectionMark: Boolean, val compact: Boolean, val select: (T) -> Unit,
         val onTerminal: () -> Unit,
     ) {
         val origin = IntArray(2)
@@ -394,14 +402,16 @@ class NativeAnchoredDropdown private constructor(
         } else 0f
         private val minimumTarget = (48f * density.density).roundToInt()
         private var footerHeight = 0
-        var rowHeight = if (presentation == null) anchorHeight else maxOf(anchorHeight,
+        var rowHeight = if (compact) maxOf(minimumTarget, (20f * density.density + lineHeight).roundToInt())
+        else if (presentation == null) anchorHeight else maxOf(anchorHeight,
             ((if (presentation.alignLeadingToAnchor) 56f else 72f) * density.density).roundToInt(),
             (20f * density.density + 2f * lineHeight).roundToInt())
         var rowWidth = anchorWidth
         private val footerGap = (6f * density.density).roundToInt()
         private var collapseAfterDraw = false
         private val startCollapse = Runnable {
-            if (closing && !disposed && !retiring) animate(settled.toFloat(), 0f, style.collapseMillis) {
+            if (closing && !disposed && !retiring) animate(settled.toFloat(), 0f,
+                if (compact) 120L else style.collapseMillis, move = !compact) {
                 if (wheel.pointer < 0) dispose()
             }
         }
@@ -481,7 +491,12 @@ class NativeAnchoredDropdown private constructor(
                     x += if (rtl) -shift else shift
                     anchorY += (anchorHeight - rowHeight) / 2
                 }
-                x = x.coerceIn(left, right - rowWidth)
+                if (compact) {
+                    val inset = minOf((8f * density.density).roundToInt(), (right - left - rowWidth) / 2)
+                    x = x.coerceIn(left + inset, right - rowWidth - inset)
+                    anchorY = actionMenuSlot(anchorY, anchorHeight, rowHeight, content.options.size, initial,
+                        safeTop, safeBottom, (4f * density.density).roundToInt())
+                } else x = x.coerceIn(left, right - rowWidth)
                 val minimum = if (content.options.isEmpty()) footerHeight else minimumTarget
                 if (safeBottom - safeTop < minimum) { dispose(); return }
                 anchorY = anchorY.coerceIn(safeTop, safeBottom - minimum)
@@ -522,7 +537,7 @@ class NativeAnchoredDropdown private constructor(
                 footerView?.requestFocus()
                 return
             }
-            animate(position, 1f, style.expandMillis) {}
+            animate(position, 1f, if (compact) 160L else style.expandMillis) {}
         }
 
         private fun readSafeEdges() {
@@ -664,6 +679,9 @@ class NativeAnchoredDropdown private constructor(
                 // Continue the ordinary collapse from the painted geometry of the gesture.
                 reveal = sought
                 closingFromBackPreview = true
+            } else if (compact && animator?.isPaused != true) {
+                reveal = sought
+                animate(settled.toFloat(), 1f, 140L) {}
             } else {
                 updateReveal()
                 if (!closing && position != settled.toFloat() && (interruptedDrag || animator?.isPaused != true)) {
@@ -678,7 +696,8 @@ class NativeAnchoredDropdown private constructor(
 
         private fun updateReveal() {
             if (plan == null) updateFooter(reveal) else wheel.updatePositions()
-            scrim.alpha = visibleReveal * style.scrimOpacity
+            if (compact) wheel.alpha = visibleReveal
+            scrim.alpha = visibleReveal * if (compact) .08f else style.scrimOpacity
         }
 
         fun cancelSelection() {
@@ -991,7 +1010,7 @@ class NativeAnchoredDropdown private constructor(
             }
             override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(info)
-                info.className = "android.widget.NumberPicker"
+                info.className = if (compact) "android.widget.ListView" else "android.widget.NumberPicker"
                 info.isScrollable = !closing && !disposed && lastPosition > 0
                 info.isDismissable = !closing && !disposed
                 if (!closing && !disposed) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS)
@@ -1052,7 +1071,7 @@ class NativeAnchoredDropdown private constructor(
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = customStroke
                 paint.color = palette.divider
-                if (paint.strokeWidth > 0f) {
+                if (!compact && paint.strokeWidth > 0f) {
                     canvas.drawLine(0f, anchorY.toFloat(), width.toFloat(), anchorY.toFloat(), paint)
                     canvas.drawLine(0f, (anchorY + rowHeight).toFloat(), width.toFloat(), (anchorY + rowHeight).toFloat(), paint)
                 }
@@ -1297,4 +1316,18 @@ class NativeAnchoredDropdown private constructor(
             }
         }
     }
+}
+
+/** Place the whole command list below the trigger where possible, regardless of checked index. */
+internal fun actionMenuSlot(y: Int, height: Int, row: Int, count: Int, selected: Int,
+    top: Int, bottom: Int, gap: Int): Int {
+    val below = y + height + gap
+    val total = row.toLong() * count
+    val above = y - gap - total
+    val start = when {
+        below + total <= bottom -> below.toLong()
+        above >= top -> above
+        else -> (bottom - total).coerceAtLeast(top.toLong())
+    }
+    return (start + row.toLong() * selected.coerceAtLeast(0)).coerceAtMost(bottom.toLong() - row).toInt()
 }

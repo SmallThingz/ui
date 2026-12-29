@@ -16,6 +16,16 @@ class MailActivityStateTest {
         assertFalse(menu.matches(listOf("A")))
     }
 
+    @Test fun pickerKeepsAccountIdentityAndShowsSignInBeforeLongNames() {
+        val labels = mutableListOf("A · one", "A · two", "B · server", "Long Name · Sign in")
+        val snapshot = MailAccountMenu(labels)
+        labels.clear()
+        assertFalse(snapshot.matches(labels))
+        assertEquals(listOf("Unified inbox", "A · one", "A · two", "B", "Sign in · Long Name"),
+            snapshot.order.map(snapshot::title))
+        assertEquals(listOf(3), snapshot.order.filter(snapshot::pending))
+    }
+
     @Test fun leaseRetirementDuringPromotionPreventsBrowserLaunch() = runBlocking {
         var live = true
         var stops = 0

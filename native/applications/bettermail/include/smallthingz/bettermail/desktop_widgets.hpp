@@ -4,10 +4,52 @@
 #include <QFile>
 #include <QImageReader>
 #include <QTextBoundaryFinder>
+#include <QTextLayout>
 #include <iterator>
 #include "list_presentation.hpp"
+#include "reader_colors.hpp"
 
 namespace smallthingz::bettermail {
+// Keep a readable foreground even when the desktop accent expects different ink.
+inline void selectMessagePalette(QPalette &palette, bool cursor) {
+    const auto base = palette.base().color();
+    const auto accent = palette.highlight().color();
+    const auto text = palette.text().color();
+    auto contrast = [](QColor a, QColor b) {
+        auto x = MailReaderColors::luminance(a) + .05, y = MailReaderColors::luminance(b) + .05;
+        return qMax(x,y) / qMin(x,y);
+    };
+    if (cursor && accent.alpha() == 255 && contrast(accent, palette.highlightedText().color()) >= 4.8) return;
+    const auto weight = cursor ? 40 : 20;
+    auto mix = [weight](int a, int b) { return (a * (100 - weight) + b * weight) / 100; };
+    const QColor fill(mix(base.red(), accent.red()), mix(base.green(), accent.green()), mix(base.blue(), accent.blue()));
+    const QColor fallback = MailReaderColors::luminance(fill) > .179 ? Qt::black : Qt::white;
+    palette.setColor(QPalette::Highlight, fill);
+    palette.setColor(QPalette::HighlightedText, contrast(fill, text) >= 4.8 ? text : fallback);
+}
+
+struct AvatarTone { QRgb fill, ink; };
+inline AvatarTone avatarTone(const QString &key) {
+    // Match NativeMailDrawer's Kotlin String.hashCode over normalized UTF-16.
+    static constexpr AvatarTone tones[] = {
+        {0xffD4E6FF, 0xff204E82},
+        {0xffD0EFEA, 0xff145A53},
+        {0xffFBE2CB, 0xff7C421C},
+        {0xffE6DEFA, 0xff513B82},
+        {0xffF9DCE5, 0xff80314F},
+        {0xffD9EDD1, 0xff335F2A},
+        {0xffF7E9BE, 0xff675011},
+        {0xffD3EDF9, 0xff1B546D},
+        {0xffF3DEF7, 0xff6B3872},
+        {0xffFADDD6, 0xff843E30},
+        {0xffE4E6FB, 0xff3D4682},
+        {0xffDCE9DF, 0xff345942},
+    };
+    quint32 hash = 0;
+    for (QChar c : key) hash = 31u * hash + c.unicode();
+    return tones[(hash & 0x7fffffffu) % std::size(tones)];
+}
+
 // Keep selection, hover and focus painting in the active desktop style.
 template <class Settings>
 class MessageRow final : public QStyledItemDelegate {
@@ -22,9 +64,13 @@ public:
     }
     QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const override {
         const int h = o.fontMetrics.lineSpacing();
-        return {0, 2 * (h + 1) + 2 * qMax(2, h / 5)};
+        return {0, (2 + settings.messageLines()) * (h + 1) + 2 * qMax(2, h / 5)};
     }
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        paintWithTrailing(p, option, index, 0);
+    }
+    void paintWithTrailing(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index,
+                           int trailing, bool checked = false) const {
         auto o = option;
         initStyleOption(&o, index);
         const auto sender = index.data(MailListPresentation::SenderRole).toString();
@@ -34,7 +80,8 @@ public:
         o.text.clear();
         o.widget->style()->drawControl(QStyle::CE_ItemViewItem, &o, p, o.widget);
         p->save();
-        p->setClipRect(o.rect);
+        o.rect = QStyle::visualRect(o.direction, o.rect, o.rect.adjusted(0, 0, -trailing, 0));
+        p->setClipRect(o.rect, Qt::IntersectClip);
         const int h = option.fontMetrics.lineSpacing();
         const int inset = qMax(3, h / 3), vertical = qMax(2, h / 5);
         auto area = o.rect.adjusted(inset, vertical, -inset, -vertical);
@@ -44,12 +91,17 @@ public:
         auto visual = [&](QRect r) { return QStyle::visualRect(o.direction, o.rect, r); };
         p->setFont(o.font);
         if (const auto avatar = avatarRect(o.rect, h, o.direction); !avatar.isEmpty()) {
-            p->setRenderHint(QPainter::Antialiasing);
-            p->setPen(Qt::NoPen);
-            p->setBrush(o.palette.brush(selected ? QPalette::Base : QPalette::Highlight));
-            p->drawEllipse(avatar);
-            p->setPen(o.palette.color(selected ? QPalette::Text : QPalette::HighlightedText));
-            p->drawText(avatar, Qt::AlignCenter, sender.left(1).toUpper());
+            if (!checked) {
+                const auto address = index.data(MailListPresentation::AddressRole).toString();
+                const auto tone = avatarTone((address.isEmpty() ? sender : address).trimmed().toLower());
+                p->setRenderHint(QPainter::Antialiasing);
+                p->setPen(Qt::NoPen);
+                p->setBrush(QColor::fromRgb(tone.fill));
+                p->drawEllipse(avatar);
+                p->setPen(QColor::fromRgb(tone.ink));
+                QTextBoundaryFinder letters(QTextBoundaryFinder::Grapheme, sender);
+                p->drawText(avatar, Qt::AlignCenter, sender.left(letters.toNextBoundary()).toUpper());
+            }
             area.adjust(3*h, 0, 0, 0);
         }
         auto line = [&](QRect box, QString text, QColor color) {
@@ -63,7 +115,27 @@ public:
         line(row(0).adjusted(0, 0, -(space ? space + h/2 : 0), 0), sender, ink);
         p->setFont(option.font);
         if (space) line(row(0).adjusted(area.width()-space, 0, 0, 0), stamp, muted);
-        line(row(1), MailListPresentation::summary(subject, preview), ink);
+        p->setFont(o.font);
+        line(row(1), subject, ink);
+        p->setFont(option.font);
+        if (!preview.isEmpty() && area.width() > 0) {
+            const auto snippet = preview.simplified();
+            QTextLayout body(snippet, option.font);
+            QTextOption wrap;
+            wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+            body.setTextOption(wrap);
+            body.beginLayout();
+            auto color = ink;
+            if (!selected) color.setAlphaF(.75);
+            for (int i = 0; i < settings.messageLines(); ++i) {
+                auto part = body.createLine();
+                if (!part.isValid()) break;
+                part.setLineWidth(area.width());
+                const bool last = i + 1 == settings.messageLines();
+                line(row(2 + i), snippet.mid(part.textStart(), last ? -1 : part.textLength()).trimmed(), color);
+            }
+            body.endLayout();
+        }
         p->restore();
     }
 };
@@ -119,25 +191,8 @@ private:
 };
 
 inline QIcon accountAvatar(const QString &email) {
-    // Match NativeMailDrawer's Kotlin String.hashCode over normalized UTF-16.
-    static constexpr struct { QRgb fill, ink; } tones[] = {
-        {0xffD4E6FF, 0xff204E82},
-        {0xffD0EFEA, 0xff145A53},
-        {0xffFBE2CB, 0xff7C421C},
-        {0xffE6DEFA, 0xff513B82},
-        {0xffF9DCE5, 0xff80314F},
-        {0xffD9EDD1, 0xff335F2A},
-        {0xffF7E9BE, 0xff675011},
-        {0xffD3EDF9, 0xff1B546D},
-        {0xffF3DEF7, 0xff6B3872},
-        {0xffFADDD6, 0xff843E30},
-        {0xffE4E6FB, 0xff3D4682},
-        {0xffDCE9DF, 0xff345942},
-    };
     const auto key = email.trimmed().toLower();
-    quint32 hash = 0;
-    for (QChar c : key) hash = 31u * hash + c.unicode();
-    const auto tone = tones[(hash & 0x7fffffffu) % std::size(tones)];
+    const auto tone = avatarTone(key);
     QTextBoundaryFinder letters(QTextBoundaryFinder::Grapheme, key);
     letters.toNextBoundary();
     const auto initials = key.left(letters.toNextBoundary()).toUpper();

@@ -25,6 +25,12 @@ internal class NativeMenuTransition(style: NativeAnchoredMenuMotionStyle = Nativ
         var velocity = AnimationVector1D(0f)
         var animation: TargetBasedAnimation<Float, AnimationVector1D>? = null
         var delay = 0L
+        fun seek(next: Float) {
+            animation = null
+            value = next
+            target = next
+            velocity.value = 0f
+        }
         fun retarget(next: Float, playTime: Long) {
             if (next == target) return
             target = next
@@ -54,8 +60,31 @@ internal class NativeMenuTransition(style: NativeAnchoredMenuMotionStyle = Nativ
     // Retain an interrupted entry until its exit settles, including repeated reversals.
     val shouldExist get() = currentExpanded || targetExpanded || isRunning
 
+    private var seeking = false
+    private var entryScale = 1f
+    private var entryAlpha = 1f
+
+    // Freeze even an unfinished entry. Either spring can resume from the last painted pose.
+    fun seekBack(progress: Float) {
+        if (!targetExpanded) return
+        if (!seeking) {
+            seeking = true
+            entryScale = scale
+            entryAlpha = alpha
+            startTime = null
+            playTime = 0L
+        }
+        scaleChild.seek(entryScale + (collapsedScale - entryScale) * progress)
+        alphaChild.seek(entryAlpha * (1f - progress))
+    }
+
+    fun finishBack() {
+        if (seeking) retarget(true)
+    }
+
     fun retarget(expanded: Boolean) {
-        if (targetExpanded == expanded) return
+        if (targetExpanded == expanded && !seeking) return
+        seeking = false
         // Retarget both channels from their last presented values and velocities. Closing
         // during entry must not retire the window before these exit channels settle.
         currentExpanded = targetExpanded

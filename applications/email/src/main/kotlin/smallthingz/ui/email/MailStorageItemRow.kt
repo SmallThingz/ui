@@ -25,9 +25,6 @@ fun SettingsSection.storageItemRow(
     val row = append(NativeSettingsRow(view.context, theme.palette.settingsControls,
         NativeSettingsRowStyle(gapDp = 6f, trailingGapDp = 8f, minTextWidthDp = 96f)).apply {
         filterTouchesWhenObscured = true
-        bind(item.label, date, value = size,
-            onClick = if (item.removable) ({ if (!working) onRemove(item) }) else null)
-        isEnabled = !item.removable || !working
     })
     val symbol = if (item.removable) MaterialRoundedIcon.Delete else MaterialRoundedIcon.GppMaybe
     val density = theme.textDensity.density
@@ -35,9 +32,17 @@ fun SettingsSection.storageItemRow(
     val marker = NativeDecorativeIconView(row.context, MaterialRoundedIconDrawable(symbol, density, ink), ink)
     val side = (20f * density).roundToInt()
     row.setAccessory(marker, FrameLayout.LayoutParams(side, side)) { marker.setColorImmediately(it) }
-    // Supply the visual marker's meaning exactly once. Protected rows retain
-    // individually readable labels rather than becoming inert fake buttons.
-    if (item.removable) row.contentDescription = "${item.label}, $date, $size, Remove cached copy"
-    else row.titleView.contentDescription = "${item.label}, Protected"
+    row.bindStorageItem(item, date, size, working, onRemove)
     return row
+}
+
+fun NativeSettingsRow.bindStorageItem(
+    item: ManagedMailStorage.Item, date: String, size: String, working: Boolean,
+    onRemove: (ManagedMailStorage.Item) -> Unit,
+) {
+    bind(item.label, date, value = size,
+        onClick = if (item.removable) ({ if (!working) onRemove(item) }) else null)
+    isEnabled = !item.removable || !working
+    contentDescription = if (item.removable) "${item.label}, $date, $size, Remove cached copy" else null
+    titleView.contentDescription = if (item.removable) null else "${item.label}, Protected"
 }

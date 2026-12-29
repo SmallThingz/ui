@@ -270,6 +270,7 @@ class MessageReader final : public QTextBrowser {
             (url.scheme() != "http" && url.scheme() != "https")) return;
         // Show the encoded destination independently of the sender's link text.
         const auto address = url.toString(QUrl::FullyEncoded);
+        if (onWebAddress) return onWebAddress(address);
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Web address"));
         QVBoxLayout layout(&dialog);
@@ -328,7 +329,7 @@ class MessageReader final : public QTextBrowser {
             doc->setDocumentMargin(margin);
             doc->setTextWidth(width);
             if (html && colors.color(QPalette::Base).lightness() < actionColor.lightness()) {
-                const auto link = MailReaderColors::ink(colors.color(QPalette::Link));
+                const auto link = MailReaderColors::ink(colors.color(QPalette::Link), colors.color(QPalette::Base));
                 doc->setDefaultStyleSheet(QStringLiteral("a { color: %1; }").arg(link.name()));
                 doc->setTypedHtml(MailReaderColors::adapt(text, colors), actionColor);
             } else if (html) doc->setTypedHtml(text, actionColor);
@@ -382,6 +383,7 @@ public:
     // Never print a different document/cursor than the dialog admitted.
     std::function<void()> onPrintReadinessChanged;
     std::function<void(int)> navigate;
+    std::function<void(const QString &)> onWebAddress;
     // Interactive mailboxes can keep even short message layout off the input thread.
     bool backgroundRendering = false;
     bool printReady() const { return !preparing && !document()->isEmpty(); }

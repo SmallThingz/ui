@@ -8,10 +8,14 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import java.util.IdentityHashMap
 
 /** Vertically joined labeled fields with one surround and an internal divider per seam. */
-data class NativeJoinedFieldRecipe(
+data class NativeJoinedFieldRecipe @JvmOverloads constructor(
     val cornerRadiusDp: Float = 23f,
     val fieldStyle: NativeLabeledTextFieldStyle = NativeLabeledTextFieldStyle(errorColor = Color.TRANSPARENT),
+    val selectionColor: ((NativeColorScheme) -> Int)? = null,
 ) {
+    internal fun editorPalette(colors: NativeColorScheme) =
+        selectionColor?.let { colors.settingsControls.copy(selection = it(colors)) } ?: colors.settingsControls
+
     fun createField(
         context: Context,
         palette: NativeColorScheme,
@@ -19,8 +23,9 @@ data class NativeJoinedFieldRecipe(
         editor: NativeTextField? = null,
     ): NativeLabeledTextField {
         val style = joinedStyle(palette)
-        return if (editor == null) NativeLabeledTextField(context, palette.settingsControls, label, style)
-        else NativeLabeledTextField(context, palette.settingsControls, label, style, editor)
+        val controls = editorPalette(palette)
+        return if (editor == null) NativeLabeledTextField(context, controls, label, style)
+        else NativeLabeledTextField(context, controls, label, style, editor)
     }
 
     fun createGroup(
@@ -46,7 +51,7 @@ data class NativeJoinedFieldRecipe(
                 dividerTop = index > 0
             })
         }
-        return NativeJoinedFieldGroup(group, ownedFields).also {
+        return NativeJoinedFieldGroup(group, ownedFields, this).also {
             it.bindPalette(palette)
             // An initial black fill can already match the group's Paint default.
             group.publishJoinedUnderlay(ownedFields)
@@ -73,13 +78,15 @@ private fun NativeGroupLayout.publishJoinedUnderlay(fields: Array<out NativeLabe
 }
 
 /** Fixed-membership group; rebinding paint keeps existing field and editor identities. */
-class NativeJoinedFieldGroup internal constructor(
+class NativeJoinedFieldGroup @JvmOverloads internal constructor(
     val view: NativeGroupLayout,
     private val fields: Array<out NativeLabeledTextField>,
+    private val recipe: NativeJoinedFieldRecipe = NativeJoinedFieldRecipe.Default,
 ) {
     fun bindPalette(palette: NativeColorScheme) {
         view.setSurfacePreset(palette.surfacePreset)
         view.setPalette(palette.field, palette.border)
-        for (field in fields) field.applyPalette(palette.settingsControls, palette.error)
+        val controls = recipe.editorPalette(palette)
+        for (field in fields) field.applyPalette(controls, palette.error)
     }
 }

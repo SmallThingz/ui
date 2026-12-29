@@ -128,6 +128,13 @@ class NativeAnchoredMenuPanel internal constructor(
 
     internal fun retargetMotion(expanded: Boolean) = motion.retarget(expanded)
 
+    internal fun seekBack(progress: Float) {
+        motion.seekBack(progress)
+        applyMotion(visible = true)
+    }
+
+    internal fun finishBack() = motion.finishBack()
+
     internal fun advanceMotion(time: Long, visible: Boolean,
         durationScale: Float = readCachedAnimatorDurationScale(context),
     ) {

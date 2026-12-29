@@ -508,7 +508,9 @@ static bool checkDarkReader() {
         "<p style=\"background-color:#ffffff;color:#000000;\">Block "
         "<span style=\"background-color:#f8f8f8;color:#222222;\">Inline #ffffff</span></p>"
         "<table style=\"background-color:#ffffff;color:#000000;\"><tr>"
-        "<td style=\"background-color:#fefefe;color:#111111;\">Table cell</td></tr></table>"
+        "<td style=\"background-color:#fefefe;color:#111111;\">Table cell</td></tr>"
+        "<tr><td style=\"background-color:#226699;color:#ffffff;\">Tinted cell "
+        "<span style=\"background-color:#774422;color:#ff8888;\">Accent</span></td></tr></table>"
         "<div style=\"box-sizing:border-box;max-width:100%;margin-left:auto;margin-right:auto;"
         "background-color:#ffffff;color:#000000;width:220px;max-width:100%;\">Frame</div>"
         "<a href=\"https://example.invalid/#ffffff\" style=\"display:inline-block;box-sizing:border-box;"
@@ -536,16 +538,28 @@ static bool checkDarkReader() {
         if (action.spec.href != "https://example.invalid/#ffffff" ||
             action.table->cellAt(0,0).format().background() != dark.base()) return false;
         for (auto format : doc->allFormats()) {
-            if (format.background().style() == Qt::SolidPattern &&
-                MailReaderColors::luminance(format.background().color()) > .115) return false;
+            if (format.background().style() == Qt::SolidPattern && format.background() != dark.base()) return false;
         }
-        for (auto name : {"Block", "Inline", "Table cell", "Frame", "Action"}) {
+        const auto accent = doc->find("Accent").charFormat().foreground().color();
+        if (accent != QColor("#ff8888") || (MailReaderColors::luminance(accent) + .05) /
+            (MailReaderColors::luminance(dark.base().color()) + .05) < 4.5) return false;
+        for (auto name : {"Block", "Inline", "Table cell", "Tinted cell", "Frame", "Action"}) {
             const auto cursor = doc->find(name);
             const auto foreground = cursor.charFormat().foreground();
             if (cursor.isNull() || (foreground.style() == Qt::SolidPattern &&
                 MailReaderColors::luminance(foreground.color()) < .70)) return false;
         }
     }
+    const QString raster = QStringLiteral("<img src=\"data:image/png;base64,iVBORw0KGgo=\"/>");
+    const QString button = QStringLiteral("<a href=\"https://example.invalid/#ff8888\" "
+        "style=\"display:block;background-color:#003366;color:#000000;\">"
+        "<span style=\"background-color:#cc8800;color:#ffffff;\">Button</span></a>");
+    const auto adapted = MailReaderColors::adapt(button + raster, dark);
+    const QColor gray("#666666");
+    const auto link = MailReaderColors::ink(QColor("#dddddd"), gray);
+    if ((MailReaderColors::luminance(link) + .05) / (MailReaderColors::luminance(gray) + .05) < 4.5) return false;
+    if (adapted.count("background-color:#003366;") != 2 || !adapted.endsWith(raster) ||
+        !adapted.contains("https://example.invalid/#ff8888")) return false;
     reader.setPalette(light);
     if (reader.document()->find("Inline").charFormat().background().color() != QColor("#f8f8f8")) return false;
     reader.display({{"rich", html + QString(10000, 'x')}});

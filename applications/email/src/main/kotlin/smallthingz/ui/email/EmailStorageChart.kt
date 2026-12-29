@@ -111,8 +111,13 @@ class EmailStorageChart @JvmOverloads constructor(context: Context, diameterDp: 
         }
 
         /** Settings rows tint ordinary icons. A legend key must match its slice. */
-        fun legendDot(color: Int) = object : ShapeDrawable(OvalShape()) {
-            init { paint.color = color }
+        @JvmOverloads fun legendDot(color: Int, diameter: Int = 16) = object : ShapeDrawable(OvalShape()) {
+            init {
+                // ImageView skips a zero-intrinsic-size drawable even if the row has room.
+                intrinsicWidth = diameter
+                intrinsicHeight = diameter
+                paint.color = color
+            }
             override fun setTintList(tint: ColorStateList?) = Unit
         }
     }

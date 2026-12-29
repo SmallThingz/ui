@@ -107,11 +107,60 @@ class MessageRowActionOwnershipTest {
             actions.clear()
             gesture(32, 32)
             gesture(32, 130)
-            gesture(330, 210)
+            // The activity may remeasure its content during the long-press traversal.
+            val end = kotlin.math.ceil(row.width / density).toInt()
+            gesture(end - 32, end - 152)
             assertEquals(listOf("select", "right", "trash"), actions)
+            gesture(0, 110)
+            gesture(end, end - 110)
+            assertEquals("Edge drags cannot click or swipe a message", listOf("select", "right", "trash"), actions)
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test fun cancelledDragCannotActivateAReattachedOrSwipeDisabledRow() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val parent = FrameLayout(activity)
+            activity.setContentView(parent)
+            val density = activity.resources.displayMetrics.density
+            val actions = mutableListOf<String>()
+            for (enabled in listOf(true, false)) {
+                val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
+                    onOpen = { actions += "open" }, onSelect = { actions += "select" },
+                    onStar = { actions += "star" }, onSeen = { actions += "seen" }, swipe = enabled)
+                val message = NativeMessageItemView.Message(0, "Subject", "Sender", "", "", false, false)
+                row.bind(message, true, "")
+                fun attach() {
+                    parent.addView(row, FrameLayout.LayoutParams(-1, -2))
+                    parent.measure(View.MeasureSpec.makeMeasureSpec((320 * density).toInt(), View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    parent.layout(0, 0, parent.measuredWidth, parent.measuredHeight)
+                }
+                fun touch(action: Int, x: Int) {
+                    val event = MotionEvent.obtain(0, 30, action, x * density, 24 * density, 0)
+                    try { row.dispatchTouchEvent(event) } finally { event.recycle() }
+                }
+                attach()
+                touch(MotionEvent.ACTION_DOWN, 200)
+                touch(MotionEvent.ACTION_MOVE, 100)
+                if (enabled) {
+                    assertTrue(row.translationX < 0f)
+                    parent.removeView(row)
+                    attach()
+                }
+                touch(MotionEvent.ACTION_UP, 100)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(actions.isEmpty())
+                assertEquals(0f, row.translationX, 0f)
+                assertFalse(row.isPressed)
+                assertTrue(row.findViewById<View>(R.id.message_list_selected).isShown)
+                assertFalse(row.findViewById<View>(R.id.message_list_star).isSelected)
+                parent.removeView(row)
+            }
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test fun sameIdRebindCancelsOldGestureAndCurrentActionsRemainUsable() {
@@ -150,7 +199,11 @@ class MessageRowActionOwnershipTest {
             }
             touch(MotionEvent.ACTION_DOWN, x, 0)
             touch(MotionEvent.ACTION_MOVE, x - 75 * density, 30)
-            assertTrue("Actual native row swipe started", row.translationX < 0f)
+            assertEquals(-75 * density, row.translationX, .1f)
+            touch(MotionEvent.ACTION_MOVE, x - 138 * density, 35)
+            assertEquals(-138 * density, row.translationX, .1f)
+            touch(MotionEvent.ACTION_MOVE, x - 40 * density, 40)
+            assertEquals(-40 * density, row.translationX, .1f)
             bind(old.copy(star = true), first)
             assertTrue("Same-owner presentation must not cancel", row.translationX < 0f)
             active = second

@@ -10,7 +10,7 @@ import smallthingz.ui.components.NativeAnchoredDropdown
 import smallthingz.ui.components.NativeDropdownChoicePresentation
 
 /** Presents existing Mail anchors through the shared explicit choice dropdown. */
-internal class MailChoiceDropdown(
+class MailChoiceDropdown(
     private val anchor: View,
     private val ownerTheme: ControlTheme? = null,
     private val onVisibilityChanged: (Boolean) -> Unit = {},
@@ -22,6 +22,7 @@ internal class MailChoiceDropdown(
         content: DropdownContent<T>,
         presentation: NativeDropdownChoicePresentation<T>,
         showSelectionMark: Boolean = true,
+        keepOrder: Boolean = false,
         onTerminal: () -> Unit = {},
         onSelected: (T) -> Unit,
     ) {
@@ -42,9 +43,9 @@ internal class MailChoiceDropdown(
                 onVisibilityChanged(false)
             }
         }
-        val start = content.options.indexOf(content.selected)
+        val start = if (keepOrder) 0 else content.options.indexOf(content.selected)
         val choices = if (start > 0) content.copy(options = content.options.drop(start) + content.options.take(start)) else content
-        val opened = control.openChoices(anchor, choices, presentation, showSelectionMark, onTerminal = ::retire) {
+        val opened = control.openActionChoices(anchor, choices, presentation, showSelectionMark, keepOrder, onTerminal = ::retire) {
             if (dropdown === control && admitsInput()) onSelected(it)
         }
         if (!opened) retire() else if (dropdown === control) onVisibilityChanged(true)

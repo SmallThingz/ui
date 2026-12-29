@@ -1,6 +1,5 @@
 package app.smallthingz.bettermail
 
-import smallthingz.ui.dsl.SettingsSection
 import android.content.Context
 import android.view.Gravity
 import android.view.View
@@ -20,8 +19,6 @@ internal class MailSheet(private val owner: MainActivity) {
     private var title = ""
     private var message = ""
     private var content: View? = null
-    private var choices: Array<String>? = null
-    private var pick: SheetAction? = null
     private var positive: String? = null
     private var positiveEnabled = true
     private var bindPositiveEnabled: ((Boolean) -> Unit)? = null
@@ -36,7 +33,6 @@ internal class MailSheet(private val owner: MainActivity) {
     fun setTitle(value: String) = apply { title = value }
     fun setMessage(value: String) = apply { message = value }
     fun setView(value: View) = apply { content = value }
-    fun setItems(values: Array<String>, action: SheetAction) = apply { choices = values; pick = action }
     fun setOnCancelListener(listener: (MailSheet) -> Unit) = apply { onCancel = listener }
     fun setOnDismissListener(listener: (MailSheet) -> Unit) = apply { onDismiss = listener }
     fun setPositiveButton(label: String, action: SheetAction?) = apply {
@@ -96,14 +92,6 @@ internal class MailSheet(private val owner: MainActivity) {
             }, -1, -2)
         }
         content?.let { body.addView(it, -1, -2) }
-        choices?.let { labels ->
-            val recipe = appearance.groupSurfaces.settingsGroup
-            val group = SettingsSection(host.context, colors, recipe, filterObscuredTouches = false)
-            labels.forEachIndexed { index, label ->
-                group.row(label) { finish { pick?.invoke(this, index) } }
-            }
-            body.addView(group.view, -1, -2)
-        }
         fun button(label: String, primary: Boolean, click: (() -> Unit)?): NativeButtonTouchTarget {
             val recipe = if (primary) appearance.buttons.filled else appearance.buttons.text
             val destructive = label in listOf("Revoke", "Discard", "Remove")

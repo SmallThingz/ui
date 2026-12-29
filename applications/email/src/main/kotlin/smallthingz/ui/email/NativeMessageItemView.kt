@@ -3,6 +3,9 @@ package smallthingz.ui.email
 import smallthingz.ui.R
 
 
+import android.animation.ValueAnimator
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.graphics.Paint
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -12,7 +15,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.SpannableString
 import android.text.Spanned
@@ -52,7 +54,7 @@ class NativeMessageItemView(
     private val swipeLeft: ((Int) -> Unit)? = onSeen,
     private val swipeRight: ((Int) -> Unit)? = onSelect,
 ) : FrameLayout(context) {
-    private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
+    private enum class Row { SELECTED_DARK, SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
     private var actionOwner: Any? = null
     private var actionAdmission: ((Int) -> Boolean)? = null
@@ -85,7 +87,10 @@ class NativeMessageItemView(
             else -> 0
         }
     }
+    private val darkSelection = if (Color.luminance(colors.surface) < Color.luminance(colors.onSurface))
+        colors.mailSelection else null
     private val surface get() = when {
+        selectedRow && darkSelection != null -> Row.SELECTED_DARK
         selectedRow && colors.surfaceVariant == colors.surfaceContainerHigh -> Row.SELECTED_PRIMARY
         selectedRow -> Row.SELECTED_SURFACE
         activeRow -> Row.ACTIVE_SURFACE
@@ -93,6 +98,7 @@ class NativeMessageItemView(
         else -> Row.PAGE
     }
     private fun rowFill(): Int = when (surface) {
+        Row.SELECTED_DARK -> checkNotNull(darkSelection)
         Row.SELECTED_PRIMARY -> colors.primaryContainer
         Row.SELECTED_SURFACE -> colors.surfaceVariant
         Row.ACTIVE_SURFACE -> colors.secondaryContainer
@@ -100,6 +106,7 @@ class NativeMessageItemView(
         else -> Color.TRANSPARENT
     }
     private fun ink(preview: Boolean): Int = when (surface) {
+        Row.SELECTED_DARK -> colors.onSurface
         Row.SELECTED_PRIMARY -> colors.onPrimaryContainer
         Row.ACTIVE_SURFACE -> colors.onSecondaryContainer
         Row.UNREAD_SURFACE -> if (preview) colors.onSurfaceVariant else colors.onSurface
@@ -122,6 +129,7 @@ class NativeMessageItemView(
     private var downX = 0f
     private var downY = 0f
     private var sliding = false
+    private var canSlide = false
     private val hold = Runnable {
         if (gestureInProgress && !sliding && !suppressGesture && isAttachedToWindow) {
             cancelBindingInput()
@@ -223,6 +231,7 @@ class NativeMessageItemView(
         secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
         if (previewLinesEnabled) content.addView(label("", null).apply {
             id = R.id.message_list_preview
+            maxLines = previewLines
         }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(32) })
 
         actionTarget(
@@ -238,24 +247,35 @@ class NativeMessageItemView(
 
     }
 
+    private fun returnToRest() {
+        sliding = false
+        if (!ValueAnimator.areAnimatorsEnabled()) translationX = 0f
+        else animate().translationX(0f).setDuration(150).start()
+    }
+
     // Observe the entire row, including touches that start on a child action target.
     private fun handleSwipe(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             animate().cancel()
             translationX = 0f
             sliding = false
-            downX = event.rawX
-            downY = event.rawY
+            val edges = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.systemGestures())
+            canSlide = swipe && event.x > (edges?.left ?: 0) && width - event.x > (edges?.right ?: 0)
             return false
         }
         if (event.pointerCount != 1 || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            translationX = 0f
-            sliding = false
+            if (sliding) returnToRest()
             return false
         }
         val dx = event.rawX - downX
-        if (!sliding && event.actionMasked == MotionEvent.ACTION_MOVE &&
-            kotlin.math.abs(dx) > maxOf(slop.toFloat(), 1.5f * kotlin.math.abs(event.rawY - downY))) {
+        if (!sliding && event.actionMasked == MotionEvent.ACTION_MOVE) {
+            val dy = kotlin.math.abs(event.rawY - downY)
+            if (maxOf(kotlin.math.abs(dx), dy) <= slop) return false
+            // A reserved edge or scroll can still end inside a clickable child.
+            if (!canSlide || kotlin.math.abs(dx) <= 1.5f * dy) {
+                cancelBindingInput()
+                return true
+            }
             sliding = true
             parent?.requestDisallowInterceptTouchEvent(true)
             val cancel = MotionEvent.obtain(event)
@@ -263,11 +283,10 @@ class NativeMessageItemView(
             try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
         }
         if (!sliding) return false
-        val limit = dp(88).toFloat()
+        val limit = width.toFloat()
         translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            sliding = false
-            animate().translationX(0f).setDuration(150).start()
+            returnToRest()
             if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
             else if (dx >= dp(56)) swipeRight?.let(::boundAction)
         }
@@ -284,11 +303,7 @@ class NativeMessageItemView(
 
     fun bind(item: Message, selected: Boolean, date: String, owner: Any?, admission: ((Int) -> Boolean)?) {
         val id = item.id
-        if (messageId != id || actionOwner != owner) {
-            cancelBindingInput()
-            animate().cancel()
-            translationX = 0f
-        }
+        if (messageId != id || actionOwner != owner) cancelBindingInput()
         val previousSurface = surface
         val previousIcon = statusIcon()
         val previousStar = filledStar
@@ -343,7 +358,7 @@ class NativeMessageItemView(
             visibility = if (hasAttachments) VISIBLE else GONE
             imageTintList = ColorStateList.valueOf(foregroundColor)
         }
-        if (previewLinesEnabled) updateLabel(R.id.message_list_preview, excerpt, null, palette.copy(content = previewColor))
+        if (previewLinesEnabled) updateLabel(R.id.message_list_preview, excerpt, null, palette.copy(content = previewColor)).visibility = if (excerpt.isEmpty()) GONE else VISIBLE
         updateLabel(R.id.message_list_second_line, secondText(), null).apply {
             val params = layoutParams as LinearLayout.LayoutParams
             val margin = if (showStar) dp(8) else 0
@@ -381,6 +396,12 @@ class NativeMessageItemView(
     /** Cancel input before changing message/binding identity, never for same-owner state updates. */
     fun cancelBindingInput() {
         removeCallbacks(hold)
+        sliding = false
+        canSlide = false
+        if (translationX != 0f) {
+            animate().cancel()
+            translationX = 0f
+        }
         if (gestureInProgress) {
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -421,17 +442,15 @@ class NativeMessageItemView(
         }
         if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             cancelBindingInput()
-            sliding = false
-            translationX = 0f
             return true
         }
-        val handled = (swipe && handleSwipe(event)) || super.dispatchTouchEvent(event)
+        val handled = handleSwipe(event) || super.dispatchTouchEvent(event)
         if (terminal) gestureInProgress = false
         return handled
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(hold)
+        if (gestureInProgress || activeKeyCode != null || translationX != 0f) cancelBindingInput()
         gestureInProgress = false
         super.onDetachedFromWindow()
     }
@@ -484,28 +503,17 @@ class NativeMessageItemView(
         val frame = findViewById<MessageAvatarFrame>(R.id.message_list_avatar_graphic)
         frame.isSelected = selectedRow
         if (!showAvatar) return
-        val missing = address.isBlank()
-        val fill = when {
-            selectedRow -> colors.secondaryContainer
-            missing -> (palette.accent and 0x00ffffff) or 0x26000000
-            else -> {
-                // Address.hashCode includes the optional personal name; the engine
-                // displays the address itself when the message has no name.
-                val personal = sender.takeUnless { it == address }
-                val hash = (31 * address.hashCode() + personal.hashCode()) and Int.MAX_VALUE
-                backgrounds[hash % backgrounds.size]
-            }
-        }
-        frame.bindSurface(colors.pageControls, fill, palette.accent, if (missing && !selectedRow) dp(1) else 0)
+        val name = sender.ifBlank { address }
+        val hash = (31 * address.hashCode() + name.takeUnless { it == address }.hashCode()) and Int.MAX_VALUE
+        val fill = if (selectedRow || backgrounds.isEmpty()) colors.secondaryContainer else backgrounds[hash % backgrounds.size]
+        frame.bindSurface(colors.pageControls, fill)
         frame.findViewById<ImageView>(R.id.message_list_selected).apply {
-            visibility = if (selectedRow || missing) VISIBLE else GONE
-            imageTintList = ColorStateList.valueOf(if (selectedRow) colors.onSecondaryContainer else foregroundColor)
-            val inset = if (selectedRow) dp(4) else 0
-            setPadding(inset, inset, inset, inset)
+            visibility = if (selectedRow) VISIBLE else GONE
+            imageTintList = ColorStateList.valueOf(colors.onSecondaryContainer)
         }
         frame.findViewById<ContactLetter>(R.id.message_list_avatar_image).apply {
-            visibility = if (selectedRow || missing) GONE else VISIBLE
-            if (!selectedRow && !missing) bind(sender, fill)
+            visibility = if (selectedRow) GONE else VISIBLE
+            if (!selectedRow) bind(name, fill)
         }
     }
 
@@ -705,25 +713,12 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
     }
 }
 
-/** Keep the native circle and stroke while sharing the window's current foreground grain. */
 private class MessageAvatarFrame(context: Context, palette: ControlPalette) :
     NativeRoundedClipLayout(context, radiusPx = null, softwareClip = true) {
     private val fill = NativeForeground.foregroundBackground(palette, Color.TRANSPARENT)
-    private val border = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(Color.TRANSPARENT)
-    }
-
-    init {
-        background = LayerDrawable(arrayOf(fill, border))
-    }
-
-    fun bindSurface(palette: ControlPalette, color: Int, tint: Int, stroke: Int) {
-        NativeForeground.bindForegroundBackground(fill, palette, color)
-        border.setStroke(stroke, tint)
-    }
+    init { background = fill }
+    fun bindSurface(palette: ControlPalette, color: Int) = NativeForeground.bindForegroundBackground(fill, palette, color)
 }
-
 
 private class ContactLetter(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -740,7 +735,7 @@ private class ContactLetter(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         paint.textSize = width * 0.65f
-        paint.getTextBounds(letter, 0, 1, bounds)
+        paint.getTextBounds(letter, 0, letter.length, bounds)
         canvas.drawText(letter, (width - paint.measureText(letter)) / 2f, (height + bounds.height()) / 2f, paint)
     }
 }

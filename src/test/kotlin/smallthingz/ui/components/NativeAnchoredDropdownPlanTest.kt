@@ -5,6 +5,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeAnchoredDropdownPlanTest {
+    @Test fun actionMenuKeepsItsFirstRowBelowTheToolbarWhenSelectionChanges() {
+        for (selected in -1..4) {
+            val slot = actionMenuSlot(8, 48, 48, 5, selected, 0, 640, 4)
+            assertEquals(60, slot - selected.coerceAtLeast(0) * 48)
+        }
+        assertEquals(316, actionMenuSlot(560, 48, 48, 5, 0, 0, 640, 4))
+        assertEquals(592, actionMenuSlot(8, 48, 48, 1000, 999, 24, 640, 4))
+    }
+
     @Test
     fun singleOptionAndSmallListsStayInOriginalOrder() {
         assertPlan(1, 0, 4, 4, listOf(0), 0, 0)

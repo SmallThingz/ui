@@ -17,8 +17,8 @@ import kotlinx.coroutines.CancellationException
 /** App-owned cache inventory only. Never reads message payloads, secrets or arbitrary paths. */
 class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: () -> Long = System::currentTimeMillis) {
     enum class Category(val label: String) {
-        MAILBOX("Mailbox metadata (protected)"), MESSAGES("Offline message copies"), IMAGES("Remote image cache"),
-        ATTACHMENTS("Temporary attachment copies"), DRAFTS("Local drafts (protected)"), OTHER("Other managed directory data (protected)")
+        MAILBOX("Mailbox metadata"), MESSAGES("Offline messages"), IMAGES("Images"),
+        ATTACHMENTS("Attachments"), DRAFTS("Drafts"), OTHER("Other")
     }
     data class Item(val id: String, val category: Category, val label: String, val bytes: Long,
                     val modifiedMillis: Long, val removable: Boolean)
@@ -28,7 +28,7 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
     internal data class Receipt(val file: File, val stamp: Stamp, val parents: List<Pair<File, DirectoryId>>, val item: Item)
     class Snapshot internal constructor(val items: List<Item>, val partial: Boolean,
                                         internal val owner: Any, internal val receipts: Map<String, Receipt>) {
-        // Index once on the scan worker, so paging never sorts the inventory on the UI thread.
+        // Index once on the scan worker, so scrolling never sorts the inventory on the UI thread.
         private val categories = items.groupBy { it.category }.mapValues { (_, rows) ->
             rows.sortedByDescending { it.modifiedMillis }
         }

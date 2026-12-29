@@ -15,10 +15,13 @@ import smallthingz.ui.unit.Density
 
 // One opaque, untextured dark palette for the window, toolbar, menus and controls.
 private val darkSurfaces = NativeDarkSurfacePreset.Amoled.copy(backgroundGrain = 0f, foregroundGrain = 0f)
-val mailAppearance = NativeUiAppearance.Default.copy(colorScheme = { dark, sdk, read ->
-    val colors = NativeDefaultColorScheme.resolve(dark, sdk, read)
-    if (dark) colors.copy(surfacePreset = darkSurfaces) else colors
-})
+val mailAppearance = NativeUiAppearance.Default.copy(
+    colorScheme = { dark, sdk, read ->
+        val colors = NativeDefaultColorScheme.resolve(dark, sdk, read)
+        if (dark) colors.copy(surfacePreset = darkSurfaces) else colors
+    },
+    joinedFields = NativeUiAppearance.Default.joinedFields.copy(selectionColor = { it.mailSelection }),
+)
 
 /** Immutable appearance and current metrics for one app-themed window's retained native content. */
 class ReverbUiEnvironment internal constructor(

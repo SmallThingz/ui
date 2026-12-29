@@ -83,15 +83,19 @@ class NativeMailToolbar @JvmOverloads constructor(
     private var collapsedHeadingAction = View.NO_ID
     private var mailboxActions = emptyList<Int>()
     private var mailboxInlineCapacity = -1
+    private var trailingSettings: Int? = null
 
     /** Mailbox and selection allocation. AppCompat's screen-width heuristics do not
      * know our retained native heading or its actual measured toolbar width. */
     fun setMailboxActions(searchId: Int? = null, sortId: Int? = null, settingsId: Int? = null) {
-        setMeasuredActions(listOfNotNull(searchId, settingsId, sortId).distinct())
+        trailingSettings = settingsId
+        setMeasuredActions(listOfNotNull(searchId, sortId, settingsId).distinct())
     }
 
     /** Allocate selection commands in priority order, then spill into overflow. */
-    fun setSelectionActions() {
+    fun setSelectionActions(primary: List<Int>? = null) {
+        trailingSettings = null
+        if (primary != null) return setMeasuredActions(primary.ifEmpty { listOf(View.NO_ID) })
         val model = menuModel ?: return
         setMeasuredActions(visibleItems(model).filter { it.icon != null }.map { it.itemId })
     }
@@ -106,6 +110,7 @@ class NativeMailToolbar @JvmOverloads constructor(
     private var presentedIds = emptySet<Int>()
     private var presentedActionOrder = emptyList<Int>()
     private val titleLabel = label(NativeTypographyRole.TITLE_LARGE)
+    private val trailingLabel = label(NativeTypographyRole.TITLE_MEDIUM).apply { visibility = View.GONE }
     private val subtitleLabel = label(NativeTypographyRole.TITLE_MEDIUM)
     private val folderChevron = NativeDecorativeIconView(context,
         requireNotNull(ContextCompat.getDrawable(context, R.drawable.ic_expand_more)), ui.colors.ink).apply {
@@ -118,6 +123,10 @@ class NativeMailToolbar @JvmOverloads constructor(
         addView(titleLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
         val size = (24f * ui.textDensity.density).roundToInt()
         addView(folderChevron, LinearLayout.LayoutParams(size, size))
+        addView(trailingLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = size / 3
+            marginEnd = size / 2
+        })
     }
     private val heading = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -259,7 +268,10 @@ class NativeMailToolbar @JvmOverloads constructor(
         titleLabel.setTextLayout(softWrap = true)
     }
 
-    fun setHeading(title: CharSequence?, subtitle: CharSequence? = null) {
+    fun setHeading(title: CharSequence?, subtitle: CharSequence? = null, trailing: String? = null) {
+        trailingLabel.setText(trailing.orEmpty())
+        trailingLabel.visibility = if (trailing == null) View.GONE else View.VISIBLE
+        titleRow.layoutParams.width = if (trailing == null) LayoutParams.WRAP_CONTENT else LayoutParams.MATCH_PARENT
         hasCustomHeading = true
         customTitle = title
         customSubtitle = subtitle
@@ -301,13 +313,13 @@ class NativeMailToolbar @JvmOverloads constructor(
     private fun allocatedItems(model: Menu, visible: List<MenuItem>): List<MenuItem> {
         val allocated = if (mailboxActions.isNotEmpty()) {
             // Preserve mailbox or batch command priority and a separate overflow.
-            // At genuinely narrow widths spill the later action first; do not
-            // duplicate inline items in the overflow's retained exclusion set.
             mailboxActions.mapNotNull { id -> visible.firstOrNull { it.itemId == id } }
         } else (model as? MenuBuilder)?.actionItems?.filter { it.isVisible } ?: visible.filter { it.icon != null }
         val eligible = allocated.filter { it.itemId != collapsedHeadingAction && (it.actionView == null || it.actionView is NativeSearchView) }
-        // A hidden or unsupported Search must not consume Sort's only slot.
-        return if (mailboxActions.isEmpty()) eligible else eligible.take(mailboxInlineCapacity.coerceAtLeast(0))
+        if (mailboxActions.isEmpty()) return eligible
+        val slots = mailboxInlineCapacity.coerceAtLeast(0)
+        // In split screen keep the settings end of the mailbox strip. Batch actions retain priority order.
+        return if (trailingSettings != null) eligible.takeLast(slots) else eligible.take(slots)
     }
 
     /** AppCompat may also mutate an existing item before its posted presentation catches up. */
@@ -625,6 +637,8 @@ class NativeMailToolbar @JvmOverloads constructor(
         backdrop.bind(ui.appearance.toolbars, ui.colors)
         publishHeadingInk()
         titleLabel.setTypography(ui.appearance.typography[NativeTypographyRole.TITLE_LARGE], ui.textDensity, ui.fontResolver)
+        trailingLabel.setTypography(ui.appearance.typography[NativeTypographyRole.TITLE_MEDIUM], ui.textDensity, ui.fontResolver)
+        trailingLabel.animateTextColor(ui.colors.muted)
         subtitleLabel.setTypography(ui.appearance.typography[NativeTypographyRole.TITLE_MEDIUM], ui.textDensity, ui.fontResolver)
         folderChevron.setColor(ui.colors.ink)
         titleLabel.animateTextColor(ui.colors.ink)

@@ -1,34 +1,44 @@
 package app.smallthingz.bettermail
 
+import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Base64OutputStream
 import android.view.View
 import android.view.ViewGroup
 import android.view.Choreographer
 import android.view.Gravity
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import smallthingz.ui.common.ToggleRow
-import smallthingz.ui.common.ToggleState
+import androidx.lifecycle.viewModelScope
+import androidx.core.widget.doAfterTextChanged
+import kotlinx.coroutines.flow.first
 import smallthingz.ui.common.CredentialFieldGroup
 import smallthingz.ui.common.CredentialFieldSpec
 import smallthingz.ui.common.CredentialFieldState
 import smallthingz.ui.common.CredentialKeyboard
 import android.widget.*
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import org.json.JSONArray
 import org.json.JSONObject
 import smallthingz.ui.mail.MailComposerFields
 import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextRole
+import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.components.NativeCompactStatusSlot
 import smallthingz.ui.components.NativeOperationStatus
 import smallthingz.ui.email.EmailPageStatus
@@ -51,33 +61,45 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     private var released = false
     private fun current() = !released && ui.editor === this && owner == (model.activeHost to model.activeUser) &&
         (localOwner == null || model.ownsLocalDraft(localOwner))
-    private var warnedSubject = draft.optBoolean("warnedSubject")
     private var uncertain = draft.optBoolean("uncertain")
     private var loading: Job? = null
     private var attachmentOperation = 0L
+    private var closeAfterAttachment = false
+    private var bodyText: String? = draft.label("body")
+    private val feedback = NativeText(ui, ui.palette.pageControls, NativeTextStyle(14f, 20f)).apply {
+        visibility = View.GONE
+        setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4))
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val attachmentProgress = LinearLayout(ui).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+    private val saveStatus = NativeText(ui, ui.palette.pageControls, NativeTextStyle(13f, 18f), NativeTextRole.MUTED).apply {
+        setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4))
+    }
     private val fields = MailComposerFields(ui, ui.controls, "Subject")
     private val subject = fields.subjectEditor
     private val body = ui.field("Message", multiline = true).apply {
-        minLines = 4
+        minLines = 10
+        bindMessageFormatting()
         gravity = android.view.Gravity.TOP or android.view.Gravity.START
     }
     private val recipients = listOf("to" to "To", "cc" to "Cc", "bcc" to "Bcc", "replyTo" to "Reply to")
         .associate { (key, label) -> key to ui.field(label) }
-    private var receipt = ToggleState("Read receipt", draft.optBoolean("receipt"), true)
-    private val toggle = ToggleRow(ui, receipt, ui.controls) { checked -> bindReceipt(checked) }
-    private fun bindReceipt(checked: Boolean, enabled: Boolean = true) {
-        receipt = receipt.copy(checked = checked, enabled = enabled)
-        toggle.bind(receipt, ui.controls)
-    }
+    private var captured = true
+    private val edited get() = !captured || model.draft?.optBoolean("draftEdited") == true
+    private var debounce: Job? = null
+    private var leaving = false
     private var popup: MailSheet? = null
-    private val attachments = draft.optJSONArray("attachments") ?: JSONArray()
+    private val attachments = JSONArray().apply { draft.optJSONArray("attachments")?.objects()?.forEach { put(it) } }
     private val fileRows = ui.column()
     private val column = ui.column()
 
     init {
         draft.put("composeOwner", JSONObject().put("host",owner.first).put("user",owner.second))
         draft.put("localOwner", localOwner ?: JSONObject.NULL)
-        draft.put("localCreateToken", createToken)
+        draft.put("localCreateToken", createToken).put("receipt", true)
         model.draft = draft
         ui.lifecycle.addObserver(this)
         val extra = recipients.filterKeys { it != "to" }
@@ -107,52 +129,42 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             }
         }
         subject.setText(draft.label("subject"))
-        body.setText(draft.label("body"))
+        body.setText(bodyText)
         showFiles()
         column.apply {
             addView(fields.view)
+            addView(feedback)
+            addView(attachmentProgress)
             addView(body)
-            addView(toggle.view)
-            addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
-                bind("Attach file", icon = ui.getDrawable(R.drawable.ic_attachment)) { if (!model.busy.value) ui.pickFile() }
-            })
             addView(fileRows)
+            if (localOwner != null) addView(saveStatus)
         }
-        if (localOwner != null) column.addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
-            bind("Save draft", "Save on this device and sync when available", icon = ui.getDrawable(R.drawable.ic_drafts)) { saveLocal(closeAfter = true) }
-        })
-        ui.showPage("New message", column, action = "Send", submit = { confirm() }, onBack = guardDraft@{
-            if (model.busy.value || model.localDraftBusy.value || loading != null) return@guardDraft
-            if (!hasContent() && localReceipt() == null && !localSaveUncertain()) close()
-            else if (localOwner != null && model.ownsLocalDraft(localOwner)) {
-                popup = MailSheet(ui).setTitle("Save or discard message?")
-                    .setItems(arrayOf("Save draft", "Discard")) { _, choice ->
-                        if (choice == 0) saveLocal(closeAfter = true) else discardLocal()
-                    }.setNegativeButton("Keep editing", null).show()
-            } else popup = MailSheet(ui).setTitle("Discard this message?")
-                .setMessage("This message hasn't been saved locally.")
-                .setNegativeButton("Keep editing", null).setPositiveButton("Discard") { _, _ ->
-                    if (ui.editor === this && !model.busy.value) close()
-                }.show()
-        })
+        subject.doAfterTextChanged { changed() }
+        body.doAfterTextChanged { bodyText = null; changed() }
+        recipients.values.forEach { it.doAfterTextChanged { changed() } }
+        ui.showPage("New message", column, action = "Send", submit = { confirm() }, onBack = ::leave)
         val sender = if (draft.optBoolean("returnUnified")) draft.label("composeFrom")
             else model.outgoing()?.label("from").orEmpty()
         sender.ifBlank { owner.second }.takeIf { it.contains('@') }?.let { ui.toolbar.setHeading("New message", it) }
-        if (model.localDraftBusy.value || model.busy.value && uncertain) enable(false)
+        if (model.localDraftBusy.value && !model.autosaving || model.busy.value && uncertain) enable(false)
+        model.draftAttachment?.takeIf { it.first == createToken }?.let { watchAttachment(it.second) }
     }
 
     private fun snapshot() = JSONObject().apply {
         for ((key, field) in recipients) put(key, field.text.toString())
         put("subject", subject.text.toString())
-        put("body", body.text.toString())
+        put("body", bodyText ?: body.text.toString().also { bodyText = it })
         put("parent", draft.label("parent"))
         put("returnUnified", draft.optBoolean("returnUnified"))
         put("composeFrom", draft.label("composeFrom"))
-        put("receipt", receipt.checked)
-        put("warnedSubject", warnedSubject)
+        put("receipt", true)
+        put("draftEdited", edited)
         put("uncertain", uncertain)
         put("expanded", recipients.getValue("cc").visibility == View.VISIBLE)
-        put("attachments", JSONArray().apply { attachments.objects().forEach { put(it) } })
+        // Freeze the list for the worker. Encoded file payloads are immutable.
+        put("attachments", JSONArray().apply {
+            for (index in 0 until attachments.length()) put(attachments.getJSONObject(index))
+        })
         put("composeOwner", JSONObject().put("host",owner.first).put("user",owner.second))
         put("localOwner", localOwner ?: JSONObject.NULL)
         put("localCreateToken", createToken)
@@ -170,65 +182,107 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         return if (retained?.optString("localCreateToken")==createToken) retained?.optBoolean("localSaveUncertain") == true
             else draft.optBoolean("localSaveUncertain")
     }
-    private fun hasContent() = body.text.isNotEmpty() || subject.text.isNotEmpty() ||
-        attachments.length() != 0 || recipients.values.any { it.text.isNotEmpty() }
+    private fun hasContent() = body.text.isNotBlank() || subject.text.isNotBlank() ||
+        attachments.length() != 0 || recipients.values.any { it.text.isNotBlank() }
 
-    fun retain() { model.draft = snapshot() }
-
-    fun persistOnStop() {
-        if (released || ui.editor !== this || model.localDraftBusy.value) return
-        // Attachment loading is cancelled on rotation; retain all edits and
-        // already owned attachments even when the next file isn't ready.
-        retain()
-        if (!current() || model.busy.value || loading != null) return
-        val owner = localOwner ?: return
-        if (!model.ownsLocalDraft(owner) || localSaveUncertain() || (!hasContent() && localReceipt() == null)) return
-        model.draft?.let { model.persistLocalDraftOnStop(owner, it) }
+    private fun retain(): JSONObject {
+        val fields = snapshot()
+        model.draft = fields
+        captured = true
+        return fields
     }
 
-    private fun saveLocal(closeAfter: Boolean, beforeSend: (() -> Unit)? = null) {
+    private fun autosave(owner: JSONObject): JSONObject {
+        if (captured && model.autosaving) return checkNotNull(model.draft)
+        return retain().also { model.autosaveDraft(owner, it) }
+    }
+
+    private fun changed() {
+        captured = false
+        if (feedback.visibility == View.VISIBLE) feedback.visibility = View.GONE
+        if (saveStatus.text.isNotEmpty()) saveStatus.text = ""
+        debounce?.cancel()
+        if (localOwner == null || leaving) return
+        debounce = ui.lifecycleScope.launch {
+            delay(750)
+            if (!current() || leaving || !hasContent()) return@launch
+            val fields = autosave(localOwner)
+            if (model.autosaving) {
+                saveStatus.text = "Saving draft…"
+                model.localDraftBusy.first { !it }
+            }
+            if (current() && model.draft === fields && !leaving)
+                saveStatus.text = if (!edited) "Draft saved on this device" else ""
+        }
+    }
+
+    fun persistOnStop() {
+        if (released || ui.editor !== this || model.localDraftBusy.value && !model.autosaving) return
+        debounce?.cancel()
+        saveStatus.text = ""
+        if (edited && current() && localOwner != null && hasContent()) autosave(localOwner)
+        else retain()
+    }
+
+    private fun leave() {
+        if (leaving || waitingToSend || model.localDraftBusy.value && !model.autosaving || model.busy.value && uncertain) return
+        if (loading != null) {
+            closeAfterAttachment = true
+            ui.notice("Waiting for the attachment before saving")
+            return
+        }
+        if (!edited) return close()
+        leaving = true
+        debounce?.cancel()
+        enable(false)
+        if (current() && localOwner != null && hasContent()) {
+            saveStatus.text = "Saving draft…"
+            autosave(localOwner)
+        }
+        ui.lifecycleScope.launch {
+            model.localDraftBusy.first { !it }
+            if (!hasContent() && localReceipt() != null) model.busy.first { !it }
+            if (released || ui.editor !== this@Composer) return@launch
+            leaving = false
+            val saved = localReceipt()
+            when {
+                !edited -> close()
+                hasContent() || saved != null && (!current() || localOwner == null) ->
+                    failure("Could not save your draft. Your edits are still here.")
+                saved != null && localOwner != null -> removeLocal(localOwner, saved, sent = false)
+                else -> {
+                    if (localSaveUncertain()) ui.notice("A previous save may have completed. Check Drafts.")
+                    close()
+                }
+            }
+        }
+    }
+
+    private fun saveBeforeSend(submit: () -> Unit) {
         val owner = localOwner ?: return failure("Local drafts unavailable")
         if (!current() || !model.ownsLocalDraft(owner) || model.busy.value || model.localDraftBusy.value || loading != null) return
         val previous = localReceipt()
-        val fields = snapshot()
-        if (beforeSend != null) fields.put("uncertain", true)
-        model.draft = fields
+        val fields = retain().put("uncertain", true)
+        saveStatus.text = "Saving draft…"
         enable(false)
         if (!model.runLocalDraft("draft-save", owner, previous, fields) { outcome ->
             outcome.onSuccess { result ->
                 val saved = result.getJSONObject("draft")
-                if (model.draft === fields) fields.put("localDraft", saved).put("localSaveUncertain",false)
+                if (model.draft === fields) fields.put("localDraft", saved).put("localSaveUncertain", false).put("draftEdited", false)
                 // A rotated composer retains this exact model snapshot. Never
                 // resend or close the replacement activity automatically.
                 if (current()) {
                     uncertain = saved.optBoolean("uncertain")
-                    if (beforeSend != null) beforeSend()
-                    else if (closeAfter) {
-                        close()
-                        ui.notice(if (result.optString("durability") == "platform-limited")
-                            "Draft saved locally. Power loss may erase it." else "Draft saved on this device")
-                    } else enable()
+                    saveStatus.text = "Sending…"
+                    submit()
                 }
             }.onFailure { error ->
                 if (previous == null && model.draft === fields) fields.put("localSaveUncertain",true)
-                if (current()) failure(if (previous==null) "Local draft save unconfirmed. Check Recover drafts in account settings before discarding." else
+                if (current()) failure(if (previous==null) "Local draft save unconfirmed. Check Drafts before discarding." else
                     error.message ?: "Local draft could not be saved")
                 else if (model.draft === fields) model.events.trySend(JSONObject().put("error","Local draft could not be saved"))
             }
         }) enable()
-    }
-
-    private fun discardLocal() {
-        val receipt = localReceipt()
-        if (receipt == null) {
-            if (localSaveUncertain()) popup = MailSheet(ui).setTitle("Close editor?")
-                .setMessage("A previous save may have completed. Closing does not remove an unconfirmed local draft. Check Recover drafts in account settings.")
-                .setNegativeButton("Keep editing",null).setPositiveButton("Close") { _, _ -> if(current())close() }.show()
-            else close()
-            return
-        }
-        val owner = localOwner ?: return failure("Local draft account changed")
-        if (loading == null) removeLocal(owner, receipt, sent = false)
     }
 
     fun completeSend() {
@@ -243,7 +297,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         val fields = snapshot()
         model.draft = fields
         enable(false)
-        if (!model.runLocalDraft("draft-delete", owner, receipt) { outcome ->
+        if (!model.runLocalDraft("draft-delete", owner, receipt, sent = sent) { outcome ->
             val remove = outcome.isSuccess || sent
             val message = when {
                 outcome.isSuccess && sent -> "Accepted by SMTP server"
@@ -271,109 +325,166 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             fileRows.addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
                 bind(file.getString("name"), value = if(file.optString("kind")=="rfc822")
                     "Original message · Remove" else "Remove") {
-                    if (!model.busy.value) { attachments.remove(index); showFiles() }
+                    if (current() && !model.busy.value && attachments.opt(index) === file) {
+                        attachments.remove(index)
+                        showFiles()
+                        changed()
+                    }
                 }
             })
         }
     }
 
     fun attach(uri: Uri) {
-        if (model.busy.value || loading != null || !current()) return
+        if (leaving || model.busy.value || !current() || !column.isEnabled) return
+        if (loading != null) return ui.notice("Finish the current attachment first")
         if (attachments.length() >= 16) return failure("Attach up to 16 files")
         val limit = 12 * 1024 * 1024 - attachments.objects().sumOf { it.optInt("size") }
+        val resolver = ui.applicationContext.contentResolver
+        val read = model.viewModelScope.async { readAttachment(resolver, uri, limit) }
+        model.draftAttachment = createToken to read
+        watchAttachment(read)
+    }
+
+    private fun watchAttachment(read: Deferred<JSONObject?>) {
         val operationId = ++attachmentOperation
-        enable(false)
-        loading = ui.lifecycleScope.launch {
-            val job = coroutineContext[Job]
+        val task = ui.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val job = coroutineContext[Job]!!
+            var status: NativeCompactStatusSlot? = null
             val progress = launch {
-                delay(300)
+                delay(250)
                 if (current() && loading === job) {
-                    val status = NativeCompactStatusSlot(ui, ui.palette, AndroidUiFrameClock(Choreographer.getInstance()),
+                    val slot = NativeCompactStatusSlot(ui, ui.palette, AndroidUiFrameClock(Choreographer.getInstance()),
                         ui.lifecycleScope, { readCachedAnimatorDurationScale(ui) })
-                    status.bind(EmailPageStatus.attachmentLoading(operationId), ui.palette)
-                    val body = ui.column().apply {
-                        gravity = Gravity.CENTER_HORIZONTAL
-                        addView(status, -2, -2)
-                    }
-                    popup = MailSheet(ui).setTitle("Attachment").setView(body)
-                        .setOnDismissListener {
-                            status.bind(NativeOperationStatus.Idle, ui.palette)
-                            if (loading === job) cancelAttachment()
-                        }.setNegativeButton("Cancel", null).show()
+                    status = slot
+                    slot.bind(EmailPageStatus.attachmentLoading(operationId), ui.palette)
+                    attachmentProgress.addView(slot, LinearLayout.LayoutParams(0, -2, 1f))
+                    attachmentProgress.addView(NativeText(ui, ui.palette.settingsControls, role = NativeTextRole.ACCENT).apply {
+                        text = "Cancel"
+                        gravity = Gravity.CENTER
+                        minimumHeight = ui.dp(48)
+                        setPadding(ui.dp(12), 0, ui.dp(12), 0)
+                        setOnClickListener {
+                            if (loading === job && model.draftAttachment?.second === read) {
+                                model.draftAttachment = null
+                                read.cancel()
+                                job.cancel()
+                                finishAttachment()
+                            }
+                        }
+                    })
+                    attachmentProgress.visibility = View.VISIBLE
                 }
             }
-            val part = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = ui.contentResolver
-                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "attachment"
-                    val bytes = requireNotNull(resolver.openInputStream(uri)).use { source ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(32768)
-                        while (true) {
-                            ensureActive()
-                            val n = source.read(buffer)
-                            if (n < 0) break
-                            require(n > 0 && output.size() + n <= limit)
-                            output.write(buffer, 0, n)
-                        }
-                        output.toByteArray()
-                    }
-                    JSONObject().put("name", name).put("type", resolver.getType(uri).orEmpty())
-                        .put("size", bytes.size).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                }.getOrNull()
+            val part = try {
+                // During recreation the replacement editor is assigned after init.
+                if (ui.editor !== this@Composer) yield()
+                read.await()
+            } finally {
+                progress.cancel()
+                status?.bind(NativeOperationStatus.Idle, ui.palette)
             }
-            progress.cancel()
-            loading = null
-            popup?.dismiss()
-            if (ui.editor !== this@Composer) return@launch
-            enable()
-            if (!current()) return@launch
-            if (part == null) failure("Cannot attach file. Total limit is 12 MiB.")
-            else { attachments.put(part); showFiles() }
+            if (loading !== job || released || ui.editor !== this@Composer || model.draftAttachment?.second !== read) return@launch
+            model.draftAttachment = null
+            if (part == null || !current()) {
+                closeAfterAttachment = false
+                failure(if (part == null) "Cannot attach file. Total limit is 12 MiB." else "The sending account changed.")
+            } else {
+                attachments.put(part)
+                showFiles()
+                changed()
+                if (!ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) persistOnStop()
+            }
+            finishAttachment()
         }
+        loading = task
+        task.start()
     }
 
-    private fun cancelAttachment() {
-        val pending = loading ?: return
+    private fun finishAttachment() {
         loading = null
-        pending.cancel()
-        if (current()) enable()
+        attachmentProgress.visibility = View.GONE
+        attachmentProgress.removeAllViews()
+        if (closeAfterAttachment) {
+            closeAfterAttachment = false
+            leave()
+        }
     }
 
-    private fun confirm(retry: Boolean = false) {
-        if (model.busy.value || model.localDraftBusy.value || loading != null) return
-        if (!current()) return failure("The sending account changed. Reopen the composer.")
-        if (localReceipt() == null && localSaveUncertain())
-            return failure("Local draft save unconfirmed. Save again or check Recover drafts in account settings before sending.")
-        if (subject.text.isBlank() && !warnedSubject) {
-            warnedSubject = true
-            popup = MailSheet(ui).setMessage("Continue without a subject?")
-                .setNegativeButton("Edit subject") { _, _ -> subject.requestFocus() }
-                .setPositiveButton("Continue") { _, _ -> confirm() }.show()
-            return
+    private var waitingToSend = false
+
+    private fun afterAutosave(action: () -> Unit) {
+        if (waitingToSend || leaving || model.busy.value || loading != null) return
+        if (!model.localDraftBusy.value) return action()
+        if (!model.autosaving) return
+        waitingToSend = true
+        enable(false)
+        ui.lifecycleScope.launch {
+            model.localDraftBusy.first { !it }
+            waitingToSend = false
+            if (released || ui.editor !== this@Composer || leaving) return@launch
+            enable()
+            if (current() && !model.busy.value) action()
         }
+    }
+
+    private fun confirm() {
+        if (leaving || waitingToSend || popup != null || model.busy.value ||
+            model.localDraftBusy.value && !model.autosaving) return
+        if (loading != null) return ui.notice("Wait for the attachment or cancel it before sending")
+        if (!current()) return failure("The sending account changed. Reopen the composer.")
         if (listOf("to", "cc", "bcc").all { recipients.getValue(it).text.isBlank() }) {
             recipients.getValue("to").requestFocus()
             return failure("Add a recipient before sending.")
         }
-        uncertain = uncertain || localReceipt()?.optBoolean("uncertain") == true
-        if (uncertain && !retry) {
-            popup = MailSheet(ui).setTitle("Send another copy?")
-                .setMessage("The previous attempt may have succeeded. Check Sent before trying again.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Continue") { _, _ ->
-                    confirm(retry = true)
-                }.show()
-            return
-        }
+        if (localReceipt() == null && localSaveUncertain())
+            return failure("Local draft save unconfirmed. Check Drafts before sending.")
+        feedback.visibility = View.GONE
         val signed = model.page.value.label("signedIn")
         val saved = model.outgoing()
-        val builder = MailSheet(ui).setTitle("Send message").setNegativeButton("Cancel", null)
+        val sender = signed.ifEmpty { saved?.label("from").orEmpty() }
+        val emptySubject = subject.text.isBlank()
+        uncertain = uncertain || localReceipt()?.optBoolean("uncertain") == true
+        val retry = uncertain
         val login = saved ?: JSONObject()
+        fun send() {
+            afterAutosave {
+                if (!current()) return@afterAutosave
+                if (!retry && (uncertain || localReceipt()?.optBoolean("uncertain") == true)) {
+                    failure("Delivery uncertain. Check Sent before sending again.")
+                    return@afterAutosave
+                }
+                if (localReceipt() == null && localSaveUncertain()) {
+                    failure("Local draft save unconfirmed. Check Drafts before sending.")
+                    return@afterAutosave
+                }
+                debounce?.cancel()
+                val submit = {
+                    uncertain = true
+                    enable(false)
+                    retain()
+                    model.send("submit", login, changes = model.draft)
+                }
+                if (localOwner != null) saveBeforeSend(submit)
+                else submit()
+            }
+        }
+        val needsLogin = signed.isEmpty() && saved == null
+        if (!retry && !emptySubject && !needsLogin) return send()
+        val title = when {
+            retry -> "Send another copy?"
+            emptySubject -> "Send without a subject?"
+            else -> "Send message"
+        }
+        val review = buildList {
+            if (retry) add("The previous attempt may have succeeded. Check Sent before sending again.")
+            if (retry && emptySubject) add("This message has no subject.")
+            if (sender.isNotBlank()) add("From $sender")
+        }
+        val builder = MailSheet(ui).setTitle(title).setMessage(review.joinToString("\n\n"))
+            .setNegativeButton("Cancel", null)
         var group: CredentialFieldGroup<Login>? = null
-        if (signed.isNotEmpty() || saved != null) {
-            builder.setMessage("Send from " + signed.ifEmpty { saved?.label("from").orEmpty() } + "?")
-        } else {
+        if (needsLogin) {
             val specs = Login.entries.map {
                 CredentialFieldSpec(it, it.label, if (it == Login.PASSWORD) CredentialKeyboard.PASSWORD else CredentialKeyboard.TEXT)
             }
@@ -382,22 +493,10 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             credentials.bind(Login.entries.map { CredentialFieldState(it, "") })
             builder.setView(ui.withLocalMailAccess(credentials.view))
         }
-        popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
-            if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {
-                if (localReceipt() == null && localSaveUncertain()) {
-                    failure("Local draft save unconfirmed. Save again or check Recover drafts in account settings before sending.")
-                    return@setPositiveButton
-                }
-                val submit = {
-                    uncertain = true
-                    enable(false)
-                    retain()
-                    model.send("submit", login, changes = model.draft)
-                }
-                if (localReceipt() != null) saveLocal(closeAfter = false, beforeSend = submit)
-                else submit()
-            }
-        }.show()
+        popup = builder.setOnDismissListener { group?.close(); popup = null }
+            .setPositiveButton(if (retry) "Send again" else "Send") { _, _ ->
+                send()
+            }.show()
     }
 
     fun enable(enabled: Boolean = true) {
@@ -405,16 +504,23 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             view.isEnabled = enabled
             if (view is ViewGroup) for (i in 0 until view.childCount) bind(view.getChildAt(i))
         }
-        if (enabled && (loading != null || model.localDraftBusy.value || !current())) return
+        if (enabled && (released || ui.editor !== this || leaving || waitingToSend ||
+            model.localDraftBusy.value && !model.autosaving || model.busy.value && uncertain)) return
         if (enabled) uncertain = uncertain || localReceipt()?.optBoolean("uncertain") == true
         bind(column)
-        bindReceipt(receipt.checked, enabled)
     }
 
     fun failure(message: String) {
         enable()
         if (message.startsWith("Delivery uncertain")) uncertain = true
-        popup = MailSheet(ui).setMessage(message).setPositiveButton("OK", null).show()
+        saveStatus.text = ""
+        feedback.setTextColor(ui.palette.error)
+        feedback.text = message
+        feedback.visibility = View.VISIBLE
+        feedback.post {
+            if (current() && feedback.isShown) feedback.requestRectangleOnScreen(
+                android.graphics.Rect(0, 0, feedback.width, feedback.height))
+        }
     }
 
     fun close() {
@@ -422,8 +528,13 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         // only releases the view and deliberately does not retire it.
         if (model.draft?.optString("localCreateToken") == createToken)
             model.draft?.remove("localCreateToken")
+        model.draftAttachment?.takeIf { it.first == createToken }?.let {
+            model.draftAttachment = null
+            it.second.cancel()
+        }
         draft.remove("localCreateToken")
         model.draft = null
+        model.flushDraftMirror()
         ui.editor = null
         release()
         if (draft.optBoolean("returnUnified")) model.finishUnifiedCompose()
@@ -438,6 +549,36 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         loading?.cancel()
         loading = null
         popup?.dismiss()
-        toggle.close()
+        debounce?.cancel()
     }
 }
+
+private suspend fun readAttachment(resolver: ContentResolver, uri: Uri, limit: Int): JSONObject? = try {
+    val job = kotlinx.coroutines.currentCoroutineContext()
+    runInterruptible(Dispatchers.IO) {
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." && it.toByteArray().size <= 255 &&
+                it.none { c -> c.isISOControl() || c in "/\\\u061c\u200e\u200f" || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' }
+            } ?: "attachment"
+        val data = java.io.ByteArrayOutputStream()
+        var size = 0
+        requireNotNull(resolver.openInputStream(uri)).use { source ->
+            Base64OutputStream(data, Base64.NO_WRAP).use { encoded ->
+                val buffer = ByteArray(32768)
+                while (true) {
+                    job.ensureActive()
+                    val n = source.read(buffer)
+                    if (n < 0) break
+                    require(n > 0 && size + n <= limit)
+                    encoded.write(buffer, 0, n)
+                    size += n
+                }
+            }
+        }
+        val mime = resolver.getType(uri)?.takeIf { it.toByteArray().size <= 127 && it.none { c -> c.isISOControl() } }
+        JSONObject().put("name", name).put("type", mime.orEmpty())
+            .put("size", size).put("data", data.toString("US-ASCII"))
+    }
+} catch (cancelled: CancellationException) { throw cancelled }
+catch (_: Exception) { null }

@@ -37,7 +37,8 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
     }
 
     private var ui = context.reverbUiEnvironment()
-    private val editor = NativeTextField(context, ui.colors.pageControls, editorStyle())
+    private val editorPalette get() = ui.colors.pageControls.copy(selection = ui.colors.mailSelection)
+    private val editor = NativeTextField(context, editorPalette, editorStyle())
     private val leadingGlyph = ContextCompat.getDrawable(
         context, androidx.appcompat.R.drawable.abc_ic_search_api_material,
     )?.mutate()
@@ -275,7 +276,7 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
     fun rebindEnvironment() {
         ui = context.reverbUiEnvironment()
         editor.applyStyle(editorStyle())
-        editor.applyPalette(ui.colors.pageControls)
+        editor.applyPalette(editorPalette)
         bindUnderline()
         leadingGlyph?.apply {
             val size = dp(20f)

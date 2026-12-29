@@ -3,7 +3,11 @@ package smallthingz.ui.email
 import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.widget.TextView
 import android.view.View
 import android.view.ViewGroup
 import org.junit.Assert.*
@@ -28,6 +32,72 @@ class MessageRowHeaderWidthHostTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun retainedNativeMessageHeaderKeepsLogicalDateAndBoundedGutters() =
         exercise(listOf(360, 160, 100, 60, 360))
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun recycledPreviewPaintsBothLinesAtLargeFontAndMirrorsItsActionTargets() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val flags = activity.applicationInfo.flags
+        try {
+            activity.applicationInfo.flags = flags or ApplicationInfo.FLAG_SUPPORTS_RTL
+            for (rtl in listOf(false, true)) {
+                val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
+                    fontScale = 1.6f
+                    setLayoutDirection(if (rtl) Locale("ar") else Locale.ENGLISH)
+                })
+                val row = NativeMessageItemView(context, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
+                    onOpen = {}, onSelect = {}, onStar = {}, onSeen = {}, previewLines = 2)
+                row.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                activity.setContentView(row)
+                val preview = row.findViewById<TextView>(R.id.message_list_preview)
+                val avatar = row.findViewById<View>(R.id.message_list_avatar)
+                val star = row.findViewById<View>(R.id.message_list_star)
+                val message = NativeMessageItemView.Message(0, "Subject", "Sender", "", "", false, false)
+                fun bind(lines: Int) {
+                    val sample = when (lines) { 0 -> ""; 1 -> "Hi"; else -> "Visible preview words ".repeat(12) }
+                    row.bind(message.copy(preview = sample, star = lines == 2, answered = lines == 2), lines == 1, "12:30")
+                    val width = (320 * context.resources.displayMetrics.density).toInt()
+                    row.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    row.layout(0, 0, width, row.measuredHeight)
+                    assertEquals(if (rtl) width - avatar.width else 0, avatar.left)
+                    assertEquals(if (rtl) 0 else width - star.width, star.left)
+                    assertEquals(lines == 1, avatar.isSelected)
+                    assertEquals(lines == 2, star.isSelected)
+                    assertEquals(lines == 2, row.findViewById<View>(R.id.message_list_status).isShown)
+                    assertEquals(lines > 0, preview.isShown)
+                    if (lines == 0) return
+                    assertEquals(lines, preview.lineCount)
+                    val bounds = Rect(0, 0, preview.width, preview.height)
+                    row.offsetDescendantRectToMyCoords(preview, bounds)
+                    assertTrue(Rect(0, 0, width, row.height).contains(bounds))
+                    val bitmap = Bitmap.createBitmap(preview.width, preview.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        preview.draw(Canvas(bitmap))
+                        val layout = preview.layout
+                        val top = preview.baseline - layout.getLineBaseline(0)
+                        repeat(lines) { line ->
+                            val start = maxOf(0, top + layout.getLineTop(line))
+                            val end = minOf(preview.height, top + layout.getLineBottom(line))
+                            assertTrue("No preview ink on line $line, rtl=$rtl", (start until end).any { y ->
+                                (0 until bitmap.width).any { x -> Color.alpha(bitmap.getPixel(x, y)) != 0 }
+                            })
+                        }
+                    } finally { bitmap.recycle() }
+                }
+                bind(2)
+                val tall = row.height
+                bind(1)
+                assertTrue(row.height < tall)
+                bind(0)
+                bind(2)
+                assertEquals(tall, row.height)
+            }
+        } finally {
+            activity.applicationInfo.flags = flags
+            controller.pause().stop().destroy()
+        }
+    }
 
     private fun exercise(widths: List<Int>) {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()

@@ -5,6 +5,8 @@ import android.graphics.Rect
 import android.view.MenuItem
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.core.view.doOnNextLayout
 import androidx.core.view.children
 import androidx.core.view.isVisible
 import smallthingz.ui.components.NativeGroupLayout
@@ -40,6 +42,10 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
     private val rows = mutableListOf<NativeSettingsRow>()
     private var item: MenuItem? = null
     private var active = false
+    private var original = emptyList<View>()
+    private var previousFocus: View? = null
+    private var offset = 0
+    private var session = 0
 
     fun add(title: String, detail: String? = null, action: () -> Unit) {
         entries += Result(title, detail, open = action)
@@ -66,15 +72,36 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
     fun collapse() = active && item?.collapseActionView() == true
 
     override fun onMenuItemActionExpand(item: MenuItem): Boolean {
+        if (this.item !== item || !body.isAttachedToWindow || active) return false
         active = true
-        body.children.forEach { it.isVisible = false }
+        session++
+        previousFocus = ui.currentFocus
+        val scroll = body.parent as? ScrollView
+        offset = scroll?.scrollY ?: 0
+        scroll?.scrollTo(0, 0)
+        original = body.children.filter { it.isVisible }.toList()
+        original.forEach { it.isVisible = false }
         refresh()
         return true
     }
 
     override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
+        if (this.item !== item || !active) return true
         active = false
-        body.children.forEach { it.isVisible = it !== group && it !== empty }
+        group.isVisible = false
+        empty.isVisible = false
+        original.forEach { it.isVisible = true }
+        original = emptyList()
+        val owner = session
+        val focus = previousFocus
+        previousFocus = null
+        // The results may have shrunk the scroll range to zero. Restore after remeasurement.
+        (body.parent as? ScrollView)?.doOnNextLayout { scroll ->
+            if (session == owner && this.item === item && !active && body.isShown) {
+                focus?.takeIf { it.isShown }?.requestFocus()
+                scroll.scrollTo(0, offset)
+            }
+        }
         return true
     }
 
@@ -107,10 +134,17 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
                 group.addRow(it, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = index > 0 })
             }
             row.bind(result.title, result.detail, onClick = {
-                if (active && body.isAttachedToWindow) {
+                if (active && row.isShown && rows.getOrNull(index) === row && editor.query.toString().trim() == query) {
                     if (query.isEmpty()) result.open()
                     else if (collapse()) {
-                        result.activate(query, history::remember)
+                        val owner = session
+                        // Let the settings list regain its position before revealing a row or leaving it.
+                        body.doOnNextLayout {
+                            body.post {
+                                if (session == owner && !active && body.isShown)
+                                    result.activate(query, history::remember)
+                            }
+                        }
                     }
                 }
             })
@@ -120,7 +154,9 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
     }
 
     override fun close() {
+        session++
         active = false
+        previousFocus = null
         editor.setOnQueryTextListener(null)
         item?.setOnActionExpandListener(null)
         item = null

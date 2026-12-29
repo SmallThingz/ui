@@ -22,7 +22,7 @@ internal data class MailPresentation(val rows: MailRowPresentation, val fontPerc
 internal class MailSettings(context: Context) {
     private val store = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
     val lines get() = if (store.getInt("lines", 2) == 3) 3 else 2
-    val previewLines get() = lines - 2
+    val previewLines get() = lines
     val senderAboveSubject get() = true
     val pageOrder get() = MailPageOrder.entries.getOrElse(store.getInt("pageOrder", 0)) { MailPageOrder.Server }
     val left get() = store.getInt("left", if (store.getBoolean("swipe", true)) 4 else 0).coerceIn(0, 4)
@@ -92,7 +92,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
             val drawable = getDrawable(icon)
             lateinit var row: NativeSettingsRow
             fun pick(): Unit = open {
-                choose(title, choices) { index ->
+                choose(title, choices, row, choices.indexOf(row.valueView.text.toString())) { index ->
                     if (body.isAttachedToWindow) {
                         save(index)
                         row.bind(title, icon = drawable, value = choices[index], onClick = ::pick)
@@ -106,8 +106,8 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         choice("Message text size", R.drawable.ic_format_size, "${prefs.fontPercent}%", sizes.map { "$it%" }) {
             prefs.set("font", sizes[it])
         }
-        val layouts = listOf("2 lines", "3 lines with preview")
-        choice("Message list", R.drawable.ic_description, layouts[prefs.lines - 2], layouts) {
+        val layouts = listOf("2 lines", "3 lines")
+        choice("Message preview", R.drawable.ic_description, layouts[prefs.lines - 2], layouts) {
             prefs.set("lines", it + 2)
         }
         val senders = listOf("Email addresses", "Names")
@@ -117,16 +117,17 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         val actions = listOf("None", "Mark read or unread", "Select", "Add or remove star", "Move to Trash")
         choice("Swipe left", R.drawable.ic_swipe_left, actions[prefs.left], actions) { prefs.set("left", it) }
         choice("Swipe right", R.drawable.ic_swipe_right, actions[prefs.right], actions) { prefs.set("right", it) }
-        fun destination(title: String, icon: Drawable?, action: () -> Unit) {
-            general.row(title, icon = icon) { open(action) }
+        fun destination(title: String, icon: Drawable?, section: SettingsSection = general, action: () -> Unit) {
+            section.row(title, icon = icon) { open(action) }
             search?.add(title) { open(action) }
         }
         destination("Connections", glyph(Glyph.Devices)) { connections() }
         if (android.os.Build.VERSION.SDK_INT >= 37)
             destination("Local network mail access", getDrawable(R.drawable.ic_wifi)) { requestLocalMailPermission() }
         destination("Storage", getDrawable(R.drawable.ic_storage)) { storageSettings() }
-        destination("Backup", getDrawable(R.drawable.ic_backup)) {
-            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore")) {
+        lateinit var backup: NativeSettingsRow
+        backup = general.row("Backup", icon = getDrawable(R.drawable.ic_backup)) {
+            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore"), backup) {
                 when (it) {
                     0 -> exportCredentials()
                     1 -> encryptedCredentials()
@@ -134,29 +135,35 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
                 }
             }
         }
+        search?.add("Backup") { backup.revealSetting() }
         val labels = model.accounts.value.toList()
-        if (labels.isNotEmpty()) {
-            body.addView(NativeText(this, colors.pageControls, NativeTextStyle(16f, 22f, 500)).apply {
-                text = "Accounts"
-                isAccessibilityHeading = true
-                setPadding(0, dp(spacing.bodyGapDp), 0, dp(spacing.stackedGapDp))
-            }, -1, -2)
-            val accounts = group()
-            labels.forEachIndexed { index, label ->
-                val user = label.substringBeforeLast(" · ")
-                val host = label.substringAfterLast(" · ")
-                val openAccount: () -> Unit = {
-                    open {
-                        if (model.accounts.value == labels) {
-                            model.settingsIndex = index
-                            serverSettings()
-                        }
+        body.addView(NativeText(this, colors.pageControls, NativeTextStyle(16f, 22f, 500)).apply {
+            text = "Accounts"
+            isAccessibilityHeading = true
+            setPadding(0, dp(spacing.bodyGapDp), 0, dp(spacing.stackedGapDp))
+        }, -1, -2)
+        val accounts = group()
+        destination("Add account", getDrawable(MailUi.drawable.ic_person_add), accounts) {
+            addAccount(fromSettings = true)
+        }
+        labels.forEachIndexed { index, label ->
+            val user = label.substringBeforeLast(" · ")
+            val host = label.substringAfterLast(" · ")
+            val owner = model.settingsOwnerAt(index)
+            val openAccount: () -> Unit = {
+                open {
+                    if (model.selectSettingsAccount(owner)) serverSettings()
+                    else {
+                        settings()
+                        notice("Accounts changed. List refreshed.")
                     }
                 }
-                accounts.row(user, host, icon = getDrawable(R.drawable.ic_person), onClick = openAccount)
-                    .setAccessory(accountAvatarView(label, true))
-                search?.addAccount(user, host, openAccount)
             }
+            val alias = accountAlias(label)
+            val detail = if (alias == null) host else label
+            accounts.row(alias ?: user, detail, icon = getDrawable(R.drawable.ic_person), onClick = openAccount)
+                .setAccessory(accountAvatarView(label, true))
+            search?.addAccount(alias ?: user, detail, openAccount)
         }
     }
     val route = if (home) "settings" else "connections"

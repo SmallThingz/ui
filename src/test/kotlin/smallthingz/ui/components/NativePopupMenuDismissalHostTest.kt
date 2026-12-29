@@ -10,6 +10,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -31,6 +33,67 @@ import smallthingz.ui.unit.Density
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativePopupMenuDismissalHostTest {
+    @Test fun predictiveBackCancelsThenCommitsFromThePaintedPose() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
+        val activity = controller.get()
+        try {
+            val host = FrameLayout(activity)
+            val anchor = View(activity)
+            activity.setContentView(host)
+            host.addView(anchor, FrameLayout.LayoutParams(180, 48))
+            NativeModalWindowRuntime(activity).use { runtime ->
+                var requests = 0
+                val icons = object : NativeMenuIcons<Int> {
+                    override val check = 0
+                    override fun create(context: Context, icon: Int, color: Int) = View(context)
+                    override fun bind(view: View, icon: Int, color: Int) = Unit
+                }
+                lateinit var menu: NativePopupMenu<Int>
+                menu = NativePopupMenu(anchor, Density(1f), NativeTypography.Default, createFontFamilyResolver(activity),
+                    NativeColorScheme.fallback(false), NativeVerticalScrollState(), runtime.frames, runtime.scope, icons,
+                    onDismissRequest = { requests++; menu.expanded(false) }, onTerminal = { menu.close() })
+                menu.use {
+                    menu.bindActions(listOf(NativeMenuAction("Rename", 0) { error("Back activated a row") }))
+                    controller.windowFocusChanged(true)
+                    host.addView(menu, FrameLayout.LayoutParams(-2, -2))
+                    val panel = menu.getChildAt(0) as NativeAnchoredMenuPanel
+                    val back = menu.javaClass.getDeclaredField("back").apply { isAccessible = true }
+                        .get(menu) as OnBackAnimationCallback
+                    fun event(progress: Float) = BackEvent(0f, 0f, progress, BackEvent.EDGE_LEFT)
+                    try {
+                        menu.expanded(true)
+                        panel.advanceMotion(0L, true, 0f)
+                        back.onBackStarted(event(0f))
+                        back.onBackProgressed(event(.5f))
+                        panel.advanceMotion(100_000_000L, true, 1f)
+                        assertEquals(.5f, panel.alpha, .001f)
+                        assertEquals(.9f, panel.scaleX, .001f)
+                        back.onBackCancelled()
+                        assertEquals(0, requests)
+                        assertEquals(.5f, panel.alpha, .001f)
+                        panel.advanceMotion(200_000_000L, true, 0f)
+                        assertEquals(1f, panel.alpha, 0f)
+                        assertEquals(1f, panel.scaleX, 0f)
+
+                        back.onBackStarted(event(0f))
+                        back.onBackProgressed(event(.75f))
+                        back.onBackInvoked()
+                        panel.advanceMotion(300_000_000L, true, 1f)
+                        assertEquals(.25f, panel.alpha, .001f)
+                        assertEquals(1, requests)
+                        menu.expanded(true)
+                        back.onBackInvoked()
+                        assertEquals("Retired callback cannot dismiss a reopened menu", 1, requests)
+                    } finally {
+                        host.removeView(menu)
+                    }
+                }
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun outgoingRowRejectsActivationAndReopenedRowAcceptsOnce() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
         val activity = controller.get()

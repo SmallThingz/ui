@@ -28,13 +28,14 @@ internal fun JSONObject.recipientSummary(account: String): String {
 }
 
 internal fun MainActivity.messageDetails(page: JSONObject) {
-    val envelope = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
+    if (model.page.value !== page || !model.reading) return
+    val envelope = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected", -1)) ?: return
     val recipe = controls.uiAppearance.groupSurfaces.settingsGroup
     val content = recipe.create(this)
     recipe.bind(content, palette)
-    fun item(title: String, detail: String, icon: Glyph, action: (() -> Unit)? = null) {
+    fun item(title: String, detail: String, icon: Glyph, action: ((NativeSettingsRow) -> Unit)? = null) {
         val row = NativeSettingsRow(this, palette.settingsControls)
-        row.bind(title, detail, glyph(icon), onClick = action)
+        row.bind(title, detail, glyph(icon), onClick = action?.let { open -> { open(row) } })
         content.addRow(row, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = content.pointerContent.childCount > 0 })
     }
     val time = envelope.optLong("date", -1L)
@@ -42,7 +43,6 @@ internal fun MainActivity.messageDetails(page: JSONObject) {
         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_WEEKDAY), Glyph.Info)
     val folder = page.optJSONArray("folders")?.optJSONObject(page.optInt("folder", -1))?.label("name")
     if (!folder.isNullOrBlank()) item(folder, model.activeUser, Glyph.Folder)
-    val sheet = MailSheet(this).setTitle("Message details").setView(content)
     for ((role, label) in roles) {
         val people = page.people(role).ifEmpty {
             if (role == "from") listOf(JSONObject().put("address", envelope.label("address")).put("name", envelope.label("sender")))
@@ -55,13 +55,12 @@ internal fun MainActivity.messageDetails(page: JSONObject) {
             if (display.isBlank()) continue
             val me = address.isNotBlank() && address.equals(model.activeUser, true)
             item(if (me) "$label · me" else label, display, Glyph.ContentCopy,
-                if (address.isBlank()) null else ({
-                    sheet.dismiss()
-                    choose(address, listOf("Copy address", "New message", "Add to contacts")) { index ->
+                if (address.isBlank()) null else ({ row ->
+                    choose(address, listOf("Copy address", "New message", "Add to contacts"), row) { index ->
+                        if (model.page.value !== page || !row.isAttachedToWindow) return@choose
                         when (index) {
                             0 -> getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Email", address))
-                            1 -> if (model.page.value === page && !model.busy.value)
-                                editor = Composer(this, JSONObject().put("to", address))
+                            1 -> editor = Composer(this, JSONObject().put("to", address))
                             2 -> runCatching {
                                 startActivity(Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI)
                                     .putExtra(ContactsContract.Intents.Insert.EMAIL, address)
@@ -72,5 +71,5 @@ internal fun MainActivity.messageDetails(page: JSONObject) {
                 }))
         }
     }
-    sheet.show()
+    showPage("Message details", content, "message-details", message = page)
 }

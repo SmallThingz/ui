@@ -47,6 +47,19 @@ internal class MailDestinations(page: JSONObject, entries: List<JSONObject>) {
     }
 }
 
+/** Capture the displayed order before publishing a removal. The list can
+ * re-render synchronously and lose the reader's anchor during transfer(). */
+internal class TransferReader(val source: JSONObject, private val visible: List<JSONObject>, val current: JSONObject) {
+    fun next(hidden: Set<Pair<Int, String>>): JSONObject? {
+        val anchor = visible.indexOf(current)
+        if (anchor < 0) return null
+        fun available(row: JSONObject) = (row.optInt("accountIndex", -1) to row.optString("key")) !in hidden
+        for (i in anchor..visible.lastIndex) if (available(visible[i])) return visible[i]
+        for (i in anchor - 1 downTo 0) if (available(visible[i])) return visible[i]
+        return null
+    }
+}
+
 internal class MailActions(
     private val ui: MainActivity,
     private val page: JSONObject,
@@ -55,20 +68,13 @@ internal class MailActions(
     val destinations by lazy { MailDestinations(page, entries) }
 
     fun batch(operation: String, keys: Map<Int, String>? = null, label: String? = null) {
-        val undo = ui.model.transfer(page, entries, operation, keys)
+        val reader = if (operation == "trash" && ui.model.reading) ui.captureTransferReader() else null
+        val undo = ui.model.transfer(page, entries, operation, keys, keepReader = reader != null)
             ?: return ui.notice("Message or folder changed. Select the messages again.")
         if (operation == "move" || operation == "trash") {
-            ui.afterTransfer()
+            ui.afterTransfer(reader)
             ui.notice(if (label == null) "Moving messages" else "Moving to $label", undo)
         }
-    }
-
-    fun markPageRead() {
-        val count = entries.size
-        MailSheet(ui).setTitle("Mark as read?")
-            .setMessage(if (count == 1) "One unread message on this page." else "$count unread messages on this page.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Mark read") { _, _ -> batch("read") }.show()
     }
 
     fun move(copy: Boolean = false) {

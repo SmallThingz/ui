@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.activity.BackEventCompat
 import androidx.annotation.RequiresApi
 import smallthingz.ui.text.NativeTypography
 import smallthingz.ui.text.TextStyle
@@ -290,9 +291,16 @@ class NativePopupMenu<I> private constructor(
     private fun registerBack() {
         if (Build.VERSION.SDK_INT < 33 || !acceptsInput || back != null) return
         val generation = inputGeneration
-        back = MenuBackApi33.register(this) {
-            if (acceptsInput && inputGeneration == generation) onDismissRequest()
-        }
+        fun current() = acceptsInput && inputGeneration == generation && back != null
+        val dismiss = { if (current()) onDismissRequest() }
+        back = if (Build.VERSION.SDK_INT >= 34) {
+            val motion = object : NativeBackPreview.Motion {
+                override fun begin() = cancelHeldInput(generation)
+                override fun seek(progress: Float) = animationLayer.seekBack(progress)
+                override fun finish(committed: Boolean) = animationLayer.finishBack()
+            }
+            MenuBackApi34.register(this, NativeBackPreview({ animationLayer.takeIf { current() } }, motion) { dismiss() })
+        } else MenuBackApi33.register(this, dismiss)
     }
 
     override fun onAttachedToWindow() {
@@ -381,7 +389,7 @@ class NativePopupMenu<I> private constructor(
         params.y = placement.y
         animationLayer.pivotX = placement.pivotX * menuWidth
         animationLayer.pivotY = placement.pivotY * menuHeight
-        if (Build.VERSION.SDK_INT >= 29)
+        if (Build.VERSION.SDK_INT in 29..33)
             systemGestureExclusionRects = listOf(Rect(0,0,windowWidth,windowHeight))
         manager.updateViewLayout(this,params)
         positioned = true
@@ -445,14 +453,37 @@ class NativePopupMenu<I> private constructor(
 @RequiresApi(33)
 private object MenuBackApi33 {
     fun register(view: View,dismiss: () -> Unit): Any {
-        val callback = OnBackInvokedCallback { dismiss() }
+        return registerCallback(view, OnBackInvokedCallback { dismiss() })
+    }
+
+    fun registerCallback(view: View, callback: OnBackInvokedCallback): Any {
         view.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
-            OnBackInvokedDispatcher.PRIORITY_OVERLAY,callback,
+            OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback,
         )
         return callback
     }
-    fun unregister(view: View,callback: Any?) {
-        if (callback is OnBackInvokedCallback)
+
+    fun unregister(view: View, callback: Any?) {
+        if (callback is OnBackInvokedCallback) {
+            if (Build.VERSION.SDK_INT >= 34) MenuBackApi34.retire(callback)
             view.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+        }
+    }
+}
+
+@RequiresApi(34)
+private object MenuBackApi34 {
+    private class Callback(val preview: NativeBackPreview) : android.window.OnBackAnimationCallback {
+        override fun onBackStarted(event: android.window.BackEvent) = preview.handleOnBackStarted(event.compat())
+        override fun onBackProgressed(event: android.window.BackEvent) = preview.handleOnBackProgressed(event.compat())
+        override fun onBackCancelled() = preview.handleOnBackCancelled()
+        override fun onBackInvoked() = preview.handleOnBackPressed()
+        private fun android.window.BackEvent.compat() = BackEventCompat(touchX, touchY, progress, swipeEdge)
+    }
+
+    fun register(view: View, preview: NativeBackPreview) = MenuBackApi33.registerCallback(view, Callback(preview))
+
+    fun retire(callback: Any) {
+        (callback as? Callback)?.preview?.retirePreview()
     }
 }

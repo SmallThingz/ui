@@ -8,7 +8,7 @@ import smallthingz.ui.common.ToggleRow
 import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.NativeText
 
-internal fun MainActivity.folderSettings() {
+internal fun MainActivity.folderSettings(returnToIncoming: Boolean = false) {
     val index = model.settingsIndex
     val account = model.settingsAccount()?.takeUnless { it.pending } ?: return settings()
     val prefs = MailAccountPreferences(this, account.host, account.user)
@@ -23,7 +23,7 @@ internal fun MainActivity.folderSettings() {
     var changed = false
     fun current() = body.isAttachedToWindow && model.settingsIndex == index &&
         model.settingsAccount()?.let { !it.pending && it.host == account.host && it.user == account.user } == true
-    showPage("Folders", body, "account-folders", onBack = { serverSettings() }, cleanup = {
+    showPage("Folders", body, "account-folders", onBack = { if (returnToIncoming && current()) accountServer(false) else serverSettings() }, cleanup = {
         job?.cancel()
         controlsToClose.forEach { it.close() }
         if (changed) model.folderPreferencesChanged()
@@ -34,10 +34,10 @@ internal fun MainActivity.folderSettings() {
         catch (_: Exception) { emptyList() }
         if (!current()) return@launch
         if (folders.isEmpty()) {
-            summary.text = "Refresh this account to load its folders."
+            summary.text = "Refresh to load folders."
             return@launch
         }
-        summary.text = "Choose folders for ${account.user} and Unified. Inbox always stays visible."
+        body.removeView(summary)
         val hidden = prefs.hiddenFolders
         for (folder in folders) {
             val key = folder.opt("key") as? String ?: continue

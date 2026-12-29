@@ -1,6 +1,10 @@
 package app.smallthingz.bettermail
 
 import smallthingz.ui.email.NativeMailToolbar
+import smallthingz.ui.email.mailSelection
+import smallthingz.ui.email.MailChoiceDropdown
+import smallthingz.ui.common.DropdownContent
+import smallthingz.ui.components.NativeDropdownChoicePresentation
 import smallthingz.ui.email.NativeSearchView
 import smallthingz.ui.email.NativeMessageItemView
 import smallthingz.ui.email.launchMailAuthorization
@@ -20,7 +24,8 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import androidx.activity.addCallback
+import smallthingz.ui.components.NativeBackPreview
+import androidx.core.view.doOnLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
@@ -70,7 +75,7 @@ class MainActivity : AppCompatActivity() {
     private val appearance get() = windowTheme.uiAppearance
     internal fun dp(n: Int) = (n * windowTheme.textDensity.density + .5f).toInt()
     internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    internal fun field(label: String, multiline: Boolean = false) = NativeTextField(this, palette.settingsControls,
+    internal fun field(label: String, multiline: Boolean = false) = NativeTextField(this, palette.settingsControls.copy(selection = palette.mailSelection),
         NativeTextFieldStyle(horizontalPaddingDp = 12f, textStyle = NativeTextStyle(16f), outlined = false)).apply {
         hint = label
         setSingleLine(!multiline)
@@ -83,6 +88,7 @@ class MainActivity : AppCompatActivity() {
     internal val profilePicker = AccountProfilePicker(this)
     private val drawer by lazy { smallthingz.ui.email.NativeMailDrawer(toolbar, controls).apply {
         accountAvatar = { label, compact -> accountAvatarView(label, compact) }
+        accountAlias = { label -> this@MainActivity.accountAlias(label) }
     } }
     private val progressSlot by lazy { FrameLayout(this) }
     // The retained search menu item is only transferable to an exact
@@ -121,6 +127,7 @@ class MainActivity : AppCompatActivity() {
             model.composeFrom(index) { editor = Composer(this, it) }
     }
 
+    private fun composeAnchor(): View = compose
     private val compose by lazy {
         val buttons = appearance.buttons
         val recipe = buttons.tonal.copy(surface = buttons.largeRaisedIcon.surface)
@@ -130,7 +137,10 @@ class MainActivity : AppCompatActivity() {
                 val connected = labels.indices.filterNot { labels[it].endsWith(" · Sign in") }
                 if (connected.isEmpty()) accounts()
                 else if (connected.size == 1) startCompose(connected.single())
-                else choose("Send from", connected.map { labels[it] }) { index ->
+                else choose("Send from", connected.map { index ->
+                    val address = labels[index]
+                    accountAlias(address)?.let { "$it\n$address" } ?: address
+                }, composeAnchor()) { index ->
                     if (model.accounts.value == labels) startCompose(connected[index])
                 }
             } else startCompose()
@@ -139,30 +149,52 @@ class MainActivity : AppCompatActivity() {
             contentDescription = "Compose"
         }
     }
+    private val drafts = DraftFolder(this) { if (!inPage) render() }
     private val rows = Messages()
     private var web: MessageReader? = null
     private var authorizing = false
     internal var editor: Composer? = null
-    private val back by lazy {
-        onBackPressedDispatcher.addCallback(this, false) {
-            pageBack?.let { it(); return@addCallback }
-            if (model.reading) {
-                if (!model.returnToUnified()) {
-                    model.reading = false
-                    render()
-                }
-                return@addCallback
-            }
-            if (!model.reading && rows.selection.isEmpty()) {
-                model.searching = false
-                toolbar.collapseActionView()
-                ViewCompat.getWindowInsetsController(search)?.hide(WindowInsetsCompat.Type.ime())
-            }
-            model.reading = false
-            rows.selection.clear()
-            render()
-        }
+    internal val motion = MailPageMotion(this).apply { surface = ::backSurface }
+    private fun backSurface(): MailPageMotion.Surface {
+        if (toolbar.hasExpandedActionView()) return MailPageMotion.Surface(toolbar)
+        motion.nested?.let { return it }
+        val mail = web?.takeIf { model.reading }
+        val page = pageScroll
+        if (page != null) (motion.parent ?: mail)?.let { return MailPageMotion.Surface(page, it) }
+        val front = page ?: mail ?: return MailPageMotion.Surface(toolbar)
+        return MailPageMotion.Surface(front, mailboxGesture, listOf(if (rows.count > 0) list else empty))
     }
+
+    private val back by lazy {
+        NativeBackPreview(false, { backSurface().front }, {
+            pageScroll ?: if (model.reading) model.page.value else toolbar
+        }, motion) { navigateBack() }.also { onBackPressedDispatcher.addCallback(this, it) }
+    }
+
+    private fun navigateBack() {
+        motion.reset()
+        pageBack?.let { it(); return }
+        if (drafts.localOnly === model.page.value && !model.searching && !model.reading) {
+            drafts.localOnly = null
+            render()
+            return
+        }
+        if (model.reading) {
+            rows.leaveReader()
+            model.leaveReader()
+            render()
+            return
+        }
+        if (!model.reading && rows.selection.isEmpty()) {
+            model.searching = false
+            toolbar.collapseActionView()
+            ViewCompat.getWindowInsetsController(search)?.hide(WindowInsetsCompat.Type.ime())
+        }
+        model.reading = false
+        rows.selection.clear()
+        render()
+    }
+
     private val documents = ReaderDocuments(this)
     private val attach = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) editor?.attach(uri)
@@ -209,7 +241,7 @@ class MainActivity : AppCompatActivity() {
         val form = CredentialFieldGroup(this, controls, specs) { _, text -> password = text }
         form.bind(listOf(CredentialFieldState(CredentialFileField.PASSPHRASE, "")))
         showPage(if (restore == null) "Encrypt backup" else "Unlock backup", form.view,
-            action = "Continue", submit = {
+            onBack = { settings() }, action = "Continue", submit = {
                 if (password.isNotEmpty()) {
                     credentialFilePassword = password
                     if (restore == null) exportEncryptedFile.launch("bettermail-credentials.bmcr")
@@ -225,28 +257,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notice(if(granted) "Local network mail access allowed" else
-            "Local network mail servers remain blocked. You can manage this permission in Android settings.")
-    }
-    internal fun requestLocalMailPermission() {
-        if(android.os.Build.VERSION.SDK_INT<37)return
-        val permission=android.Manifest.permission.ACCESS_LOCAL_NETWORK
-        if(androidx.core.content.ContextCompat.checkSelfPermission(this,permission)==android.content.pm.PackageManager.PERMISSION_GRANTED){
-            MailSheet(this).setTitle("Local network access")
-                .setMessage("Local network mail access is allowed. Public mail servers do not need this permission. You can change it in Android settings.")
-                .setNegativeButton("Close",null).setPositiveButton("Android settings"){_,_->
-                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        android.net.Uri.fromParts("package",packageName,null))) }
-                }.show()
-            return
-        }
-        MailSheet(this).setTitle("Allow local mail servers?")
-            .setMessage("Only needed for mail servers on your home or office local network. Public mail services do not need it. Android will ask for local network access.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->
-                localMailPermission.launch(permission)
-            }.show()
+        notice(if (granted) "Local network access allowed" else "Local network access denied")
     }
 
+    internal fun requestLocalMailPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 37) return
+        val permission = android.Manifest.permission.ACCESS_LOCAL_NETWORK
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            return localMailPermission.launch(permission)
+        runCatching {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", packageName, null)))
+        }.onFailure { notice("Could not open Android settings") }
+    }
 
     private fun Intent.composeLink(): String? {
         if (action != Intent.ACTION_SENDTO && action != Intent.ACTION_VIEW ||
@@ -314,8 +337,11 @@ class MainActivity : AppCompatActivity() {
                         while (true) {
                             delay(1000)
                             val before = mailSettings.presentation()
+                            val order = mailSettings.pageOrder
                             if (model.synchronizePreferences()) {
+                                drawer.refreshAccountAvatar()
                                 applyPresentationSettings(before, mailSettings.presentation())
+                                if (order != mailSettings.pageOrder) render()
                                 if (delegate.localNightMode != mailSettings.nightMode)
                                     delegate.localNightMode = mailSettings.nightMode
                             }
@@ -333,14 +359,17 @@ class MainActivity : AppCompatActivity() {
                 launch { model.hidden.collect { if (!inPage) render() } }
                 launch { model.page.collect {
                     // Projection owns exact-page replay and refresh identity checks.
-                    if (it === model.page.value) render()
+                    if (it === model.page.value) {
+                        if (pageMessage != null && pageMessage !== it) mailbox() else render()
+                    }
                 } }
                 launch { model.accounts.collect {
                     drawer.onAccountsChanged(model.accounts.value)
                     render()
                 } }
                 launch { model.accountCounts.collect { drawer.refreshAccountCounts() } }
-                launch { model.localDraftBusy.collect { busy -> editor?.enable(!busy) } }
+                launch { model.draftRevision.collect { if (!inPage && drafts.visible.isNotEmpty()) render() } }
+                launch { model.localDraftBusy.collect { busy -> if (!model.autosaving) editor?.enable(!busy) } }
                 launch { model.busy.collect { busy ->
                     progressSlot.setBackgroundColor(if (busy && editor == null) palette.primary else android.graphics.Color.TRANSPARENT)
                     // Mailbox scrolling, local selection and settings do not
@@ -354,13 +383,28 @@ class MainActivity : AppCompatActivity() {
         }
         if (model.draft != null) editor = Composer(this, model.draft!!)
         else when (model.route) {
+            "add-account", "settings-add-account" -> addAccount(fromSettings = model.route == "settings-add-account")
             "settings" -> settings()
             "display", "interactions" -> settings() // migrate old in-memory routes
             "connections" -> connections()
             "storage" -> storageSettings()
             "servers" -> serverSettings()
+            "profile" -> profileSettings()
+            "auto-refresh" -> refreshSettings()
+            "incoming-server" -> accountServer(false)
+            "outgoing-server" -> accountServer(true)
             "account-folders" -> folderSettings()
-            "local-drafts" -> model.page.value.optJSONObject("draftOwner")?.let { showLocalDrafts(it) } ?: serverSettings()
+            "message-details", "message-headers", "attachments" -> {
+                val page = model.page.value
+                val selected = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected", -1))
+                when {
+                    !model.reading || selected == null -> mailbox()
+                    model.route == "message-details" -> messageDetails(page)
+                    model.route == "message-headers" && page.originalSourceId() != null -> showMessageHeaders(page)
+                    model.route == "attachments" && (page.optJSONArray("files")?.length() ?: 0) > 0 -> attachments(page)
+                    else -> mailbox()
+                }
+            }
         }
     }
 
@@ -439,6 +483,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshListProjection() {
         val page = model.listPage()
+        val oldDraftCount = drafts.visible.size
+        drafts.bind(page, model.filter)
         val hidden = model.hiddenFor(page)
         // Unified row indexes belong to this page, even if saved accounts just changed order.
         val labels = if (page.optBoolean("unified")) {
@@ -461,11 +507,13 @@ class MainActivity : AppCompatActivity() {
         val cursorAnchor = if (oldPosition >= 0)
             rows.projection.scrollAnchorAt(oldPosition, page, refreshOrigin) else null
         val anchor = if (first > 0 || offset < list.paddingTop)
-            rows.projection.scrollAnchorAt(first, page, refreshOrigin) else null
+            rows.projection.scrollAnchorAt(first - oldDraftCount, page, refreshOrigin) else null
         if (rows.projection.update(page, model.filter, labels, rows.selection,
-                orderKey = mailSettings.pageOrder to hidden, refreshOrigin = refreshOrigin,
+                orderKey = Triple(mailSettings.pageOrder to hidden, drafts.visible, drafts.localOnly === page),
+                refreshOrigin = refreshOrigin,
                 order = { entries -> orderMailPage(entries.filterNot {
-                    (it.optInt("accountIndex", -1) to it.optString("key")) in hidden
+                    drafts.localOnly === page || (it.optInt("accountIndex", -1) to it.optString("key")) in hidden ||
+                        drafts.visible.any { entry -> entry.mirrors(page, it) }
                 }, mailSettings.pageOrder) })) {
             rows.page = page
             val retainedCursor = cursorAnchor?.let(rows.projection::resolveScrollAnchor)?.let(rows.items::get)
@@ -474,7 +522,8 @@ class MainActivity : AppCompatActivity() {
                 model.readerRow(rows.items) else retainedCursor
             rows.notifyDataSetChanged()
             anchor?.let(rows.projection::resolveScrollAnchor)?.let { pos ->
-                if (pos != first) list.setSelectionFromTop(pos, offset - list.paddingTop)
+                val position = pos + drafts.visible.size
+                if (position != first) list.setSelectionFromTop(position, offset - list.paddingTop)
             }
         }
     }
@@ -482,7 +531,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateSearchEmptyState() {
         if (inPage) return
         val page = model.page.value
-        val mailbox = page.optBoolean("unified") ||
+        val mailbox = drafts.localOnly === page || page.optBoolean("unified") ||
             page.optJSONArray("folders")?.optJSONObject(page.optInt("folder", -1)) != null
         val reading = model.reading && page.optJSONArray("rows")?.optJSONObject(page.optInt("selected", -1)) != null
         if (mailbox) updateMailboxEmptyState(reading)
@@ -490,7 +539,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateMailboxEmptyState(reading: Boolean) {
         val message = rows.projection.emptyMessage(model.filter)
-        if (reading || message == null) {
+        if (reading || message == null || drafts.visible.isNotEmpty()) {
             empty.isVisible = false
             return
         }
@@ -513,17 +562,24 @@ class MainActivity : AppCompatActivity() {
 
     private var pageBack: (() -> Unit)? = null
     private var releasePage: (() -> Unit)? = null
-    private var pageScroll: ScrollView? = null
+    private var pageScroll: View? = null
+    private var pageMessage: JSONObject? = null
     internal val inPage get() = pageBack != null
 
     internal fun showPage(
         title: String, body: View, route: String = "", onBack: () -> Unit = ::mailbox,
-        action: String? = null, submit: (() -> Unit)? = null, cleanup: () -> Unit = {},
+        action: String? = null, submit: (() -> Unit)? = null, selfScrolling: Boolean = false,
+        message: JSONObject? = null, cleanup: () -> Unit = {},
     ) {
+        back.retirePreview()
+        val previousOffset = motion.leave(model.route, pageScroll, route)
         clearPage()
         model.route = route
         pageBack = onBack
+        pageMessage = message
         releasePage = cleanup
+        choices?.close()
+        choices = null
         drawer.close()
         drawer.bind(null, null)
         toolbar.collapseActionView()
@@ -534,12 +590,18 @@ class MainActivity : AppCompatActivity() {
         toolbar.setHeading(title)
         toolbar.setNavigationIcon(glyph(Glyph.ArrowBack))
         toolbar.navigationContentDescription = "Back"
-        toolbar.setNavigationOnClickListener { onBack() }
+        toolbar.setNavigationOnClickListener { back.handleOnBackPressed() }
+        if (action == "Send") toolbar.menu.add(0, R.drawable.ic_attachment, 0, "Attach file").apply {
+            setIcon(R.drawable.ic_attachment)
+            setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            setOnMenuItemClickListener { if (editor != null) pickFile(); true }
+        }
         if (action != null && submit != null) toolbar.menu.add(action).apply {
             if (action == "Send") setIcon(MailUi.drawable.ic_send) else setIcon(glyph(Glyph.Check))
             setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             setOnMenuItemClickListener {
-                if (!model.busy.value && !model.localDraftBusy.value) submit()
+                if (route == "profile" || route == "auto-refresh" ||
+                    !model.busy.value && (!model.localDraftBusy.value || action == "Send" && model.autosaving)) submit()
                 else notice("Another mail operation is in progress. This action was not sent.")
                 true
             }
@@ -552,7 +614,7 @@ class MainActivity : AppCompatActivity() {
         web?.isVisible = false
         val spacing = appearance.settingsSelectors.retentionSection
         val inset = dp(spacing.sideInsetDp)
-        val scroll = ScrollView(this).apply {
+        val scroll = if (selfScrolling) body else ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             setPadding(inset, dp(spacing.stackedGapDp), inset, dp(24))
@@ -560,16 +622,16 @@ class MainActivity : AppCompatActivity() {
             accessibilityPaneTitle = title
         }
         pageScroll = scroll
+        scroll.background = appearance.backdrops.pageBackground(palette)
         content.addView(scroll, -1, -1)
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            scroll.alpha = 0f
-            scroll.animate().alpha(1f).setDuration(140).start()
-        }
+        if (previousOffset != null) scroll.doOnLayout { it.scrollTo(0, previousOffset) }
+        motion.enter(scroll, previousOffset != null)
     }
 
     private fun clearPage() {
         pageBack = null
-        pageScroll?.let { content.removeView(it) }
+        pageMessage = null
+        pageScroll?.let { it.animate().cancel(); it.translationX = 0f; content.removeView(it) }
         pageScroll = null
         releasePage?.invoke()
         releasePage = null
@@ -583,10 +645,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun mailbox() {
+        val returning = inPage
+        back.retirePreview()
+        motion.clear()
         clearPage()
         model.route = ""
         ViewCompat.getWindowInsetsController(root)?.hide(WindowInsetsCompat.Type.ime())
         render()
+        if (returning) motion.enter(web?.takeIf { model.reading } ?: mailboxGesture, true)
         model.resumeMailbox()
         openPendingLink()
     }
@@ -607,7 +673,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun admitReaderAction(page: JSONObject, row: JSONObject): Boolean {
-        if (!inPage && editor == null && model.reading &&
+        if (!inPage && editor == null && model.reading && web?.ownsActions(page) == true &&
             MessageListProjection.admitsReaderAction(page, model.page.value, row)) return true
         notice("Message changed. Choose the message again.")
         return false
@@ -616,9 +682,29 @@ class MainActivity : AppCompatActivity() {
     private fun canTrash(page: JSONObject) = if (page.optBoolean("unified"))
         UnifiedFolders.current(page) != "trash" else page.optBoolean("trash")
 
-    internal fun afterTransfer() {
+    internal fun captureTransferReader(): TransferReader? {
+        val source = model.listPage()
+        if (source !== rows.page) refreshListProjection()
+        val visible = rows.items.toList()
+        return TransferReader(source, visible, model.readerRow(visible) ?: return null)
+    }
+
+    internal fun afterTransfer(reader: TransferReader?) {
         rows.selection.clear()
-        if (!model.returnToUnified()) render()
+        if (reader != null && reader.source === model.listPage()) {
+            val next = reader.next(model.hiddenFor(reader.source))
+            if (next != null) {
+                rows.leaveReader()
+                rows.cursor = next
+                if (next !== reader.current || reader.source.optBoolean("unified"))
+                    model.openRow(reader.source, next)
+                render()
+                return
+            }
+        }
+        rows.leaveReader()
+        model.leaveReader()
+        render()
     }
 
     private fun render() {
@@ -627,12 +713,12 @@ class MainActivity : AppCompatActivity() {
         val folders = page.optJSONArray("folders")?.objects().orEmpty()
         val folder = folders.getOrNull(page.optInt("folder", -1))
         val unified = page.optBoolean("unified")
-        val mailbox = unified || folder != null
+        val mailbox = unified || folder != null || drafts.localOnly === page
         val row = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected",-1))
         val reading = model.reading && row != null
         if (!reading || rows.selection.isNotEmpty() || rows.cursor != null) refreshListProjection()
         val selecting = !reading && rows.selection.isNotEmpty()
-        back.isEnabled = reading || selecting || model.searching
+        back.isEnabled = reading || selecting || model.searching || drafts.localOnly === page
         if (reading || !mailbox) toolbar.setMailboxActions()
         val previousSearchPage = searchMenuPage?.get()
         val previousSearchItem = toolbar.menu.findItem(99)
@@ -658,17 +744,24 @@ class MainActivity : AppCompatActivity() {
         }
         if (reading || selecting || !mailbox) drawer.bind(null, null)
         toolbar.setHeadingView(if (reading) reader().senderHeading else null)
-        if (unified) toolbar.setHeading("Unified " + (folder?.label("name") ?: "Inbox"))
+        if (drafts.localOnly === page) toolbar.setHeading(if (unified) "Unified Drafts" else "Drafts")
+        else if (unified) toolbar.setHeading("Unified " + (folder?.label("name") ?: "Inbox"))
         else toolbar.setHeading(folder?.label("name") ?: "BetterMail", model.activeUser.takeIf { folder != null })
         var actionId = 100
         toolbar.navigationIcon = null
-        fun action(title: String, symbol: Glyph? = null, icon: Int = 0, handler: () -> Unit) {
+        val primaryActions = mutableListOf<Int>()
+        fun action(title: String, symbol: Glyph? = null, icon: Int = 0, primary: Boolean = false,
+                   readerTarget: Boolean = reading, handler: () -> Unit) {
             toolbar.menu.add(0, when (title) { "Settings" -> MailUi.id.home_settings; "Select all" -> MailUi.id.select_all; else -> actionId++ }, 0, title).apply {
+                if (primary) primaryActions.add(itemId)
                 if (symbol != null) { setIcon(glyph(symbol)); setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM) }
                 if (icon != 0) setIcon(icon)
                 // The model owns request admission, deferred navigation and
                 // explicit conflicts. Do not globally block independent UI.
-                setOnMenuItemClickListener { handler(); true }
+                setOnMenuItemClickListener {
+                    if (!readerTarget || row != null && admitReaderAction(page, row)) handler()
+                    true
+                }
             }
         }
         fun destinations(actions: MailActions) {
@@ -677,7 +770,7 @@ class MainActivity : AppCompatActivity() {
                 action("Move to", Glyph.Folder) { actions.move() }
                 action("Copy to", Glyph.ContentCopy) { actions.move(copy = true) }
             }
-            options.archive?.let { action("Archive", icon = R.drawable.ic_archive) { actions.batch("move", it, "Archive") } }
+            options.archive?.let { action("Archive", icon = R.drawable.ic_archive, primary = selecting) { actions.batch("move", it, "Archive") } }
             options.spam?.let { action("Move to spam", icon = R.drawable.ic_report) { actions.batch("move", it, "Spam") } }
         }
         if (selecting) {
@@ -692,47 +785,58 @@ class MainActivity : AppCompatActivity() {
             action(if (allRead) "Mark unread" else "Mark read", if (allRead) Glyph.VisibilityOff else Glyph.Visibility) {
                 actions.batch(if (allRead) "unread" else "read")
             }
-            if (canTrash(page)) action("Trash", Glyph.Delete) { actions.trash() }
+            if (canTrash(page)) action("Trash", Glyph.Delete, primary = true) { actions.trash() }
             destinations(actions)
             action(if (allStarred) "Remove stars" else "Star", icon = if (allStarred) R.drawable.ic_star_border else R.drawable.ic_star) { actions.batch(if (allStarred) "unstar" else "star") }
             action("Select all", Glyph.SelectAll) {
                 rows.items.mapTo(rows.selection) { it.getInt("id") }
                 render()
             }
-            if (unified) action("Select account messages", icon = R.drawable.ic_done_all) {
+            if (unified) {
                 val accounts = entries.map { it.getInt("accountIndex") }.toSet()
-                rows.items.filter { it.getInt("accountIndex") in accounts }.mapTo(rows.selection) { it.getInt("id") }
-                render()
+                if (rows.items.any { it.getInt("accountIndex") !in accounts }) {
+                    action("Select account messages", icon = R.drawable.ic_done_all) {
+                        rows.items.filter { it.getInt("accountIndex") in accounts }.mapTo(rows.selection) { it.getInt("id") }
+                        render()
+                    }
+                }
             }
-            toolbar.setSelectionActions()
+            toolbar.setSelectionActions(primaryActions)
         } else if (reading) {
             toolbar.setNavigationIcon(glyph(Glyph.ArrowBack))
             toolbar.navigationContentDescription = "Back"
             toolbar.setNavigationOnClickListener { back.handleOnBackPressed() }
             val actions = MailActions(this, page, listOf(row))
+            ProviderDraft.capture(page)?.let { source ->
+                action("Edit a copy", icon = R.drawable.ic_drafts) {
+                    editDraftCopy(page, source)
+                }
+            }
             destinations(actions)
             val starred = row.optBoolean("star")
             action(if (starred) "Remove star" else "Star", icon = if (starred) R.drawable.ic_star_border else R.drawable.ic_star) {
-                if (admitReaderAction(page, row)) model.send("star", row.getInt("id"))
+                model.send("star", row.getInt("id"))
             }
             if (rows.selection.isNotEmpty() && canTrash(model.listPage())) {
-                action("Trash ${rows.selection.size} selected", Glyph.Delete) { rows.trashChecked() }
-            } else if (page.optBoolean("trash")) action("Trash", Glyph.Delete) { actions.trash() }
+                action("Trash ${rows.selection.size} selected", Glyph.Delete, primary = true, readerTarget = false) {
+                    if (rows.selection.isNotEmpty()) rows.trashChecked()
+                }
+            } else if (page.optBoolean("trash")) action("Trash", Glyph.Delete, primary = true) { actions.trash() }
             if (page.optJSONArray("files")?.length() ?: 0 > 0) {
                 toolbar.menu.add(0, actionId++, 0, "Attachments").apply {
                     setIcon(R.drawable.ic_attachment)
                     setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                    setOnMenuItemClickListener { attachments(page); true }
+                    setOnMenuItemClickListener { if (admitReaderAction(page, row)) attachments(page); true }
                 }
             }
             action(if (row.optBoolean("read")) "Mark unread" else "Mark read",
                 icon = if (row.optBoolean("read")) R.drawable.ic_markunread else R.drawable.ic_drafts) {
-                if (admitReaderAction(page, row)) model.send("seen", row.getInt("id"))
+                model.send("seen", row.getInt("id"))
             }
             val images = toolbar.menu.add(0, actionId++, 0, "Load images").apply {
                     setIcon(R.drawable.ic_image)
                 isVisible = false
-                setOnMenuItemClickListener { reader().images(); true }
+                setOnMenuItemClickListener { if (admitReaderAction(page, row)) reader().images(); true }
             }
             page.optJSONObject("original")?.let { original ->
                 action("Save as .eml", Glyph.Save) { documents.save(original) }
@@ -740,11 +844,12 @@ class MainActivity : AppCompatActivity() {
             val format = if (page.originalSourceId() != null && (page.label("rich").isNotEmpty() || page.optBoolean("responsive"))) {
                 toolbar.menu.add(0, actionId++, 0, "Show plain text").apply {
                     setIcon(R.drawable.ic_description)
-                    setOnMenuItemClickListener { reader().toggleFormat(); true }
+                    setOnMenuItemClickListener { if (admitReaderAction(page, row)) reader().toggleFormat(); true }
                 }
             } else null
             if (page.originalSourceId() != null) action("Show headers", Glyph.Info) { showMessageHeaders(page) }
             action("Print", icon = R.drawable.ic_print) { reader().printAdmission(page)?.let { printMessage(page, it) } }
+            toolbar.setSelectionActions(primaryActions)
             reader().display(page, images, format)
             reader().senderHeading.bindChecks(rows.selection.size, rows.selection.isNotEmpty() &&
                 model.readerRow(rows.items)?.optInt("id", -1) in rows.selection)
@@ -759,28 +864,32 @@ class MainActivity : AppCompatActivity() {
                     actionView = search
                     setOnActionExpandListener(object : android.view.MenuItem.OnActionExpandListener {
                         override fun onMenuItemActionExpand(item: android.view.MenuItem): Boolean {
+                            if (inPage || toolbar.menu.findItem(99) !== item) return false
                             back.isEnabled = true
                             model.searching = true
+                            compose.isVisible = false
                             return true
                         }
                         override fun onMenuItemActionCollapse(item: android.view.MenuItem): Boolean {
                             model.searching = false
-                            back.isEnabled = model.reading || rows.selection.isNotEmpty()
+                            if (!inPage) {
+                                back.isEnabled = model.reading || rows.selection.isNotEmpty() || drafts.localOnly === model.page.value
+                                if (searchMenuPage?.get() === model.page.value && !model.reading &&
+                                    rows.selection.isEmpty() && editor == null) compose.isVisible = !authorizing
+                            }
                             return true
                         }
                     })
                 }
                 if (searchMenuPage?.get() !== page) searchMenuPage = java.lang.ref.WeakReference(page)
                 val pageSortId = actionId++
-                toolbar.menu.add(0, pageSortId, 0, "Sort this page").apply {
+                toolbar.menu.add(0, pageSortId, 0, "Sort by").apply {
                     setIcon(MailUi.drawable.ic_filter_list)
                     setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     setOnMenuItemClickListener {
                         val orders = MailPageOrder.entries
-                        val selected = mailSettings.pageOrder
-                        choose("Sort this page", orders.map { if (it == selected) "✓  ${it.title}" else it.title }) { index ->
-                            // Sorting is only a local display order. Use the
-                            // newest visible page if a refresh finished.
+                        val anchor = toolbar.findViewById<View>(pageSortId) ?: toolbar
+                        choose("Sort by", orders.map { it.title }, anchor, mailSettings.pageOrder.ordinal) { index ->
                             if (!inPage && !model.reading && rows.selection.isEmpty()) {
                                 mailSettings.set("pageOrder", orders[index].ordinal)
                                 refreshListProjection()
@@ -795,46 +904,72 @@ class MainActivity : AppCompatActivity() {
                 val hidden = if (unified || model.activeHost.isEmpty()) emptySet()
                     else model.hiddenFolders(model.activeHost, model.activeUser)
                 val visible = folders.indices.filter { UnifiedFolders.visible(folders[it], hidden) }
-                val selected = visible.indexOf(page.optInt("folder", -1))
+                val providerDrafts = draftFolder(page) ?: -1
+                val names = visible.map { folders[it].label("name") }.toMutableList()
+                if (providerDrafts !in visible && (unified || page.has("draftOwner"))) names.add("Drafts")
+                val selected = if (drafts.localOnly === page) {
+                    if (providerDrafts in visible) visible.indexOf(providerDrafts) else names.lastIndex
+                } else visible.indexOf(page.optInt("folder", -1))
+                val shortcuts = mutableMapOf<Int, () -> Unit>()
+                fun shortcut(label: String, action: () -> Unit) {
+                    shortcuts[names.size] = action
+                    names += label
+                }
+                val stars = rows.items.filter { it.optBoolean("star") }
+                if (stars.isNotEmpty() && visible.none {
+                    folders[it].optString("unifiedFolder") == "starred" || folders[it].label("name").equals("Starred", true)
+                })
+                    shortcut("Starred on page (${stars.size})") {
+                        choose("Starred", stars.map { it.label("subject").ifBlank { "(No subject)" } }) {
+                            if (model.page.value === page) model.openRow(page, stars[it])
+                        }
+                    }
+                if (page.optBoolean("newer")) shortcut("Newer") { model.send("newer") }
+                if (page.optBoolean("older")) shortcut("Older") { model.send("older") }
                 val chooseFolder: () -> Unit = {
                     if (!drawer.admitsFolderPage(page, model.page.value) || inPage || model.reading || rows.selection.isNotEmpty()) {
                         notice("Mailbox changed. Open the folder list again.")
-                    } else drawer.folders(page, visible.map { folders[it].label("name") },
-                        selected, { folders[visible[it]].optInt("unread") }) { position ->
-                        val index = visible.getOrNull(position) ?: return@folders
-                        if (drawer.admitsFolderPage(page, model.page.value) && !inPage && !model.reading && rows.selection.isEmpty() && index in folders.indices) {
-                            list.setSelection(0)
+                    } else drawer.folders(page, names, selected,
+                        { visible.getOrNull(it)?.let { i -> folders[i].optInt("unread") } ?: 0 }) { position ->
+                        if (!drawer.admitsFolderPage(page, model.page.value) || inPage || model.reading ||
+                            rows.selection.isNotEmpty() || position !in names.indices) {
+                            notice("Mailbox changed. Open the folder list again.")
+                            return@folders
+                        }
+                        shortcuts[position]?.let { it(); return@folders }
+                        list.setSelection(0)
+                        val index = visible.getOrNull(position)
+                        // A local draft remains accessible even if this provider has
+                        // no Drafts folder or its first download fails offline.
+                        drafts.localOnly = page.takeIf { index == null ||
+                            index == providerDrafts && index != page.optInt("folder", -1) }
+                        model.filter = ""
+                        render()
+                        if (index != null && index != page.optInt("folder", -1)) {
                             if (unified) model.unifiedFolder(page, index) else model.send("folder", index)
-                        } else notice("Mailbox changed. Open the folder list again.")
+                        }
                     }
                 }
-                val folderAction = chooseFolder.takeIf { visible.size > 1 || selected == -1 && visible.isNotEmpty() }
+                val folderAction = chooseFolder.takeIf { names.size > 1 || selected == -1 && names.isNotEmpty() }
                 if (unified) drawer.bind("Unified inbox", folderAction, page)
                 else drawer.bind(model.activeUser, folderAction, page,
                     "${model.activeUser} · ${model.activeHost}")
-                val entries = page.getJSONArray("rows").objects().filterNot {
-                    (it.optInt("accountIndex", -1) to it.optString("key")) in model.hidden.value
-                }
-                if (entries.isNotEmpty()) {
-                    val unread = entries.filterNot { it.optBoolean("read") }
-                    if (unread.isNotEmpty()) action("Mark page as read", icon = R.drawable.ic_drafts) { MailActions(this, page, unread).markPageRead() }
-                }
-                val stars = entries.filter { it.optBoolean("star") }
-                if (stars.isNotEmpty()) action("Starred on page (${stars.size})", icon = R.drawable.ic_star) {
-                    choose("Starred", stars.map { it.label("subject").ifBlank { "(No subject)" } }) {
-                        if (model.page.value === page) model.send("read", stars[it].getInt("id"))
-                    }
-                }
-                if (page.optBoolean("newer")) action("Newer", icon = R.drawable.ic_chevron_left) { model.send("newer") }
-                if (page.optBoolean("older")) action("Older", icon = R.drawable.ic_chevron_right) { model.send("older") }
             }
             if (authorizing) {
                 if (mailbox) action("Cancel sign-in", Glyph.Close) { model.stopPolling() }
             }
-            else if (mailbox || model.accounts.value.isNotEmpty()) action("Settings", Glyph.Settings) { settings() }
+            else action("Settings", Glyph.Settings) { settings() }
             if (search.query.toString() != model.filter) search.setQuery(model.filter, false)
         }
-        if (!reading && web?.isVisible == true) web?.clear()
+        val wasReading = web?.isVisible == true
+        if (reading != wasReading) {
+            back.retirePreview()
+            motion.reset()
+            if (reading) motion.enter(reader(), false) else {
+                web?.clear()
+                motion.enter(mailboxGesture, true)
+            }
+        }
         web?.isVisible = reading
         list.isVisible = !reading && mailbox
         if (model.searching && !selecting && !reading)
@@ -854,21 +989,37 @@ class MainActivity : AppCompatActivity() {
                         else -> "Choose account"
                 }, true, palette.buttonPalette)
                 empty.addView(connect, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+                if (!authorizing && page.has("draftOwner")) {
+                    empty.addView(smallthingz.ui.components.NativeSettingsRow(this, palette.settingsControls).apply {
+                        bind("Drafts", icon = getDrawable(R.drawable.ic_drafts)) {
+                            if (model.page.value === page) {
+                                drafts.localOnly = page
+                                render()
+                            }
+                        }
+                    })
+                }
             }
         }
     }
 
-    internal fun reply(page: JSONObject) {
+    internal fun reply(page: JSONObject, anchor: View = toolbar) {
         if (model.page.value !== page) return
         val all = page.optJSONObject("replyAllFields")
         val direct = page.getJSONObject("replyFields")
         if (all == null) editor = Composer(this, direct)
-        else choose("Reply", listOf("Reply to sender", "Reply all")) { index ->
+        else choose("Reply", listOf("Reply to sender", "Reply all"), anchor) { index ->
             if (model.page.value === page) editor = Composer(this, if (index == 0) direct else all)
         }
     }
 
     internal fun attachments(page: JSONObject) = documents.show(page)
+
+    internal fun adjacentMessage(delta: Int): JSONObject? {
+        if (inPage || editor != null || !model.reading || delta !in listOf(-1, 1)) return null
+        if (rows.page !== model.listPage()) refreshListProjection()
+        return rows.neighbor(delta)
+    }
 
     internal fun stepMessage(delta: Int) {
         if (!model.reading || inPage || editor != null) return
@@ -890,6 +1041,8 @@ class MainActivity : AppCompatActivity() {
                 refreshListProjection()
                 when {
                     delta != 0 -> rows.step(delta)
+                    model.reading && (event.keyCode == KeyEvent.KEYCODE_SPACE || rows.selection.isEmpty()) &&
+                        web?.ownsActions(model.page.value) != true -> return true
                     event.keyCode == KeyEvent.KEYCODE_SPACE -> rows.checkCursor()
                     else -> rows.trashChecked()
                 }
@@ -901,12 +1054,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun reader() = web ?: MessageReader(this).also {
         it.isVisible = false
+        it.background = appearance.backdrops.pageBackground(palette)
         content.addView(it)
         web = it
     }
 
-    internal fun choose(title: String, names: List<String>, onPick: (Int) -> Unit) {
-        MailSheet(this).setTitle(title).setItems(names.toTypedArray()) { _, i -> onPick(i) }.show()
+    private var choices: MailChoiceDropdown? = null
+    internal fun choose(title: String, names: List<String>, anchor: View = toolbar,
+                        selected: Int = -1, onPick: (Int) -> Unit) {
+        if (names.isEmpty()) return
+        choices?.close()
+        val control = MailChoiceDropdown(anchor, controls)
+        choices = control
+        control.show(DropdownContent(title, selected, names.indices.toList()) { names[it] },
+            NativeDropdownChoicePresentation(minimumWidthDp = 220),
+            showSelectionMark = selected in names.indices, keepOrder = true,
+            onTerminal = { if (choices === control) choices = null }, onSelected = onPick)
     }
 
     private fun canRefreshMailbox(): Boolean {
@@ -925,7 +1088,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun accounts() {
         val labels = model.accounts.value.toList()
-        if (labels.isEmpty()) return signIn()
+        if (labels.isEmpty()) return addAccount()
         val page = model.page.value
         val unified = page.optBoolean("unified")
         val selected = if (unified) {
@@ -937,38 +1100,9 @@ class MainActivity : AppCompatActivity() {
                 MailAccountCounts(it.unread, it.starred, it.observedAtMillis)
             }
         },
-            add = { if (valid()) signIn() },
+            add = { if (valid()) addAccount() },
             unified = { if (valid()) { list.setSelection(0); model.unified() } },
             select = { if (valid()) { list.setSelection(0); model.signIn(it) } })
-    }
-
-    private enum class Login { USER, HOST, PASSWORD }
-
-    private fun signIn() {
-        choose("Add account", listOf("Google", "Microsoft", "IMAP over TLS")) { i ->
-            val manual = i == 2
-            val specs = listOf(
-                CredentialFieldSpec(Login.USER, if (manual) "Username" else "Email", CredentialKeyboard.TEXT),
-                CredentialFieldSpec(Login.HOST, "IMAP server · 993", CredentialKeyboard.URI),
-                CredentialFieldSpec(Login.PASSWORD, "App password"),
-            ).take(if (manual) 3 else 1)
-            val values = mutableMapOf<Login, String>()
-            val form = CredentialFieldGroup(this, controls, specs) { id, text -> values[id] = text }
-            fun bind(validate: Boolean) = form.bind(specs.map {
-                val value = values[it.id].orEmpty()
-                CredentialFieldState(it.id, value, error = if (validate && value.isBlank()) "Required" else null)
-            })
-            bind(false)
-            val formView = if(manual) withLocalMailAccess(form.view) else form.view
-            showPage(if (manual) "IMAP over TLS" else if (i == 0) "Google" else "Microsoft",
-                formView, action = "Continue", submit = submit@{
-                if (specs.any { values[it.id].isNullOrBlank() }) { bind(true); return@submit }
-                val login = JSONObject().put("user", values.getValue(Login.USER).trim())
-                if (manual) model.send("connect", login.put("host", values.getValue(Login.HOST).trim()).put("password", values[Login.PASSWORD]))
-                else model.send("oauth", login.put("provider", if (i == 0) "google" else "microsoft"))
-                mailbox()
-            }, cleanup = { form.close(); values.clear() })
-        }
     }
 
     private inner class Messages : BaseAdapter() {
@@ -979,6 +1113,14 @@ class MainActivity : AppCompatActivity() {
 
         private var pendingArrow: Runnable? = null
         val arrowQueued get() = pendingArrow != null
+
+        fun leaveReader() {
+            pendingArrow?.let(root::removeCallbacks)
+            pendingArrow = null
+            cursor = null
+            list.clearChoices()
+            list.isPressed = false
+        }
 
         private fun open(row: JSONObject, arrow: Boolean = false) {
             val view = page ?: return
@@ -1002,18 +1144,22 @@ class MainActivity : AppCompatActivity() {
             root.postOnAnimation(task)
         }
 
+        fun neighbor(delta: Int): JSONObject? {
+            val start = cursor ?: if (model.reading) model.readerRow(items) ?: return null else null
+            val index = if (start == null) (list.firstVisiblePosition - drafts.visible.size).coerceAtLeast(0)
+                else items.indexOf(start).takeIf { it >= 0 }?.plus(delta) ?: return null
+            return items.getOrNull(index)
+        }
+
         fun step(delta: Int) {
-            val start = cursor ?: if (model.reading) model.readerRow(items) else null
-            if (model.reading && start == null) return
-            val index = if (start == null) list.firstVisiblePosition.coerceAtLeast(0)
-                else items.indexOf(start).takeIf { it >= 0 }?.plus(delta) ?: return
-            val row = items.getOrNull(index) ?: return
-            if (index !in list.firstVisiblePosition..list.lastVisiblePosition) list.setSelection(index)
+            val row = neighbor(delta) ?: return
+            val position = items.indexOf(row) + drafts.visible.size
+            if (position !in list.firstVisiblePosition..list.lastVisiblePosition) list.setSelection(position)
             open(row, arrow = true)
         }
 
         fun checkCursor() {
-            val row = if (model.reading) cursor ?: model.readerRow(items) else cursor ?: items.getOrNull(list.firstVisiblePosition)
+            val row = if (model.reading) cursor ?: model.readerRow(items) else cursor ?: items.getOrNull(list.firstVisiblePosition - drafts.visible.size)
             if (row == null) return
             cursor = row
             toggle(row.getInt("id"))
@@ -1047,15 +1193,28 @@ class MainActivity : AppCompatActivity() {
             }
             return DateUtils.formatDateTime(this@MainActivity, millis, flags)
         }
-        override fun getCount() = items.size
-        override fun getItem(position: Int) = items[position]
-        override fun getItemId(position: Int) = items[position].getLong("id")
+        override fun getCount() = items.size + drafts.visible.size
+        override fun getItem(position: Int) = drafts.visible.getOrNull(position)?.item ?: items[position - drafts.visible.size]
+        override fun getItemId(position: Int) = if (position < drafts.visible.size) -1L - position else getItem(position).getLong("id")
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (position < drafts.visible.size) 1 else 0
         private val backgrounds by lazy {
             resources.getIntArray(if (dark) MailUi.array.contact_picture_fallback_background_colors_dark
                 else MailUi.array.contact_picture_fallback_background_colors_light)
         }
         override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
             val unified = page?.optBoolean("unified") == true
+            val local = drafts.visible.getOrNull(position)
+            if (local != null) {
+                val origin = checkNotNull(page)
+                val view = convert as? smallthingz.ui.components.NativeSettingsRow
+                    ?: smallthingz.ui.components.NativeSettingsRow(this@MainActivity, palette.settingsControls)
+                local.bind(this@MainActivity, view, unified) {
+                    if (!inPage && editor == null && selection.isEmpty() && origin === model.page.value &&
+                        local in drafts.visible) model.openSavedDraft(origin, local)
+                }
+                return view
+            }
             fun swipe(action: Int): ((Int) -> Unit)? = when (action) {
                 1 -> { id -> model.send("seen", id) }
                 2 -> ::toggle
@@ -1081,14 +1240,15 @@ class MainActivity : AppCompatActivity() {
                 previewLines = recipe.previewLines, swipe = recipe.swipe, unified = unified,
                 swipeLeft = swipe(recipe.left), swipeRight = swipe(recipe.right),
             ).also { it.tag = recipe }
-            val item = items[position]
-            val binding = projection.actionBindingAt(position, item)
+            val messagePosition = position - drafts.visible.size
+            val item = items[messagePosition]
+            val binding = projection.actionBindingAt(messagePosition, item)
             val message = NativeMessageItemView.Message(
                 item.getInt("id"), item.label("subject"),
                 if (recipe.names) item.label("sender") else item.label("address").ifBlank { item.label("sender") },
                 item.label("address"),
                 item.label("preview"), item.optBoolean("read"), item.optBoolean("star"),
-                active = item === cursor, answered = item.optBoolean("answered"), forwarded = item.optBoolean("forwarded"),
+                active = false, answered = item.optBoolean("answered"), forwarded = item.optBoolean("forwarded"),
                 attachments = item.optBoolean("attachments"), threadCount = item.optInt("threadCount"),
                 account = accountLabel(item),
             )
@@ -1110,18 +1270,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        back.retirePreview()
+        motion.reset()
         web?.retireView()
         app.smallthingz.mcp.provider.McpUi.detach(this)
         super.onPause()
     }
 
     override fun onStop() {
+        choices?.close()
+        choices = null
         drawer.close()
         editor?.persistOnStop()
         super.onStop()
     }
 
     override fun onDestroy() {
+        motion.clear()
         clearPage()
         compose.close()
         connect.close()

@@ -1,5 +1,6 @@
 #pragma once
 #include <QtWidgets>
+#include "settings_icon.hpp"
 
 namespace smallthingz::bettermail {
 inline int sidebarHeight(const QFontMetrics &metrics) { return qMax(36, metrics.height() * 5 / 2); }
@@ -73,10 +74,53 @@ class SidebarButton final : public QToolButton {
 };
 
 class AccountPicker final : public QComboBox {
+    // Keep the command outside the roster so it never becomes the current account.
+    class AccountList final : public QListView {
+        void resizeEvent(QResizeEvent *event) override {
+            QListView::resizeEvent(event);
+            if (add) add->setGeometry(0, height()-add->height(), width(), add->height());
+        }
+    public:
+        QPushButton *add = nullptr;
+        void installFooter() {
+            add = new QPushButton(settingsIcon(SettingsGlyph::Add), tr("Add account"), this);
+            add->setObjectName("addAccountFooter");
+            add->setFixedHeight(sidebarHeight(fontMetrics()));
+            setViewportMargins(0, 0, 0, add->height());
+            setMinimumHeight(2 * add->height());
+        }
+    };
+    AccountList *popup = new AccountList;
+    bool eventFilter(QObject *target, QEvent *event) override {
+        if (event->type() == QEvent::KeyPress && popup->add) {
+            const auto key = static_cast<QKeyEvent *>(event)->key();
+            if (target == popup && (key == Qt::Key_Tab ||
+                (key == Qt::Key_Down && popup->currentIndex().row() == count()-1))) {
+                popup->add->setFocus();
+                return true;
+            }
+            if (target == popup->add) {
+                if (key == Qt::Key_Return || key == Qt::Key_Enter) popup->add->click();
+                else if (key == Qt::Key_Escape) hidePopup();
+                else if (key == Qt::Key_Up || key == Qt::Key_Backtab) popup->setFocus();
+                else return false;
+                return true;
+            }
+        }
+        return QComboBox::eventFilter(target, event);
+    }
 public:
+    void addAccountCommand(QAction *action) {
+        popup->installFooter();
+        popup->installEventFilter(this);
+        popup->add->installEventFilter(this);
+        connect(popup->add, &QPushButton::clicked, this, [this, action] {
+            hidePopup();
+            QTimer::singleShot(0, action, &QAction::trigger);
+        });
+    }
     bool iconsOnly = false;
     AccountPicker() {
-        auto popup = new QListView;
         popup->setFrameShape(QFrame::NoFrame);
         popup->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         popup->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);

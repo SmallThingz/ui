@@ -8,7 +8,7 @@ struct Settings {
     int lines = 2;
     bool sender = true;
     bool portraits = true;
-    int previewLines() const { return lines; }
+    int messageLines() const { return lines; }
     bool senderFirst() const { return sender; }
     bool avatars() const { return portraits; }
     MailListPresentation::DateMode dateMode() const { return MailListPresentation::DateMode::Contextual; }
@@ -17,6 +17,19 @@ struct Settings {
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    for (const bool dark : {true, false}) {
+        for (const bool cursor : {true, false}) {
+            QPalette palette;
+            palette.setColor(QPalette::Base, dark ? Qt::black : Qt::white);
+            palette.setColor(QPalette::Text, dark ? Qt::white : Qt::black);
+            palette.setColor(QPalette::Highlight, QColor(dark ? "#ebdaff" : "#308cc6"));
+            palette.setColor(QPalette::HighlightedText, Qt::white);
+            smallthingz::bettermail::selectMessagePalette(palette, cursor);
+            const auto paper = MailReaderColors::luminance(palette.highlight().color()) + .05;
+            const auto ink = MailReaderColors::luminance(palette.highlightedText().color()) + .05;
+            require(qMax(paper, ink) / qMin(paper, ink) >= 4.5);
+        }
+    }
     Settings settings;
     QListWidget rows;
     auto *row = new QListWidgetItem(&rows);
@@ -51,19 +64,33 @@ int main(int argc, char **argv) {
     option.rect = QRect(0, 0, 380, 120);
     const auto index = rows.model()->index(0, 0);
     const int regular = delegate.sizeHint(option, index).height();
-    settings.lines = 0;
-    require(delegate.sizeHint(option, index).height() == regular);
+    settings.lines = 3;
+    require(delegate.sizeHint(option, index).height() == regular + option.fontMetrics.lineSpacing() + 1);
     require(summary("Subject", "  first\nsecond ") == "Subject – first second");
     require(summary("Subject", " ") == "Subject");
-    settings.lines = 2;
-    QPixmap canvas(option.rect.size());
-    canvas.fill(Qt::transparent);
-    QPainter paint(&canvas);
-    delegate.paint(&paint, option, index);
-    option.state |= QStyle::State_Selected;
-    delegate.paint(&paint, option, index);
-    paint.end();
-    require(!canvas.isNull());
+    // Check the pixels for each preview line, including the last one after clipping.
+    const auto snippet = QStringLiteral("Line wrapping must preserve the final preview line. ").repeated(10);
+    for (int width : {224, 520}) for (int lines : {2, 3}) for (bool selected : {false, true}) {
+        settings.lines = lines;
+        option.rect.setSize({width, delegate.sizeHint(option, index).height()});
+        option.state.setFlag(QStyle::State_Selected, selected);
+        auto render = [&](const QString &preview) {
+            row->setData(PreviewRole, preview);
+            QImage canvas(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+            canvas.fill(Qt::transparent);
+            QPainter paint(&canvas);
+            delegate.paint(&paint, option, index);
+            paint.end();
+            return canvas;
+        };
+        const auto empty = render({});
+        const auto filled = render(snippet);
+        const int h = option.fontMetrics.lineSpacing();
+        for (int i = 0; i < lines; ++i) {
+            const QRect strip(0, qMax(2, h / 5) + (2 + i) * (h + 1) + 1, width, h - 1);
+            require(filled.copy(strip) != empty.copy(strip));
+        }
+    }
 
     smallthingz::bettermail::MailSplitter split;
     auto *feed = new QWidget;

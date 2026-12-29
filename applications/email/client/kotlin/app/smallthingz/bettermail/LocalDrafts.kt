@@ -1,89 +1,136 @@
 package app.smallthingz.bettermail
 
-import android.view.Choreographer
-import android.view.Gravity
-import android.widget.LinearLayout
-import smallthingz.ui.components.NativeCompactStatusSlot
-import smallthingz.ui.email.EmailPageStatus
-import smallthingz.ui.interaction.view.readCachedAnimatorDurationScale
-import smallthingz.ui.platform.AndroidUiFrameClock
 import android.text.format.DateUtils
-import smallthingz.ui.email.awaitMailDraftRead
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import smallthingz.ui.components.NativeSettingsRow
-import smallthingz.ui.components.NativeText
-import smallthingz.ui.components.NativeTextStyle
 
-/** Recovery reads only this account's durable editor snapshots. */
-internal fun MainActivity.showLocalDrafts(owner: JSONObject) {
-    if (!model.ownsLocalDraft(owner)) return
-    val rows = column()
-    val summary = NativeText(this, palette.pageControls, NativeTextStyle(14f,20f)).apply {
-        text = "Saved copies for ${owner.getString("user")}. Your provider may also have a copy."
-        setTextColor(palette.onSurfaceVariant)
-        setPadding(0,0,0,dp(12))
+internal data class SavedDraft(val owner: Pair<String, String>, val item: JSONObject) {
+    fun matches(query: String) = query.isBlank() || listOf(owner.second, item.label("to"), item.label("subject"))
+        .any { it.contains(query, true) }
+
+    fun mirrors(page: JSONObject, row: JSONObject): Boolean {
+        val key = item.label("providerKey")
+        val folder = item.label("providerFolder")
+        if (key.isEmpty() || folder.isEmpty() || key != row.opt("key")) return false
+        if (!page.optBoolean("unified")) return owner == UnifiedMailboxRoute.owner(page.optJSONObject("draftOwner")) &&
+            folder == UnifiedMailboxRoute.folderKey(page)
+        val source = page.optJSONArray("accountCounts")?.objects()?.singleOrNull {
+            it.opt("index") == row.opt("accountIndex")
+        } ?: return false
+        return owner == UnifiedMailboxRoute.owner(source.optJSONObject("owner")) &&
+            source.opt("folder") == row.opt("folder") && folder == UnifiedMailboxRoute.folderKey(source)
     }
-    val status = NativeCompactStatusSlot(this, palette, AndroidUiFrameClock(Choreographer.getInstance()),
-        lifecycleScope, { readCachedAnimatorDurationScale(this) }, textStyle = NativeTextStyle(14f,20f))
-    rows.addView(summary,-1,-2)
-    rows.addView(status, LinearLayout.LayoutParams(-2,-2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-    var job: Job? = null
-    var loadRevision = 0L
-    showPage("Recover drafts",rows,route="local-drafts",onBack={serverSettings()},cleanup={job?.cancel()})
-    fun current(): Boolean {
-        if (!rows.isAttachedToWindow || model.route != "local-drafts") return false
-        if (model.ownsLocalDraft(owner)) return true
-        while (rows.childCount > 2) rows.removeViewAt(2)
-        status.bind(EmailPageStatus.draftsFailed("Account changed. Open Recover drafts again."),palette)
-        return false
+
+    fun bind(ui: MainActivity, row: NativeSettingsRow, unified: Boolean, open: () -> Unit) {
+        val detail = listOfNotNull(
+            item.label("to").ifBlank { "No recipient" },
+            owner.second.takeIf { unified },
+            when {
+                item.optBoolean("uncertain") -> "Delivery uncertain"
+                !item.optBoolean("providerSynced") -> "Saved on this device"
+                else -> null
+            }
+        ).joinToString(" · ")
+        row.bind(item.label("subject").ifBlank { "(No subject)" }, detail,
+            icon = ui.getDrawable(R.drawable.ic_drafts),
+            value = DateUtils.getRelativeTimeSpanString(item.optLong("updated"),
+                System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS), onClick = open)
     }
-    fun load() {
-        if (job?.isActive == true) return
-        val operationId = ++loadRevision
-        status.bind(EmailPageStatus.draftsLoading(operationId,model.busy.value || model.localDraftBusy.value),palette)
-        job = lifecycleScope.launch {
-            try {
-                if (!awaitMailDraftRead(model.busy, model.localDraftBusy) { current() }) return@launch
-                status.bind(EmailPageStatus.draftsLoading(operationId,false),palette)
-                val result=model.localDraftRequest("draft-list",owner)
-                ensureActive()
-                if (!current()) return@launch
-                while (rows.childCount>2) rows.removeViewAt(2)
-                val entries=result.getJSONArray("drafts")
-                status.bind(EmailPageStatus.draftsResult(entries.length()),palette)
-                for(i in 0 until entries.length()){
-                    val item=entries.getJSONObject(i)
-                    val title=item.optString("subject").ifBlank { "(No subject)" }
-                    val updated=DateUtils.getRelativeTimeSpanString(item.optLong("updated"),
-                        System.currentTimeMillis(),DateUtils.MINUTE_IN_MILLIS).toString()
-                    val detail=listOf(item.optString("to").ifBlank{"No recipient"},updated,
-                        "Delivery uncertain".takeIf{item.optBoolean("uncertain")}).filterNotNull().joinToString(" · ")
-                    rows.addView(NativeSettingsRow(this@showLocalDrafts,palette.settingsControls).apply{
-                        bind(title,value=detail){
-                            if(job?.isActive==true || !current()) return@bind
-                            job=lifecycleScope.launch {
-                                try {
-                                    val opened=model.localDraftRequest("draft-read",owner,item)
-                                    ensureActive()
-                                    if(!current())return@launch
-                                    val exact=opened.getJSONObject("draft")
-                                    check(exact.getString("id")==item.getString("id"))
-                                    val fields=opened.getJSONObject("editor").put("localDraft",exact)
-                                    editor=Composer(this@showLocalDrafts,fields)
-                                }catch(cancelled:CancellationException){throw cancelled}
-                                catch(error:Exception){if(current())notice(error.message?:"Cannot open local draft")}
-                            }
-                        }
-                    },-1,-2)
+}
+
+internal fun draftFolder(page: JSONObject): Int? =
+    if (page.optBoolean("unified")) page.optJSONArray("folders")?.objects()
+        ?.indexOfFirst { it.opt("key") == "drafts" }?.takeIf { it >= 0 }
+    else UnifiedFolders.index(page, "drafts")
+
+/** Local rows are editor receipts, never message IDs or IMAP action targets. */
+internal class DraftFolder(private val ui: MainActivity, private val changed: () -> Unit) {
+    private var page: JSONObject? = null
+    private var revision = -1L
+    private var job: Job? = null
+    private var entries = emptyList<SavedDraft>()
+    var visible = emptyList<SavedDraft>()
+        private set
+    var localOnly: JSONObject? = null
+
+    fun bind(view: JSONObject, query: String) {
+        val model = ui.model
+        if (view !== localOnly) localOnly = null
+        val current = view.takeIf { it === localOnly || draftFolder(it) == it.optInt("folder", -1) }
+        if (page !== current || revision != model.draftRevision.value) {
+            job?.cancel()
+            page = current
+            revision = model.draftRevision.value
+            entries = emptyList()
+            if (current != null && MailEngine.available) job = ui.lifecycleScope.launch {
+                try {
+                    val loaded = model.savedDrafts(current)
+                    if (page === current && model.listPage() === current) {
+                        entries = loaded
+                        changed()
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (model.listPage() === current) ui.notice("Could not load saved drafts")
                 }
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(error:Exception){if(current())status.bind(EmailPageStatus.draftsFailed(error.message),palette)}
+            }
+        }
+        visible = if (current == null) emptyList() else entries.filter { it.matches(query) }
+    }
+}
+
+
+/** A provider-only draft is a new copy. No local revision or sender data
+ * may cross from the message into the composer. */
+internal data class ProviderDraft(val id: Long, val owner: Pair<String, String>, val folder: String, val key: String) {
+    companion object {
+        fun capture(page: JSONObject): ProviderDraft? {
+            val index = page.optInt("folder", -1)
+            if (page.optBoolean("unified") || index < 0 || draftFolder(page) != index) return null
+            val row = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected", -1)) ?: return null
+            return ProviderDraft(page.originalSourceId() ?: return null,
+                UnifiedMailboxRoute.owner(page.optJSONObject("draftOwner"), canonical = true) ?: return null,
+                UnifiedMailboxRoute.folderKey(page) ?: return null,
+                row.label("key").takeIf { it.isNotBlank() } ?: return null)
         }
     }
-    load()
+
+    fun request(): JSONObject = JSONObject().put("action","message-source").put("path","draft-copy")
+        .put("id",id).put("key",key).put("folderKey",folder)
+        .put("owner", JSONObject().put("host",owner.first).put("user",owner.second))
+
+    fun editor(result: JSONObject): JSONObject {
+        check(result.optLong("id", -1) == id && result.opt("key") == key && result.opt("folderKey") == folder &&
+            UnifiedMailboxRoute.owner(result.optJSONObject("owner"), canonical = true) == owner)
+        val fields = result.getJSONObject("editor")
+        val copy = JSONObject()
+        for (name in listOf("to","cc","bcc","subject","body","replyTo","parent")) {
+            fields.opt(name)?.let { copy.put(name, it as String) }
+        }
+        check(copy.has("body"))
+        fields.optJSONArray("attachments")?.let { copy.put("attachments", it) }
+        return copy
+    }
+}
+
+internal fun MainActivity.editDraftCopy(page: JSONObject, source: ProviderDraft) {
+    fun current() = !inPage && editor == null && model.reading && model.page.value === page &&
+        source == ProviderDraft.capture(page) && model.ownsLocalDraft(page.getJSONObject("draftOwner"))
+    if (!current()) return
+    lifecycleScope.launch {
+        try {
+            val (copy, plain) = kotlinx.coroutines.withContext(MailEngine.worker) {
+                val result = JSONObject(MailEngine.request(source.request().toString()))
+                source.editor(result) to result.optBoolean("plainCopy")
+            }
+            if (!current()) return@launch
+            editor = Composer(this@editDraftCopy, copy)
+            if (plain) notice("This copy uses plain text. The original draft is unchanged.")
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { if (current()) notice("Could not copy this draft. The original is unchanged.") }
+    }
 }

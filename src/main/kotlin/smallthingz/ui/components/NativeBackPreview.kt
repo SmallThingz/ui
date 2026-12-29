@@ -18,14 +18,20 @@ class NativeBackPreview(
     private val progressChanged: (Float) -> Unit = {},
     private val commit: (fromGesture: Boolean) -> Unit,
 ) : OnBackPressedCallback(enabled), View.OnAttachStateChangeListener, ViewTreeObserver.OnWindowFocusChangeListener {
-    internal interface Motion {
-        fun begin()
+    interface Motion {
+        fun begin() = Unit
+        fun begin(edge: Int) = begin()
         fun seek(progress: Float)
         fun finish(committed: Boolean)
     }
 
     internal constructor(target: () -> View?, motion: Motion, commit: (Boolean) -> Unit) :
         this(true, target, commit = commit) {
+        this.motion = motion
+    }
+
+    constructor(enabled: Boolean, target: () -> View?, owner: () -> Any?, motion: Motion, commit: (Boolean) -> Unit) :
+        this(enabled, target, owner, commit = commit) {
         this.motion = motion
     }
 
@@ -54,7 +60,7 @@ class NativeBackPreview(
         distance = travelDp * view.resources.displayMetrics.density * if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
         view.addOnAttachStateChangeListener(this)
         view.viewTreeObserver.addOnWindowFocusChangeListener(this)
-        if (ValueAnimator.areAnimatorsEnabled()) motion?.begin()
+        if (ValueAnimator.areAnimatorsEnabled()) motion?.begin(backEvent.swipeEdge)
         handleOnBackProgressed(backEvent)
     }
 

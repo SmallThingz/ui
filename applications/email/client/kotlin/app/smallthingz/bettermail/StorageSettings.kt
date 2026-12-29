@@ -11,7 +11,12 @@ import android.widget.FrameLayout
 import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.nativeActionSpinner
 import android.widget.ScrollView
-import smallthingz.ui.email.MailStorageDrilldown
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.ListView
+import smallthingz.ui.components.NativeSettingsRow
+import smallthingz.ui.email.bindStorageItem
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -24,15 +29,33 @@ import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import java.util.Date
 
 /** Explicit storage route; each row is a single app-owned receipt, never a raw pathname. */
-internal fun MainActivity.storageSettings() {
+internal fun MainActivity.storageSettings(
+    remove: suspend ManagedMailStorage.(ManagedMailStorage.Snapshot, String) -> ManagedMailStorage.DeleteResult =
+        { snapshot, id -> withContext(MailEngine.worker) { delete(snapshot, id) } },
+    scan: suspend ManagedMailStorage.() -> ManagedMailStorage.Snapshot = { scanReadOnly() },
+) {
     val storage = ManagedMailStorage(filesDir, cacheDir)
     val body = column()
     val recipe = controls.uiAppearance.groupSurfaces.settingsGroup
     val colors = palette
-    val categoryColors = ManagedMailStorage.Category.entries.map { EmailStorageChart.categoryColor(it.ordinal, colors) }
+    val categories = ManagedMailStorage.Category.entries - ManagedMailStorage.Category.OTHER
     val spacing = controls.uiAppearance.settingsSelectors.retentionSection
     var current: ManagedMailStorage.Snapshot? = null
-    val drilldown = MailStorageDrilldown<ManagedMailStorage.Category>()
+    var category: ManagedMailStorage.Category? = null
+    val host = FrameLayout(this)
+    val inset = dp(spacing.sideInsetDp)
+    val overview = ScrollView(this).apply {
+        setPadding(inset, dp(spacing.stackedGapDp), inset, dp(24))
+        clipToPadding = false
+        addView(body, -1, -2)
+    }
+    val inventory = ListView(this).apply {
+        setBackgroundColor(colors.background)
+        setPadding(inset, dp(spacing.stackedGapDp), inset, dp(24))
+        clipToPadding = false
+        divider = null
+        dividerHeight = dp(2)
+    }
     val flight = MailStorageFlight()
     var job: Job? = null
     var confirmation: MailSheet? = null
@@ -43,17 +66,18 @@ internal fun MainActivity.storageSettings() {
         })
     }
     lateinit var render: () -> Unit
-    fun navigate(change: () -> Unit) {
+    fun navigate(next: ManagedMailStorage.Category?) {
         if (!flight.admitsNavigation(current != null)) return
-        change()
+        motion.reset()
+        category = next
         render()
-        (body.parent as? ScrollView)?.scrollTo(0, 0)
+        motion.enter(host.getChildAt(0), next == null)
     }
     fun refresh() {
         val token = flight.begin() ?: return
         render()
         job = lifecycleScope.launch {
-            val measured = storage.scanReadOnly()
+            val measured = scan(storage)
             // A restored route may receive its result before initial window attachment.
             // Only the route cleanup retires ownership; attachment is an admission gate.
             if (!flight.finish(token)) return@launch
@@ -62,31 +86,25 @@ internal fun MainActivity.storageSettings() {
         }
     }
     fun confirm(item: ManagedMailStorage.Item, snapshot: ManagedMailStorage.Snapshot) {
-        if (flight.closed || flight.working || !body.isAttachedToWindow || current !== snapshot || !item.removable) return
+        if (flight.closed || flight.working || !host.isAttachedToWindow || current !== snapshot || !item.removable) return
         confirmation?.dismiss()
-        val note = when (item.category) {
-            ManagedMailStorage.Category.MESSAGES -> "Only the downloaded offline copy is removed. The original message on your mail server is not deleted. Reconnecting may download it again."
-            ManagedMailStorage.Category.IMAGES -> "Only the cached image is removed. It may be loaded again if you allow remote images."
-            ManagedMailStorage.Category.ATTACHMENTS -> "Only this temporary local copy is removed. Saved files and original message attachments are unchanged. An external viewer may need to reopen the attachment."
-            else -> return
-        }
-        confirmation = MailSheet(this).setTitle("Remove cached item?")
-            .setMessage("${item.label}\n${size(item.bytes)}\n\n$note")
+        confirmation = MailSheet(this).setTitle("Remove cached copy?")
+            .setMessage("${item.label} · ${size(item.bytes)}")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
-                if (body.isAttachedToWindow && current === snapshot) {
+                if (host.isAttachedToWindow && current === snapshot) {
                     val token = flight.begin() ?: return@setPositiveButton
                     render()
                     job = lifecycleScope.launch {
                         // Only removal must exclude the serialized mail cache writers.
-                        val result = withContext(MailEngine.worker) { storage.delete(snapshot, item.id) }
-                        val measured = storage.scanReadOnly()
+                        val result = remove(storage, snapshot, item.id)
+                        val measured = scan(storage)
                         if (!flight.finish(token)) return@launch
                         current = measured
                         render()
                         notice(when (result) {
                             ManagedMailStorage.DeleteResult.DELETED -> "Cached item removed"
-                            ManagedMailStorage.DeleteResult.CHANGED -> "Item changed or was already removed. Storage refreshed; choose it again."
+                            ManagedMailStorage.DeleteResult.CHANGED -> "Storage changed. Choose the item again."
                             ManagedMailStorage.DeleteResult.PROTECTED -> "This item is protected and was not removed"
                             ManagedMailStorage.DeleteResult.FAILED -> "Could not remove cached item"
                         })
@@ -94,20 +112,61 @@ internal fun MainActivity.storageSettings() {
                 }
             }.setOnDismissListener { sheet -> if (confirmation === sheet) confirmation = null }.show()
     }
+    lateinit var refreshAction: android.view.MenuItem
+    fun showInventory(snapshot: ManagedMailStorage.Snapshot, selected: ManagedMailStorage.Category) {
+        val entries = snapshot.entries(selected)
+        val first = inventory.firstVisiblePosition.coerceAtLeast(0)
+        val top = (inventory.getChildAt(0)?.top ?: inventory.paddingTop) - inventory.paddingTop
+        val dateFormat = android.text.format.DateFormat.getDateFormat(this)
+        val remove = { item: ManagedMailStorage.Item -> confirm(item, snapshot) }
+        inventory.adapter = object : BaseAdapter() {
+            override fun getCount() = entries.size
+            override fun getItem(position: Int) = entries[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getViewTypeCount() = 2
+            override fun getItemViewType(position: Int) = if (entries[position].removable) 1 else 0
+            override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+                val item = entries[position]
+                val date = dateFormat.format(Date(item.modifiedMillis))
+                val bytes = size(item.bytes)
+                if (recycled != null) {
+                    (recycled.tag as NativeSettingsRow).bindStorageItem(item, date, bytes, flight.working, remove)
+                    return recycled
+                }
+                val section = SettingsSection(parent.context, colors, recipe)
+                section.view.tag = section.storageItemRow(item, date, bytes, controls, flight.working, remove)
+                return section.view
+            }
+        }
+        inventory.setSelectionFromTop(first.coerceAtMost(entries.lastIndex), top)
+    }
     render = {
-        body.removeAllViews()
         val snapshot = current
-        if (flight.working) group().row("Storage used").setAccessory(nativeActionSpinner(this, colors.primary).apply {
+        val selected = category?.takeIf { (snapshot?.totals?.get(it) ?: 0) > 0 }
+        category = selected
+        if (selected == null) body.removeAllViews()
+        val target = if (selected != null) inventory else overview
+        if (target.parent !== host) {
+            host.removeAllViews()
+            host.addView(target, -1, -1)
+        }
+        motion.nested = if (selected != null) MailPageMotion.Surface(inventory, overview) else null
+        target.accessibilityPaneTitle = selected?.label ?: "Storage"
+        refreshAction.isVisible = selected == null
+        if (flight.working && selected == null) group().row("Updating storage").setAccessory(nativeActionSpinner(this, colors.primary).apply {
             NativeForeground.bindProgress(this, colors.pageControls)
             contentDescription = "Updating local storage"
         }, FrameLayout.LayoutParams(dp(24), dp(24)))
         if (snapshot != null) {
-            val selected = drilldown.category
-            if (snapshot.partial) group().row("Partial inventory", "At least ${size(snapshot.bytes)} in managed storage")
+            if (selected == null && snapshot.partial) group().row("Partial inventory")
             if (selected == null) {
-                val total = size(snapshot.bytes)
+                toolbar.setHeading("Storage")
+                inventory.adapter = null
+                val visible = categories.filter { snapshot.totals.getValue(it) > 0 }
+                val totals = visible.map { snapshot.totals.getValue(it) }
+                val total = size(totals.fold(0L) { sum, bytes -> sum + bytes.coerceAtMost(Long.MAX_VALUE - sum) })
                 val chart = EmailStorageChart(body.context, 176).apply {
-                    bind(ManagedMailStorage.Category.entries.map { snapshot.totals.getValue(it) }, colors, categoryColors)
+                    bind(totals, colors, visible.map { EmailStorageChart.categoryColor(it.ordinal, colors) })
                 }
                 val label = NativeText(this, colors.pageControls, NativeTextStyle(22f, weight = 600)).apply {
                     text = if (snapshot.partial) "≥ $total" else total
@@ -120,43 +179,27 @@ internal fun MainActivity.storageSettings() {
                     addView(chart, -1, -1)
                     addView(label, FrameLayout.LayoutParams(dp(112), dp(48), Gravity.CENTER))
                 }, -1, dp(200))
-                val categories = group()
-                for (entry in ManagedMailStorage.Category.entries) {
+                val legend = group()
+                for (entry in visible) {
                     val count = snapshot.entries(entry).size
                     val quantity = when (count) {
-                        0 -> if (snapshot.partial) "No items found in partial scan" else "No items"
                         1 -> "1 item"
                         else -> "$count items"
                     }
-                    categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
-                        icon = EmailStorageChart.legendDot(categoryColors[entry.ordinal]),
-                        onClick = { navigate { drilldown.open(entry) } })
+                    legend.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
+                        icon = EmailStorageChart.legendDot(EmailStorageChart.categoryColor(entry.ordinal, colors), dp(16)),
+                        onClick = { navigate(entry) })
                 }
             } else {
-                val entries = snapshot.entries(selected)
-                val page = drilldown.window(entries)
-                val items = group()
-                items.row(selected.label, if (entries.isEmpty()) {
-                    if (snapshot.partial) "No items found in partial scan" else "No items"
-                } else "Showing ${page.start + 1}–${page.end} of ${page.total}", size(snapshot.totals.getValue(selected)))
-                items.row("All categories", onClick = { navigate { drilldown.back() } })
-                val dateFormat = android.text.format.DateFormat.getDateFormat(this)
-                page.rows.forEach { item ->
-                    val date = dateFormat.format(Date(item.modifiedMillis))
-                    items.storageItemRow(item, date, size(item.bytes), controls, flight.working) { chosen ->
-                        confirm(chosen, snapshot)
-                    }
-                }
-                if (page.hasPrevious) items.row("Previous items", onClick = { navigate { drilldown.move(-1) } })
-                if (page.hasNext) items.row("Next items", onClick = { navigate { drilldown.move(1) } })
+                val amount = size(snapshot.totals.getValue(selected))
+                toolbar.setHeading(selected.label, trailing = if (snapshot.partial) "≥ $amount" else amount)
+                showInventory(snapshot, selected)
             }
         }
-        group().row("Refresh storage", icon = glyph(Glyph.RestartAlt), enabled = !flight.working,
-            onClick = { refresh() })
     }
-    showPage("Storage", body, "storage", onBack = {
+    showPage("Storage", host, "storage", selfScrolling = true, onBack = {
         if (!flight.closed) {
-            if (drilldown.category != null) navigate { drilldown.back() } else settings()
+            if (category != null) navigate(null) else settings()
         }
     }) {
         flight.close()
@@ -164,6 +207,11 @@ internal fun MainActivity.storageSettings() {
         confirmation = null
         job?.cancel()
         job = null
+    }
+    refreshAction = toolbar.menu.add("Refresh storage").apply {
+        setIcon(glyph(Glyph.RestartAlt))
+        setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        setOnMenuItemClickListener { refresh(); true }
     }
     refresh()
 }

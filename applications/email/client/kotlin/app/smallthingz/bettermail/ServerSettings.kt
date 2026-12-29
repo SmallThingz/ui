@@ -1,6 +1,8 @@
 package app.smallthingz.bettermail
 
 import android.util.Patterns
+import androidx.core.view.isVisible
+import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import smallthingz.ui.R as MailUi
 import org.json.JSONObject
@@ -18,15 +20,8 @@ internal fun MainActivity.serverSettings() {
     val account = model.settingsAccount() ?: return settings()
     val user = account.user
     val host = account.host
-    val automatic = account.automatic
-    val outgoing = account.outgoing
     fun valid() = model.settingsIndex == index &&
-        model.settingsAccount()?.let { it.user == user && it.host == host && it.automatic == automatic && it.pending == account.pending } == true
-    val smtp = when {
-        !automatic -> outgoing?.label("host").orEmpty()
-        host.equals("imap.gmail.com", true) || host.equals("imap.googlemail.com", true) -> "smtp.gmail.com"
-        else -> "smtp.office365.com"
-    }
+        model.settingsAccount()?.let { it.user == user && it.host == host && it.automatic == account.automatic && it.pending == account.pending } == true
     val body = column()
     fun group() = SettingsSection(this, palette, controls.uiAppearance.groupSurfaces.settingsGroup).also {
         body.addView(it.view, LinearLayout.LayoutParams(-1, -2).apply {
@@ -47,48 +42,21 @@ internal fun MainActivity.serverSettings() {
     } else {
         val prefs = MailAccountPreferences(this, host, user)
         identity.row("Profile picture", user, icon = getDrawable(R.drawable.ic_person)) {
-            if (current()) editProfile(prefs, ::current)
+            if (current()) profileSettings()
         }.setAccessory(accountAvatarView("$user · $host", false))
-        val minutes = listOf(0, 1, 5, 15, 30, 60)
-        fun interval(value: Int) = when (value) {
-            0 -> "Manual"
-            1 -> "1 minute"
-            else -> "$value minutes"
+        identity.row("Auto-refresh", value = intervalLabel(prefs.refreshMinutes), icon = glyph(Glyph.RestartAlt)) {
+            if (current()) refreshSettings()
         }
-        identity.row("Auto-refresh", value = interval(prefs.refreshMinutes), icon = glyph(Glyph.RestartAlt)) {
-            if (current()) choose("Auto-refresh", minutes.map(::interval)) { i ->
-                if (current()) {
-                    prefs.refreshMinutes = minutes[i]
-                    scheduleAutoRefresh()
-                    serverSettings()
-                }
-            }
-        }
-        identity.row("Folders", "Choose which folders to show", icon = glyph(Glyph.Folder)) {
+        identity.row("Folders", icon = glyph(Glyph.Folder)) {
             if (current()) folderSettings()
         }
-        identity.row("Recover drafts", "Saved copies on this device", icon = getDrawable(R.drawable.ic_drafts)) {
-            if (current()) model.openDraftRecovery(index) { owner ->
-                if (current()) showLocalDrafts(owner)
-            }
-        }
         val servers = group()
-        fun edit(sending: Boolean): () -> Unit = {
-            if (current()) {
-                if (!automatic) editServer(sending, user, host, outgoing, false, ::valid)
-                else MailSheet(this).setTitle("Use a custom server?")
-                    .setMessage("Keep $user on $host signed in with OAuth. Connect a separate manual account with an app password." +
-                        if (sending) " Enter SMTP first, then connect its IMAP account." else "")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Set up") { _, _ ->
-                        if (current()) editServer(sending, user, host, null, true, ::valid)
-                    }.show()
-            }
+        servers.row("Incoming server", host, icon = getDrawable(MailUi.drawable.ic_inbox)) {
+            if (current()) accountServer(false)
         }
-        servers.row("Incoming server", "$host · IMAP · TLS · 993", icon = getDrawable(MailUi.drawable.ic_inbox), onClick = edit(false))
-        val security = if (automatic) "STARTTLS · 587" else "TLS · 465"
-        servers.row("Outgoing server", if (smtp.isBlank()) "Set up SMTP" else "$smtp · SMTP · $security",
-            icon = getDrawable(MailUi.drawable.ic_send), onClick = edit(true))
+        servers.row("Outgoing server", account.outgoingHost().ifBlank { "SMTP" }, icon = getDrawable(MailUi.drawable.ic_send)) {
+            if (current()) accountServer(true)
+        }
     }
     group().row("Remove account", icon = glyph(Glyph.Delete)) {
         if (current()) MailSheet(this).setTitle("Remove account?")
@@ -100,91 +68,128 @@ internal fun MainActivity.serverSettings() {
     showPage("Account settings", body, "servers", onBack = { settings() })
 }
 
-private fun MainActivity.editServer(sending: Boolean, user: String, host: String, outgoing: JSONObject?, manualSetup: Boolean, valid: () -> Boolean) {
-    val specs = buildList {
-        if (sending) add(CredentialFieldSpec(ServerField.FROM, "From address", CredentialKeyboard.TEXT))
-        add(CredentialFieldSpec(ServerField.HOST, if (sending) "SMTP server" else "IMAP server", CredentialKeyboard.URI))
-        add(CredentialFieldSpec(ServerField.USER, "Username", CredentialKeyboard.TEXT))
-        add(CredentialFieldSpec(ServerField.PASSWORD, "App password"))
+private fun MailModel.AccountSettings.outgoingHost(): String = smtpHost.ifBlank {
+    when (host.lowercase()) {
+        "imap.gmail.com", "imap.googlemail.com" -> "smtp.gmail.com"
+        "outlook.office365.com", "imap-mail.outlook.com" -> "smtp.office365.com"
+        else -> discoverMail(user.substringAfterLast('@', ""))?.takeIf { host.equals(it.host, true) }?.smtp.orEmpty()
     }
-    // Keep secrets out of the editable form, including when both servers use the same username.
-    val values = mutableMapOf(
-        ServerField.HOST to if (manualSetup) "" else if (sending) outgoing?.label("host").orEmpty() else host,
-        ServerField.USER to if (sending) outgoing?.label("user").orEmpty().ifBlank { user } else user,
-        ServerField.FROM to outgoing?.label("from").orEmpty().ifBlank { user.takeIf { '@' in it }.orEmpty() },
+}
+
+internal fun MainActivity.accountServer(sending: Boolean) {
+    val account = model.settingsAccount()?.takeUnless { it.pending } ?: return settings()
+    val title = if (sending) "Outgoing server" else "Incoming server"
+    val route = if (sending) "outgoing-server" else "incoming-server"
+    val body = column()
+    fun current(): Boolean {
+        if (!body.isAttachedToWindow) return false
+        if (model.settingsCurrent(account)) return true
+        notice("Account changed. Reopen settings.")
+        return false
+    }
+    val details = SettingsSection(this, palette, controls.uiAppearance.groupSurfaces.settingsGroup)
+    body.addView(details.view, -1, -2)
+    val smtp = account.outgoingHost()
+    val startTls = sending && account.automatic
+    details.row("Protocol", value = if (sending) "SMTP" else "IMAP")
+    if (!sending || account.automatic) {
+        details.row("Server", value = if (sending) smtp.ifBlank { "Managed by provider" } else account.host)
+        details.row("Username", value = account.user)
+    }
+    details.row("Port", value = if (!sending) "993" else if (startTls) "587" else "465")
+    details.row("Connection security", value = if (startTls) "STARTTLS" else "SSL/TLS")
+    details.row("Authentication", value = if (account.automatic) "OAuth2" else "App password")
+    if (!sending) {
+        val prefs = MailAccountPreferences(this, account.host, account.user)
+        details.row("Auto-refresh", value = intervalLabel(prefs.refreshMinutes), icon = glyph(Glyph.RestartAlt)) {
+            if (current()) refreshSettings(returnToIncoming = true)
+        }
+        details.row("Folders", icon = glyph(Glyph.Folder)) {
+            if (current()) folderSettings(returnToIncoming = true)
+        }
+    }
+    if (account.automatic) {
+        showPage(title, body, route, onBack = { serverSettings() })
+        return
+    }
+    val values = mutableMapOf(ServerField.HOST to smtp, ServerField.USER to account.smtpUser, ServerField.FROM to account.from)
+    val specs = listOf(
+        CredentialFieldSpec(ServerField.HOST, "SMTP server", CredentialKeyboard.URI),
+        CredentialFieldSpec(ServerField.USER, "Username", CredentialKeyboard.TEXT),
+        CredentialFieldSpec(ServerField.FROM, "From address", CredentialKeyboard.TEXT),
     )
-    fun identity() = values.getValue(ServerField.HOST).trim() to values.getValue(ServerField.USER).trim()
-    lateinit var form: CredentialFieldGroup<ServerField>
+    fun field(id: ServerField) = values[id].orEmpty().trim()
+    fun keep() = sending && account.canKeepPassword(field(ServerField.HOST), field(ServerField.USER))
+    val password = CredentialFieldGroup(this, controls, listOf(CredentialFieldSpec(ServerField.PASSWORD, "New app password"))) {
+        id, value -> values[id] = value
+    }
+    var showPassword = false
+    val fields = column()
+    lateinit var change: NativeSettingsRow
+    var endpoint: CredentialFieldGroup<ServerField>? = null
     fun bind(validate: Boolean): Boolean {
-        val fields = specs.map { spec ->
+        val optional = keep()
+        val visible = showPassword || sending && !optional
+        change.isVisible = !visible
+        password.view.isVisible = visible
+        val currentPassword = values[ServerField.PASSWORD].orEmpty()
+        val passwordError = when {
+            !validate || optional && currentPassword.isEmpty() -> null
+            currentPassword.isBlank() -> "Required"
+            currentPassword.any(Char::isISOControl) -> "Invalid character"
+            else -> null
+        }
+        password.bind(listOf(CredentialFieldState(ServerField.PASSWORD, currentPassword, error = passwordError,
+            placeholder = if (optional) "Keep current password" else null)))
+        if (!sending) return passwordError == null
+        val inputs = specs.map { spec ->
             val value = values[spec.id].orEmpty()
             val error = when {
                 !validate -> null
                 value.isBlank() -> "Required"
+                value.any(Char::isISOControl) -> "Invalid character"
                 spec.id == ServerField.FROM && !Patterns.EMAIL_ADDRESS.matcher(value.trim()).matches() -> "Check address"
                 spec.id == ServerField.HOST && value.trim().any { it.isWhitespace() || it in "/:@?#" } -> "Enter just the host name"
                 else -> null
             }
-            if (error != null && spec.id == ServerField.PASSWORD) values.remove(spec.id)
-            CredentialFieldState(spec.id, values[spec.id].orEmpty(), error = error)
+            CredentialFieldState(spec.id, value, error = error)
         }
-        form.bind(fields)
-        return fields.none { it.error != null }
+        endpoint?.bind(inputs)
+        return passwordError == null && inputs.none { it.error != null }
     }
-    form = CredentialFieldGroup(this, controls, specs) { id, value ->
-        val changed = values.put(id, value) != value
-        if (changed && (id == ServerField.HOST || id == ServerField.USER) && values.remove(ServerField.PASSWORD) != null)
+    if (sending) {
+        val server = CredentialFieldGroup(this, controls, specs) { id, value ->
+            if (values.put(id, value) != value && (id == ServerField.HOST || id == ServerField.USER)) {
+                values.remove(ServerField.PASSWORD)
+                bind(false)
+            }
+        }
+        endpoint = server
+        fields.addView(server.view, -1, -2)
+    }
+    fields.addView(password.view, LinearLayout.LayoutParams(-1, -2).apply { if (sending) topMargin = dp(12) })
+    val form = withLocalMailAccess(fields)
+    body.addView(form, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+    showPage(title, body, route, onBack = { serverSettings() }, action = "Save", submit = submit@{
+        if (!current() || !sending && !showPassword || !bind(true)) return@submit
+        val input = values[ServerField.PASSWORD].orEmpty()
+        if (sending) model.saveOutgoing(account, JSONObject()
+            .put("host", field(ServerField.HOST)).put("user", field(ServerField.USER))
+            .put("from", field(ServerField.FROM)).put("password", input))
+        else model.saveIncoming(account, input)
+        mailbox()
+    }, cleanup = { endpoint?.close(); password.close(); values.clear(); body.removeView(form) })
+    val save = toolbar.menu.getItem(0)
+    save.isVisible = sending
+    form.isVisible = sending
+    change = details.row("Change password", icon = glyph(Glyph.Edit)) {
+        if (current()) {
+            showPassword = true
+            form.isVisible = true
+            save.isVisible = true
             bind(false)
+            password.view.requestFocus()
+        }
     }
     bind(false)
-    showPage(if (sending) "SMTP · TLS · 465" else "IMAP · TLS · 993", withLocalMailAccess(form.view), "servers",
-        onBack = { serverSettings() }, action = if (!sending) "Connect" else if (manualSetup) "Next" else "Save", submit = submit@{
-        if (!bind(true)) return@submit
-        if (!valid()) {
-            mailbox()
-            notice("Account changed. Reopen settings.")
-            return@submit
-        }
-        val (server, username) = identity()
-        val login = JSONObject().put("host", server).put("user", username)
-            .put("password", values.getValue(ServerField.PASSWORD))
-        when {
-            sending -> {
-                login.put("from", values.getValue(ServerField.FROM).trim())
-                if (manualSetup) {
-                    editServer(false, user, host, login, true, valid)
-                    return@submit
-                }
-                model.saveOutgoing(login)
-            }
-            !manualSetup && server == host && username == user -> {
-                if (outgoing != null) login.put("smtp", outgoing)
-                model.send("connect", login)
-            }
-            else -> {
-                fun available() = model.accounts.value.none {
-                    it.substringBeforeLast(" · ") == username && it.substringAfterLast(" · ").equals(server, true)
-                }
-                if (!available()) {
-                    notice("Open the existing account to edit its server.")
-                    return@submit
-                }
-                val smtp = outgoing.takeIf { manualSetup }
-                if (smtp != null) login.put("smtp", smtp)
-                MailSheet(this).setTitle("Connect new account?")
-                    .setMessage("Connect $username on $server and keep $user on $host. " +
-                        if (smtp == null) "Set up outgoing mail separately." else "Send via ${smtp.label("host")}.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Connect") { _, _ ->
-                        if (form.view.isAttachedToWindow) when {
-                            !valid() || !available() -> notice("Account changed. Reopen settings.")
-                            model.busy.value -> notice("Mail operation in progress. Try again.")
-                            else -> { model.send("connect", login); mailbox() }
-                        }
-                    }.show()
-                return@submit
-            }
-        }
-        mailbox()
-    }, cleanup = { form.close(); values.clear() })
 }

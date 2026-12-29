@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import smallthingz.ui.email.ReaderPane
 import smallthingz.ui.components.NativeText
+import smallthingz.ui.email.mailSelection
 import smallthingz.ui.components.NativeTextStyle
 
 internal fun JSONObject.originalSourceId(): Long? {
@@ -97,6 +98,7 @@ internal fun MainActivity.showMessageHeaders(page: JSONObject) {
     val headers = NativeText(this, palette.pageControls, NativeTextStyle(14f, 21f)).apply {
         setTextColor(palette.onSurface)
         setTextIsSelectable(true)
+        highlightColor = palette.mailSelection
         isVisible = false
     }
     val status = NativeCompactStatusSlot(this, palette, AndroidUiFrameClock(Choreographer.getInstance()),
@@ -107,7 +109,7 @@ internal fun MainActivity.showMessageHeaders(page: JSONObject) {
         addView(status, LinearLayout.LayoutParams(-2,-2).apply { gravity = Gravity.CENTER_HORIZONTAL })
         addView(headers, -1, -2)
     },
-        route = "message-headers", cleanup = { pending?.cancel() })
+        route = "message-headers", message = page, cleanup = { pending?.cancel() })
     pending = lifecycleScope.launch {
         try {
             val response = loadMessageSource(page, "headers")

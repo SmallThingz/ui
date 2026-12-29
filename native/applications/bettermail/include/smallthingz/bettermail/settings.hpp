@@ -3,14 +3,17 @@
 #include <smallthingz/desktop_ui.hpp>
 #include <smallthingz/bettermail/list_presentation.hpp>
 #include "cache_presentation.hpp"
-#include "folder_icon.hpp"
+#include "settings_icon.hpp"
+#include "mail_profile.hpp"
 #include <smallthingz/wrapped_selectable_text.hpp>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <limits>
 #include <utility>
 
 class MailSettings final : public QWidget {
+    using Glyph = smallthingz::bettermail::SettingsGlyph;
     QSettings prefs{"SmallThingz", "BetterMail"};
     smallthingz::DesktopUi &desktopUi;
     enum Section { General, Accounts, Storage };
@@ -78,6 +81,7 @@ class MailSettings final : public QWidget {
             cancelStorageScan();
             interruptedStorage = false;
         }
+        closeAccountForm();
         selectedSection = row;
         {
             QSignalBlocker wide(navigation), narrow(compactNavigation);
@@ -167,33 +171,80 @@ class MailSettings final : public QWidget {
         }
     };
     CacheRing *storage = new CacheRing;
+    static constexpr size_t visibleKinds = MailCachePresentation::Other;
+    struct CacheEntry { qint64 modified, bytes; };
+    class CacheItems final : public QAbstractListModel {
+        QVector<CacheEntry> entries;
+    public:
+        using QAbstractListModel::QAbstractListModel;
+        int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : entries.size(); }
+        QVariant data(const QModelIndex &index, int role) const override {
+            if (role != Qt::DisplayRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) return {};
+            const auto &entry = entries.at(index.row());
+            const QLocale locale;
+            return locale.toString(QDateTime::fromMSecsSinceEpoch(entry.modified), QLocale::ShortFormat)
+                + " · " + locale.formattedDataSize(entry.bytes);
+        }
+        void replace(QVector<CacheEntry> items) {
+            beginResetModel();
+            entries = std::move(items);
+            endResetModel();
+        }
+    };
+    std::array<QToolButton *, visibleKinds> legend{};
+    std::array<QLabel *, visibleKinds> categories{};
+    std::array<CacheItems *, visibleKinds> inventories{};
     void updateLegend() {
-        const QStringList labels{tr("Mailbox metadata"), tr("Offline messages"), tr("Remote images"), tr("Other cache")};
-        for (size_t i = 0; i < categories.size(); ++i) {
-            legend[i]->setText(QStringLiteral("<span style='color:%1'>●</span>  %2")
-                .arg(CacheRing::color(i, palette()).name(), labels.at(i).toHtmlEscaped()));
+        for (size_t i = 0; i < legend.size(); ++i) {
+            QPixmap dot(32, 32);
+            dot.fill(Qt::transparent);
+            QPainter p(&dot);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(CacheRing::color(i, palette()));
+            p.drawEllipse(4, 4, 24, 24);
+            p.end();
+            legend[i]->setIcon(QIcon(dot));
         }
     }
-    std::array<QLabel *, MailCachePresentation::Count> legend{new QLabel, new QLabel, new QLabel, new QLabel};
-    std::array<QLabel *, MailCachePresentation::Count> categories{
-        new QLabel, new QLabel, new QLabel, new QLabel
-    };
     QComboBox *theme = new QComboBox;
     QSpinBox *textSize = new QSpinBox;
     QComboBox *lines = new QComboBox;
-    QCheckBox *names = new QCheckBox(tr("Show names"));
+    QComboBox *names = new QComboBox;
     QComboBox *owners = new QComboBox;
     QComboBox *interval = new QComboBox;
+    QSpinBox *customMinutes = new QSpinBox;
     QLineEdit *nickname = new QLineEdit;
+    QByteArray labelOwner;
+    MailProfile *profile = new MailProfile(prefs);
     QListWidget *folderList = new QListWidget;
     smallthingz::WrappedSelectableText *server = new smallthingz::WrappedSelectableText;
     QFormLayout *connections = nullptr;
+    QVBoxLayout *accountActions = nullptr;
+    QPushButton *addAccount = nullptr;
+    QWidget *accountForm = nullptr;
     bool applying = false;
+public:
     static QByteArray accountId(const QJsonObject &owner) {
         const auto host = owner.value("host").toString().trimmed().toLower();
         const auto user = owner.value("user").toString().trimmed();
         if (host.isEmpty() || user.isEmpty() || host == "maildir") return {};
         return QCryptographicHash::hash(host.toUtf8() + '\0' + user.toUtf8(), QCryptographicHash::Sha256);
+    }
+    QIcon accountIcon(const QJsonObject &owner) {
+        return profile->icon(accountId(owner),owner.value("user").toString());
+    }
+    std::function<void(const QByteArray &)> onAvatarChanged;
+private:
+    static QString labelKey(const QByteArray &id) { return "label/" + QString::fromLatin1(id.toHex()); }
+    void saveLabel() {
+        if (labelOwner.isEmpty() || !nickname->isModified()) return;
+        const auto label = nickname->text().simplified();
+        if (!label.isValidUtf16() || label.size() > 60) return;
+        prefs.setValue(labelKey(labelOwner), label);
+        nickname->setText(label);
+        if (onListChange) onListChange(true, false);
+        changed();
     }
     static QString refreshKey(const QByteArray &id) {
         return "refresh/" + QString::fromLatin1(id.toHex());
@@ -225,22 +276,41 @@ class MailSettings final : public QWidget {
     void changed() {
         if (!applying && onPreferencesChanged) onPreferencesChanged();
     }
+    void bindInterval(int minutes) {
+        const QSignalBlocker block(interval), spin(customMinutes);
+        const int index = interval->findData(minutes);
+        interval->setCurrentIndex(index >= 0 ? index : interval->findData(-1));
+        customMinutes->setValue(minutes > 0 ? minutes : 15);
+        customMinutes->setVisible(index < 0);
+    }
+    void saveInterval(int minutes) {
+        const auto id = accountId(selectedOwner());
+        if (id.isEmpty()) return;
+        prefs.setValue(refreshKey(id), minutes);
+        changed();
+    }
     void bindOwner() {
         const auto owner = selectedOwner();
-        const QSignalBlocker block(interval);
-        interval->setCurrentIndex(interval->findData(refreshMinutes(owner)));
+        owners->parentWidget()->setVisible(!owner.isEmpty());
+        bindInterval(refreshMinutes(owner));
         interval->setEnabled(!owner.isEmpty());
         openInbox->setEnabled(!owner.isEmpty());
         bindFolders();
         nickname->setEnabled(!owner.isEmpty());
-        nickname->setText(prefs.value("label/" + QString::fromLatin1(accountId(owner).toHex())).toString());
-        nickname->setPlaceholderText(owner.value("user").toString());
-        server->setPlainText(owner.isEmpty() ? tr("Add an account to set up automatic refresh.") :
+        const auto id = accountId(owner);
+        if (labelOwner != id) saveLabel();
+        if (labelOwner != id || (!nickname->isModified() && !nickname->hasFocus()))
+            nickname->setText(prefs.value(labelKey(id)).toString());
+        labelOwner = id;
+        profile->bind(id,owner.value("user").toString());
+        nickname->setPlaceholderText(tr("Optional"));
+        server->setPlainText(owner.isEmpty() ? tr("No account selected") :
             owner.value("user").toString() + "\n" + owner.value("host").toString() + tr(" · IMAP · TLS · 993"));
     }
     struct StorageScan {
         std::atomic_bool cancelled{false};
-        std::array<std::atomic<qint64>, MailCachePresentation::Count> totals{};
+        MailCachePresentation::Totals totals{};
+        std::array<QVector<CacheEntry>, visibleKinds> items;
     };
     std::shared_ptr<StorageScan> scanWork;
     QString pendingScanPath;
@@ -258,7 +328,6 @@ class MailSettings final : public QWidget {
         // The worker owns its data only, never widgets; cancellation is checked
         // between entries. One scan at most, with only the latest reopen queued.
         auto *thread = QThread::create([work, path] {
-            MailCachePresentation::Totals totals{};
             const QDir root(path);
             QDirIterator entries(path, QDir::Files | QDir::NoSymLinks | QDir::Hidden, QDirIterator::Subdirectories);
             while (!work->cancelled.load(std::memory_order_relaxed) && entries.hasNext()) {
@@ -267,22 +336,29 @@ class MailSettings final : public QWidget {
                 if (!info.isFile()) continue;
                 const auto relative = root.relativeFilePath(info.absoluteFilePath());
                 const auto kind = MailCachePresentation::category(QStringView(relative));
-                totals[kind] = MailCachePresentation::addBytes(totals[kind], info.size());
+                if (kind == MailCachePresentation::Other || info.size() <= 0) continue;
+                work->totals[kind] = MailCachePresentation::addBytes(work->totals[kind], info.size());
+                work->items[kind].append({info.lastModified().toMSecsSinceEpoch(), info.size()});
             }
-            for (size_t i = 0; i < totals.size(); ++i)
-                work->totals[i].store(totals[i], std::memory_order_release);
+            for (auto &items : work->items) {
+                if (work->cancelled.load(std::memory_order_relaxed)) return;
+                std::sort(items.begin(), items.end(), [](const auto &a, const auto &b) { return a.modified > b.modified; });
+            }
         });
         connect(thread, &QThread::finished, this, [this, work] {
             if (scanWork != work) return;
             scanWork.reset();
-            // Atomic completion signal delivers after the worker stops; cancelled
+            // Queued completion signal delivers after the worker stops; cancelled
             // work is never displayed, including rapid close/reopen.
             if (!work->cancelled.load(std::memory_order_relaxed) && isVisible() && selectedSection == Storage) {
-                MailCachePresentation::Totals totals{};
+                const auto &totals = work->totals;
                 const QLocale locale;
-                for (size_t i = 0; i < totals.size(); ++i) {
-                    totals[i] = work->totals[i].load(std::memory_order_acquire);
+                for (size_t i = 0; i < categories.size(); ++i) {
+                    inventories[i]->replace(std::move(work->items[i]));
+                    legend[i]->setVisible(totals[i] > 0);
+                    categories[i]->setVisible(totals[i] > 0);
                     categories[i]->setText(locale.formattedDataSize(totals[i]));
+                    legend[i]->setAccessibleDescription(categories[i]->text());
                 }
                 storage->totals = totals;
                 storage->update();
@@ -297,7 +373,12 @@ class MailSettings final : public QWidget {
     void storageStatus(const QString &message) {
         storage->totals = {};
         storage->setText(message);
-        for (auto *label : categories) label->setText(QStringLiteral("—"));
+        for (auto *label : categories) label->hide();
+        for (auto *heading : legend) {
+            heading->setChecked(false);
+            heading->hide();
+        }
+        for (auto *items : inventories) items->replace({});
     }
 
     void refreshStorage() {
@@ -349,20 +430,63 @@ class MailSettings final : public QWidget {
 public:
     QPushButton *backups = new QPushButton(tr("Backup"));
     ~MailSettings() override { cancelStorageScan(); }
-    QPushButton *back = new QPushButton(QIcon::fromTheme("go-previous", style()->standardIcon(QStyle::SP_ArrowBack)), tr("Back"));
-    QPushButton *openInbox = new QPushButton(tr("Open inbox"));
+    QPushButton *back = new QPushButton(settingsIcon(Glyph::Back), QString());
+    QPushButton *openInbox = new QPushButton(settingsIcon(Glyph::Inbox), tr("Open inbox"));
     std::function<void(bool relabel, bool relayout)> onListChange;
     std::function<void(int)> onTextSize;
     std::function<void()> onPreferencesChanged;
+    std::function<void(int)> onPageOrder;
+    int pageOrder() const {
+        const int order = prefs.value("pageOrder", 0).toInt();
+        return order >= 0 && order <= 4 ? order : 0;
+    }
+    void setPageOrder(int value) {
+        if (value < 0 || value > 4 || value == pageOrder()) return;
+        prefs.setValue("pageOrder", value);
+        if (onPageOrder) onPageOrder(value);
+        changed();
+    }
 
-    void addCommand(QAction *action, const QString &label) {
-        auto button = new QPushButton(action->icon(), label);
+    bool closeAccountForm() {
+        if (!accountForm) return false;
+        auto form = std::exchange(accountForm, nullptr);
+        form->hide();
+        for (auto line : form->findChildren<QLineEdit *>()) line->clear();
+        accountActions->removeWidget(form);
+        if (addAccount) {
+            addAccount->show();
+            addAccount->setFocus();
+        }
+        form->deleteLater();
+        return true;
+    }
+    void showAccountForm(QWidget *form) {
+        showSection(Accounts);
+        closeAccountForm();
+        accountForm = form;
+        if (addAccount) addAccount->hide();
+        accountActions->insertWidget(1, form);
+        form->show();
+        QTimer::singleShot(0, form, [this, form] {
+            if (form == accountForm) sectionScrolls[Accounts]->ensureWidgetVisible(form);
+        });
+    }
+    QWidget *currentAccountForm() const { return accountForm; }
+    void addAccountCommand(QAction *action, const QString &label) {
+        addCommand(action, label, false);
+        addAccount = new QPushButton(settingsIcon(Glyph::Add), label);
+        addAccount->setObjectName("addAccount");
+        accountActions->insertWidget(0, addAccount, 0, Qt::AlignLeading);
+        connect(addAccount, &QPushButton::clicked, action, &QAction::trigger);
+    }
+    void addCommand(QAction *action, const QString &label, bool leave = true) {
+        auto button = new QPushButton(settingsIcon(leave ? Glyph::Folder : Glyph::Add), label);
         button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         connections->insertRow(connections->rowCount() - 1, button);
         button->setEnabled(action->isEnabled());
         connect(action, &QAction::enabledChanged, button, &QPushButton::setEnabled);
-        connect(button, &QPushButton::clicked, this, [this, action] {
-            back->click();
+        connect(button, &QPushButton::clicked, this, [this, action, leave] {
+            if (leave) back->click();
             action->trigger();
         });
     }
@@ -379,6 +503,8 @@ public:
         font.setWeight(QFont::DemiBold);
         title->setFont(font);
         title->setAccessibleName(title->text());
+        back->setToolTip(tr("Back"));
+        back->setAccessibleName(back->toolTip());
         header->addWidget(back);
         header->addWidget(title, 1);
         outer->addLayout(header);
@@ -393,10 +519,9 @@ public:
         compactNavigation->setAccessibleName(navigation->accessibleName());
         compactNavigation->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         const QStringList sections{tr("General"), tr("Accounts"), tr("Storage")};
-        const QStringList icons{"preferences-desktop", "system-users", "drive-harddisk"};
-        const QStyle::StandardPixmap fallbacks[]{QStyle::SP_FileDialogContentsView, QStyle::SP_FileDialogDetailedView, QStyle::SP_DriveHDIcon};
+        const Glyph icons[]{Glyph::General, Glyph::Account, Glyph::Storage};
         for (int i = 0; i < sections.size(); ++i) {
-            auto icon = QIcon::fromTheme(icons[i], style()->standardIcon(fallbacks[i]));
+            auto icon = settingsIcon(icons[i]);
             auto item = new QListWidgetItem(icon, sections[i], navigation);
             item->setToolTip(sections[i]);
             compactNavigation->addItem(icon, sections[i]);
@@ -447,20 +572,20 @@ public:
         form->addRow(tr("Message text size"), textSize);
         lines->setObjectName("mailMessageLines");
         lines->addItem(tr("2 lines"), 2);
-        lines->addItem(tr("3 lines with preview"), 3);
+        lines->addItem(tr("3 lines"), 3);
         lines->setCurrentIndex(prefs.value("lines", 2).toInt() == 3 ? 1 : 0);
-        form->addRow(tr("Message list"), lines);
+        form->addRow(tr("Message preview"), lines);
         names->setObjectName("mailCorrespondentNames");
-        names->setChecked(prefs.value("showCorrespondentNames", true).toBool());
-        names->setToolTip(tr("Show correspondent names instead of addresses"));
-        form->addRow(names);
+        names->addItems({tr("Email addresses"), tr("Names")});
+        names->setCurrentIndex(prefs.value("showCorrespondentNames", true).toBool() ? 1 : 0);
+        form->addRow(tr("Show senders as"), names);
         connections = group(general, tr("Connections"));
         backups->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        backups->setIcon(QIcon::fromTheme("document-save", style()->standardIcon(QStyle::SP_DialogSaveButton)));
+        backups->setIcon(settingsIcon(Glyph::Backup));
         connections->addRow(backups);
         general->addStretch();
 
-        auto accounts = addPage(Accounts);
+        auto accounts = accountActions = addPage(Accounts);
         form = group(accounts, tr("Account settings"));
         form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
         owners->setObjectName("mailAccounts");
@@ -474,23 +599,35 @@ public:
         form->addRow(tr("Server"), server);
         nickname->setObjectName("mailAccountLabel");
         nickname->setMaxLength(60);
+        nickname->setValidator(new QRegularExpressionValidator(QRegularExpression(R"([^\p{Cc}]{0,60})"),nickname));
+        nickname->setClearButtonEnabled(true);
         nickname->setMaximumWidth(32 * unit);
         form->addRow(tr("Account label"), nickname);
-        connect(nickname, &QLineEdit::editingFinished, this, [this] {
-            const auto id = accountId(selectedOwner());
-            if (id.isEmpty() || !nickname->isModified()) return;
-            const auto key = "label/" + QString::fromLatin1(id.toHex());
-            const auto label = nickname->text().simplified();
-            if (label.isEmpty()) prefs.remove(key);
-            else prefs.setValue(key, label);
-            nickname->setText(label);
-            if (onListChange) onListChange(true, false);
-        });
+        connect(nickname, &QLineEdit::editingFinished, this, &MailSettings::saveLabel);
+        form->addRow(tr("Profile picture"),profile);
+        profile->updated = [this](const QByteArray &id,bool local) {
+            for (int i=0; i<owners->count(); ++i) {
+                const auto owner = owners->itemData(i).toJsonObject();
+                if (accountId(owner)==id) owners->setItemIcon(i,accountIcon(owner));
+            }
+            if (onAvatarChanged) onAvatarChanged(id);
+            if (local) changed();
+        };
         interval->setObjectName("mailRefreshMinutes");
         interval->addItem(tr("Manual"), 0);
-        interval->addItem(tr("1 minute"), 1);
-        for (int n : {5, 15, 30, 60}) interval->addItem(tr("%1 minutes").arg(n), n);
-        form->addRow(tr("Auto-refresh"), interval);
+        for (int n : {5, 15, 30}) interval->addItem(tr("%1 minutes").arg(n), n);
+        interval->addItem(tr("1 hour"), 60);
+        for (int hours : {5, 12, 24}) interval->addItem(tr("%1 hours").arg(hours), hours * 60);
+        interval->addItem(tr("Custom"), -1);
+        customMinutes->setObjectName("mailCustomMinutes");
+        customMinutes->setAccessibleName(tr("Custom refresh interval"));
+        customMinutes->setRange(1, 1440);
+        customMinutes->setSuffix(tr(" min"));
+        customMinutes->setKeyboardTracking(false);
+        auto timing = new QHBoxLayout;
+        timing->addWidget(interval);
+        timing->addWidget(customMinutes);
+        form->addRow(tr("Auto-refresh"), timing);
         openInbox->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         form->addRow(openInbox);
         auto folders = group(accounts, tr("Visible folders"));
@@ -516,30 +653,66 @@ public:
         accounts->addStretch();
         connect(owners, &QComboBox::currentIndexChanged, this, &MailSettings::bindOwner);
         connect(interval, &QComboBox::currentIndexChanged, this, [this] {
-            const auto id = accountId(selectedOwner());
-            if (id.isEmpty() || interval->currentIndex() < 0) return;
-            prefs.setValue(refreshKey(id), interval->currentData());
-            changed();
+            const int minutes = interval->currentData().toInt();
+            if (minutes < 0) {
+                customMinutes->show();
+                customMinutes->setFocus();
+                customMinutes->selectAll();
+            } else {
+                bindInterval(minutes);
+                saveInterval(minutes);
+            }
         });
+        connect(customMinutes, &QSpinBox::valueChanged, this, &MailSettings::saveInterval);
         bindOwner();
 
         auto storagePage = addPage(Storage);
-        form = group(storagePage, tr("Cache usage"));
+        form = group(storagePage, tr("Mail cache"));
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        auto refresh = new QPushButton(settingsIcon(Glyph::Refresh), tr("Refresh"));
+        refresh->setObjectName("mailCacheRefresh");
+        refresh->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+        connect(refresh, &QPushButton::clicked, this, &MailSettings::refreshStorage);
+        form->addRow(refresh);
+        form->setAlignment(refresh, Qt::AlignRight);
         storage->setObjectName("mailCacheSize");
         storage->setAccessibleName(tr("Cache size"));
         storage->setAlignment(Qt::AlignCenter);
+        storage->setFont(font);
         storage->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         form->addRow(storage);
-        updateLegend();
-        const QStringList objects{"mailCacheMetadata", "mailCacheOffline", "mailCacheImages", "mailCacheOther"};
+        form->setAlignment(storage, Qt::AlignHCenter);
+        const QStringList objects{"mailCacheMetadata", "mailCacheOffline", "mailCacheImages"};
+        const QStringList labels{tr("Mailbox metadata"), tr("Offline message copies"), tr("Remote image cache")};
         for (size_t i = 0; i < categories.size(); ++i) {
-            categories[i]->setObjectName(objects.at(i));
-            form->addRow(legend[i], categories[i]);
+            auto *heading = legend[i] = new QToolButton;
+            heading->setObjectName(objects.at(i) + "Heading");
+            heading->setText(labels.at(i) + "  ▸");
+            heading->setAccessibleName(labels.at(i));
+            heading->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            heading->setAutoRaise(true);
+            heading->setCheckable(true);
+            auto *amount = categories[i] = new QLabel;
+            amount->setObjectName(objects.at(i));
+            amount->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            form->addRow(heading, amount);
+            auto *list = new QListView;
+            list->setObjectName(objects.at(i) + "Items");
+            list->setAccessibleName(labels.at(i));
+            list->setUniformItemSizes(true);
+            list->setModel(inventories[i] = new CacheItems(list));
+            list->hide();
+            form->addRow(list);
+            connect(heading, &QToolButton::toggled, list, [heading, list, label = labels.at(i)](bool open) {
+                heading->setText(label + (open ? "  ▾" : "  ▸"));
+                if (open) {
+                    const int rows = qMin(8, list->model()->rowCount());
+                    list->setFixedHeight(rows * list->sizeHintForRow(0) + 2 * list->frameWidth());
+                }
+                list->setVisible(open);
+            });
         }
-        auto refresh = new QPushButton(QIcon::fromTheme("view-refresh", style()->standardIcon(QStyle::SP_BrowserReload)), tr("Refresh"));
-        refresh->setObjectName("mailCacheRefresh");
-        connect(refresh, &QPushButton::clicked, this, &MailSettings::refreshStorage);
-        form->addRow(QString(), refresh);
+        updateLegend();
         storagePage->addStretch();
         storageStatus(tr("Not calculated"));
         navigation->setCurrentRow(General);
@@ -561,8 +734,8 @@ public:
             if (onListChange) onListChange(false, true);
             changed();
         });
-        connect(names, &QCheckBox::toggled, this, [this](bool value) {
-            prefs.setValue("showCorrespondentNames", value);
+        connect(names, &QComboBox::currentIndexChanged, this, [this] {
+            prefs.setValue("showCorrespondentNames", correspondentNames());
             if (onListChange) onListChange(true, false);
             changed();
         });
@@ -572,7 +745,7 @@ public:
     }
 
     bool avatars() const { return true; }
-    bool correspondentNames() const { return names->isChecked(); }
+    bool correspondentNames() const { return names->currentIndex() == 1; }
     int messageLines() const { return lines->currentData().toInt(); }
     int textPercent() const { return textSize->value(); }
     MailListPresentation::DateMode dateMode() const { return MailListPresentation::DateMode::Contextual; }
@@ -583,7 +756,7 @@ public:
         owners->clear();
         auto add = [&](const QJsonObject &owner, const QJsonArray &folders = {}) {
             if (accountId(owner).isEmpty() || owners->findData(owner) >= 0) return;
-            owners->addItem(owner.value("user").toString() + " · " + owner.value("host").toString(), owner);
+            owners->addItem(accountIcon(owner),owner.value("user").toString() + " · " + owner.value("host").toString(), owner);
             owners->setItemData(owners->count() - 1, folders, Qt::UserRole + 1);
             if (owner == selected) owners->setCurrentIndex(owners->count() - 1);
         };
@@ -597,8 +770,8 @@ public:
         QHash<QString, int> counts;
         for (auto entry : entries) {
             const auto owner = entry.toObject().value("owner").toObject();
-            const auto key = "label/" + QString::fromLatin1(accountId(owner).toHex());
-            labels << prefs.value(key, owner.value("user").toString().simplified()).toString();
+            const auto label = prefs.value(labelKey(accountId(owner))).toString();
+            labels << (label.isEmpty() ? owner.value("user").toString().simplified() : label);
             ++counts[labels.last().toCaseFolded()];
         }
         for (int i = 0; i < labels.size(); ++i) {
@@ -609,7 +782,7 @@ public:
         return labels;
     }
     int refreshMinutes(const QJsonObject &owner) const {
-        return prefs.value(refreshKey(accountId(owner)), 1).toInt();
+        return prefs.value(refreshKey(accountId(owner)), 15).toInt();
     }
     bool folderVisible(const QJsonObject &owner, const QJsonObject &folder) const {
         return !prefs.value(foldersKey(accountId(owner))).toStringList().contains(folderId(folder));
@@ -635,28 +808,45 @@ public:
         if (prefs.contains("theme")) values["theme"] = theme->currentIndex() ? theme->currentIndex() : -1;
         if (prefs.contains("showCorrespondentNames")) values["names"] = correspondentNames();
         if (prefs.contains("lines")) values["lines"] = messageLines();
+        if (prefs.contains("pageOrder")) values["pageOrder"] = pageOrder();
         if (prefs.contains("textSize")) values["textSize"] = textPercent();
         for (auto entry : entries) {
             const auto owner = entry.toObject().value("owner").toObject();
             const auto id = accountId(owner);
-            if (!id.isEmpty() && prefs.contains(refreshKey(id)))
-                values["refresh." + QString::fromLatin1(id.toBase64())] = refreshMinutes(owner);
+            if (id.isEmpty()) continue;
+            const auto suffix = QString::fromLatin1(id.toBase64());
+            if (prefs.contains(refreshKey(id))) values["refresh." + suffix] = refreshMinutes(owner);
+            if (prefs.contains(labelKey(id))) values["label." + suffix] = prefs.value(labelKey(id)).toString();
+            if (prefs.contains(MailProfile::key(id))) values["avatar." + suffix] = prefs.value(MailProfile::key(id)).toString();
         }
         return values;
     }
-    void applyPreferences(const QJsonObject &values, const QJsonArray &entries) {
+    void applyPreferences(const QJsonObject &values, const QJsonArray &entries, const QString &baselineKey = {}) {
         QScopedValueRollback<bool> guard(applying, true);
         const int mode = values.value("theme").toInt();
         if (mode == -1 || mode == 1 || mode == 2) theme->setCurrentIndex(qMax(0, mode));
-        if (values.value("names").isBool()) names->setChecked(values.value("names").toBool());
+        if (values.value("names").isBool()) names->setCurrentIndex(values.value("names").toBool() ? 1 : 0);
+        setPageOrder(values.value("pageOrder").toInt(-1));
         const int count = values.value("lines").toInt();
         if (count == 2 || count == 3) lines->setCurrentIndex(count - 2);
         const int percent = values.value("textSize").toInt();
         if (percent >= 80 && percent <= 160) textSize->setValue(percent);
+        bool relabel = false;
         for (auto entry : entries) {
             const auto id = accountId(entry.toObject().value("owner").toObject());
             if (id.isEmpty()) continue;
             const auto suffix = QString::fromLatin1(id.toBase64());
+            const auto avatar = values.value("avatar." + suffix);
+            if (avatar.isString()) profile->apply(id,avatar.toString(),baselineKey);
+            const auto label = values.value("label." + suffix);
+            const auto text = label.toString();
+            if (label.isString() && text.size() <= 60 && text.isValidUtf16() &&
+                !text.contains(QRegularExpression(R"(\p{Cc})")) && !(id == labelOwner && nickname->isModified()) &&
+                (!prefs.contains(labelKey(id)) || prefs.value(labelKey(id)).toString() != text)) {
+                prefs.setValue(labelKey(id),text);
+                if (id == labelOwner) nickname->setText(text);
+                relabel = true;
+            }
             const int minutes = values.value("refresh." + suffix).toInt(-1);
             const auto folders = values.value("folders." + suffix);
             if (folders.isArray()) {
@@ -670,10 +860,12 @@ public:
                     if (accountId(selectedOwner()) == id) bindFolders();
                 }
             }
-            if (interval->findData(minutes) >= 0) prefs.setValue(refreshKey(id), minutes);
+            if (minutes >= 0 && minutes <= 1440 && prefs.value(refreshKey(id), -1).toInt() != minutes) {
+                prefs.setValue(refreshKey(id), minutes);
+                if (accountId(selectedOwner()) == id) bindInterval(minutes);
+            }
         }
-        const QSignalBlocker block(interval);
-        interval->setCurrentIndex(interval->findData(refreshMinutes(selectedOwner())));
+        if (relabel && onListChange) onListChange(true,false);
     }
 
     void openSettings() {
