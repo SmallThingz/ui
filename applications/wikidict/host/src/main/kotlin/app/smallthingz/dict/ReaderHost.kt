@@ -775,15 +775,12 @@ internal class ReaderHost(
             go(Page.Library)
         }) { go(Page.Library) }, ui.toggle("Online Wiktionary images", s.onlineImages) { v ->
             learning.updateSettings { it.copy(onlineImages = v) }
-        }, ui.toggle("MySync", learning.syncEnabled) { enable ->
-            if (!enable) learning.enableSync(false)
-            else (activity as MainActivity).requestMySync(onDenied = {
-                body.post { if (page == Page.Settings) draw(true) }
+        }, ui.row("MySync", if (MySync.installed(activity)) learning.syncStatus.value else "Not installed") {
+            (activity as MainActivity).requestMySync(onDenied = {
                 val reason = if (MySync.installed(activity)) "MySync permission required" else "Install MySync first"
                 android.widget.Toast.makeText(activity, reason, android.widget.Toast.LENGTH_SHORT).show()
-            }) { learning.enableSync(true) }
+            }) { learning.requestSync() }
         }), gap)
-        if (learning.syncEnabled) learning.syncStatus.value.takeIf { it.isNotEmpty() }?.let(::note)
         header("Collapse Sections")
         body.line(ui.group(
             ui.toggle("Examples", s.collapseDetails) { v -> learning.updateSettings { it.copy(collapseDetails = v) } },

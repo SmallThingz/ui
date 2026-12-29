@@ -937,18 +937,14 @@ void MainWindow::showLearningDialog(int tab) {
         loadImage();
         render();
     });
-    auto *sync = new QCheckBox(learning_.syncStatus(), settingsPage);
-    sync->setChecked(learning_.syncEnabled());
+    auto *sync = new QLabel(learning_.syncStatus(), settingsPage);
     auto *syncNow = new IconButton(tr("Sync now"), "view-refresh", QStyle::SP_BrowserReload, settingsPage);
-    syncNow->setEnabled(sync->isChecked());
     auto *syncRow = new QHBoxLayout;
     syncRow->addWidget(sync, 1);
     syncRow->addWidget(syncNow);
     form->addRow(tr("MySync"), syncRow);
-    connect(sync, &QCheckBox::toggled, &learning_, &LearningStore::setSyncEnabled);
-    connect(sync, &QCheckBox::toggled, syncNow, &QWidget::setEnabled);
     connect(syncNow, &QToolButton::clicked, &learning_, &LearningStore::syncNow);
-    connect(&learning_, &LearningStore::syncStatusChanged, sync, &QCheckBox::setText);
+    connect(&learning_, &LearningStore::syncStatusChanged, sync, &QLabel::setText);
     form->addRow(new QLabel(tr("Collapse Sections")));
     const QStringList details = { tr("Examples"), tr("Etymology"), tr("Pronunciation"), tr("Headword forms"),
         tr("Synonyms"), tr("Antonyms"), tr("Usage notes"), tr("Related terms"), tr("Derived terms"),
