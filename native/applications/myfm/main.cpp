@@ -1,3 +1,5 @@
+#include "core_worker.hpp"
+#include "file_row_selection.hpp"
 #include <limits>
 #include <cerrno>
 #include <QtWidgets>
@@ -28,7 +30,9 @@ using smallthingz::chromeNormal;
 #include "../../../qt/include/smallthingz/desktop_ui.hpp"
 #include "open_with.hpp"
 #include "local_launch.hpp"
+#ifdef MYFM_NATIVE_QA
 #include "local_launch_fixture.hpp"
+#endif
 #include "properties_dialog.hpp"
 #include "file_drag.hpp"
 #include "local_drop_choice.hpp"
@@ -245,7 +249,8 @@ public:
   return flags;
  }
  QStringList mimeTypes()const override{return {"text/uri-list"};}
- QMimeData*mimeData(const QModelIndexList&indices)const override{auto*m=new QMimeData;QList<QUrl> urls;if(mutationAllowed&&basePath.startsWith('/'))for(auto i:indices)if(i.column()==0&&safe(i.row()))urls<<QUrl::fromLocalFile(QDir(basePath).filePath(file(i.row())));m->setUrls(urls);return m;}
+ QMimeData*fileMimeDataForRows(const QModelIndexList&rows)const{auto*m=new QMimeData;QList<QUrl> urls;if(mutationAllowed&&basePath.startsWith('/'))for(const auto&i:rows){if(i.model()!=this||i.column()!=0||!safe(i.row())){urls.clear();break;}urls<<QUrl::fromLocalFile(QDir(basePath).filePath(file(i.row())));}m->setUrls(urls);return m;}
+ QMimeData*mimeData(const QModelIndexList&indices)const override{const auto rows=MyfmFileRows::canonical(indices);return rows?fileMimeDataForRows(*rows):new QMimeData;}
  int rowCount(const QModelIndex&p={})const override{return p.isValid()?0:previewing?previewRows:int(transition?myfm_transition_count(transition):myfm_snapshot_count(dataSet.handle.get(),false));}
  int columnCount(const QModelIndex&p={})const override{return p.isValid()?0:3;}
  QVariant headerData(int s,Qt::Orientation o,int r)const override{if(o==Qt::Horizontal&&r==Qt::DisplayRole)return QStringList{"Name","Size","Modified"}.value(s);return {};}
@@ -280,6 +285,7 @@ public:
  }
  void showHidden(bool h){if(hidden==h)return;hidden=h;if(myfm_snapshot_count(dataSet.handle.get(),true))schedule({},false);}
 };
+#ifdef MYFM_NATIVE_QA
 int modelMimeFixture(QApplication&app){
  const QString scratch=qEnvironmentVariable("MYFM_MIME_TEST_DIR");if(scratch.isEmpty()||!QFileInfo(scratch).isDir())return 232;
  auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<4000){app.processEvents(QEventLoop::AllEvents,10);QThread::msleep(1);}return predicate();};
@@ -360,6 +366,7 @@ static int modelPreferenceRaceFixture(QApplication&app){
  Model model;int completed=0;model.load(packet({{"old.txt",1}}),[&](bool ok){if(!ok||model.file(0)!="old.txt"){app.exit(40);return;}model.load(packet({{"new.txt",2},{".hidden",10}}),[&](bool loaded){++completed;if(!loaded||model.rowCount()!=2||model.file(0)!=".hidden"||model.file(1)!="new.txt"){fprintf(stderr,"MODEL_PREF wrong source or preferences\n");app.exit(41);return;}fprintf(stderr,"MODEL_PREF PASS new source and latest preferences, one completion\n");if(completed!=1){app.exit(43);return;}model.setMutationAllowed(false);model.load(packet({{"wrong-source.txt",99}}),[&](bool){fprintf(stderr,"MODEL_CANCEL stale completion admitted\n");app.exit(44);});model.showHidden(false);model.sort(0,Qt::AscendingOrder);model.cancelPendingLoad();model.setMutationAllowed(true);QTimer::singleShot(250,&app,[&]{if(model.rowCount()!=1||model.file(0)!="new.txt"){fprintf(stderr,"MODEL_CANCEL wrong source after canceled parse and failed navigation\n");app.exit(45);return;}fprintf(stderr,"MODEL_CANCEL PASS canceled pending source, reconciled committed preferences\n");app.exit(0);});});model.showHidden(true);model.sort(1,Qt::DescendingOrder);});
  QTimer::singleShot(2500,&app,[&]{fprintf(stderr,"MODEL_PREF completion lost, rows=%d first=%s\n",model.rowCount(),qPrintable(model.file(0)));app.exit(42);});auto result=app.exec();model.retire();return result;
 }
+#endif // MYFM_NATIVE_QA
 class GridDelegate:public QStyledItemDelegate{
 public:
  void setModelData(QWidget*editor,QAbstractItemModel*m,const QModelIndex&i)const override{
@@ -678,6 +685,7 @@ public:
  p->restore();}
 
 };
+#ifdef MYFM_NATIVE_QA
 // In-memory exact-model layout fixture. No directory enumeration, file
 // creation, thumbnails, device polling or worker processes are involved.
 static int largeGridLayoutFixture(QApplication&app,int count){
@@ -812,6 +820,7 @@ static int largeGridLayoutFixture(QApplication&app,int count){
  fprintf(stderr,"LARGE_GRID_LAYOUT PASS count=%d admissions=%d exact_width=%d\n",count,admissions,exactWidth());
  return 0;
 }
+#endif // MYFM_NATIVE_QA
 // Keep native QSplitter drag behavior. Only the small grip is custom
 // painting; no full-height hover highlight or extra layout widget.
 // Pure horizontal split admission: a drag is meaningful only when both
@@ -1191,7 +1200,7 @@ class Window:public QMainWindow{
   const auto owner=activeTabIdentity();const auto origin=path;const auto epoch=generation;status->setText("Resolving archive location…");
   auto*worker=new QProcess(this);worker->setObjectName("archiveLocationWorker");archiveLocationResolver=worker;auto current=[this,worker,request,owner,origin,epoch]{return !shuttingDown&&archiveLocationResolver==worker&&locationRequest==request&&activeTabIdentity()==owner&&path==origin&&generation==epoch;};
   connect(worker,&QProcess::finished,this,[this,worker,current](int code,QProcess::ExitStatus exit){const bool valid=current();if(archiveLocationResolver==worker)archiveLocationResolver.clear();auto uri=QString::fromUtf8(worker->readAllStandardOutput());auto error=QString::fromUtf8(worker->readAllStandardError());worker->deleteLater();if(!valid)return;if(code==0&&exit==QProcess::NormalExit&&archivePath(uri))navigate(uri);else showOperationError(error.isEmpty()?QStringLiteral("Archive directory not found or invalid"):error);});
-  connect(worker,&QProcess::errorOccurred,this,[this,worker,current](QProcess::ProcessError e){if(e!=QProcess::FailedToStart)return;const bool valid=current();if(archiveLocationResolver==worker)archiveLocationResolver.clear();if(valid)showOperationError(worker->errorString());worker->deleteLater();});worker->start(core,{"archive-locate",base,text.mid(prefix.size())});
+  connect(worker,&QProcess::errorOccurred,this,[this,worker,current](QProcess::ProcessError e){if(e!=QProcess::FailedToStart)return;const bool valid=current();if(archiveLocationResolver==worker)archiveLocationResolver.clear();if(valid)showOperationError(worker->errorString());worker->deleteLater();});worker->start(core,CoreWorker::args({"archive-locate",base,text.mid(prefix.size())}));
  }
 
  void editLocation(){cancelInlineRename();address->setText(locationDisplay(path));location->setCurrentWidget(address);address->setFocus();address->selectAll();}
@@ -1395,7 +1404,7 @@ class Window:public QMainWindow{
      if(result["kind"].toString()=="Folder")guard->startContents(usageSession);
     });
     connect(p,&QProcess::errorOccurred,this,[this,guard,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(!shuttingDown){const auto error=p->errorString();operationTasks.finish(task,false,error);if(guard&&guard->acceptsUpdates())guard->fail(error);}p->deleteLater();}});
-    p->start(core,args);
+    p->start(core,CoreWorker::args(args));
    };
    fitNaturalDialog(d,this,72,22);d->show();
    if(snapshot["kind"].toString()=="Folder")d->startContents(usageSession);
@@ -1503,7 +1512,7 @@ class Window:public QMainWindow{
   QPointer<QProcess> worker(p);
   connect(d,&QDialog::finished,this,[this,worker,d]{if(!shuttingDown&&worker)detachVirtualSummary(worker,d);});
   connect(d,&QObject::destroyed,this,[this,worker,d]{if(!shuttingDown&&worker)detachVirtualSummary(worker,d);});
-  if(fresh){auto execution=args;execution[0]+="-progress";p->start(core,execution);}
+  if(fresh){auto execution=args;execution[0]+="-progress";p->start(core,CoreWorker::args(execution));}
   else notifyVirtualProgress({QPointer<FilePropertiesDialog>(d)},trash,virtualSummaries[p].progress);
  }
  QString selectedTrashLeafReceipt(int row)const{
@@ -1802,7 +1811,7 @@ class Window:public QMainWindow{
   });
   connect(p,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){
    if(shuttingDown)return;if(e==QProcess::FailedToStart){if(task)operationTasks.finish(task,false,p->errorString());finishMtpProbe(p);if(!quiet)showOperationError(p->errorString());if(failed)failed();p->deleteLater();}
-  });p->start(core,args);
+  });p->start(core,CoreWorker::args(args));
  }
  void endArchiveDragPreparation(quint64 receipt){
   if(!archiveDragPresentation.owns(receipt))return;
@@ -1821,8 +1830,10 @@ class Window:public QMainWindow{
   if(path.startsWith('/')){
    // Original files only: advertise Copy externally. The internal drop
    // receiver handles explicit Shift-move itself, never the drag result.
-   std::unique_ptr<QMimeData> data(model.mimeData(grid->selectionModel()->selectedIndexes()));
-   auto urls=data->urls();if(urls.size()!=grid->selectionModel()->selectedIndexes().size()){showOperationError("One or more filenames cannot be represented safely");return;}if(!urls.isEmpty()){
+   const auto rows=MyfmFileRows::selected(grid->selectionModel());
+   if(!rows){showOperationError("File selection changed; select the items again");return;}
+   std::unique_ptr<QMimeData> data(model.fileMimeDataForRows(*rows));
+   auto urls=data->urls();if(urls.size()!=rows->size()){showOperationError("One or more filenames cannot be represented safely");return;}if(!urls.isEmpty()){
     const QPointer<Window> owner(this);const QPointer<FileGrid> source(grid);
     const auto original=path;const auto tab=activeTabIdentity(),epoch=generation,gesture=grid->dragGesture();
 #if QT_CONFIG(wayland)
@@ -1839,7 +1850,9 @@ class Window:public QMainWindow{
 #if QT_CONFIG(wayland)
      if(native&&(!serial||!seat||native->lastInputSerial()!=serial||native->lastInputSeat()!=seat))return false;
 #endif
-     std::unique_ptr<QMimeData> current(owner->model.mimeData(source->selectionModel()->selectedIndexes()));
+     const auto currentRows=MyfmFileRows::selected(source->selectionModel());
+     if(!currentRows||currentRows->size()!=urls.size())return false;
+     std::unique_ptr<QMimeData> current(owner->model.fileMimeDataForRows(*currentRows));
      return current->urls()==urls;
     };
     const auto ready=[owner,source,admitted,urls](MyfmPortalDrag::Lease portal,QString limitation,bool allowed){
@@ -1864,8 +1877,9 @@ class Window:public QMainWindow{
   if(!archivePath(path))return;
   QList<ArchiveDragItem> items;
   QSet<QString> names;
-  for(const auto&i:grid->selectionModel()->selectedIndexes()){
-   if(i.column()!=0)continue;
+  const auto selected=MyfmFileRows::selected(grid->selectionModel());
+  if(!selected){showOperationError("File selection changed; select the items again");return;}
+  for(const auto&i:*selected){
    if(!model.safe(i.row())){showOperationError("One or more filenames cannot be represented safely");return;}
    auto name=model.file(i.row());if(name.isEmpty()||names.contains(name))continue;
    names.insert(name);items.append({archiveChild(path,name),name,model.dir(i.row())});
@@ -2481,7 +2495,7 @@ class Window:public QMainWindow{
   if(!length){failTrashNavigation(id,p,"Invalid Trash receipt listing");return;}
   receiptSidecar=data.mid(8,*length);data.remove(0,8+*length);
  }
- rememberDirectory(p,data);model.load(std::move(data),[=,this](bool ok){if(id!=generation)return;if(!ok){invalidate(p);if(trashBrowsePath(p))failTrashNavigation(id,p,"Invalid Trash directory data");else navigationFailed(id,"Invalid directory data");return;}if(archivePath(p)){archiveListingPath=p;archiveListingIdentity=listingStamp;}if(scanArgs.value(0)=="trash-browse-transfer-receipts"){trashListingReceipts=receiptSidecar;trashReceiptGeneration=id;trashReceiptPath=p;}else{trashListingReceipts.clear();trashReceiptGeneration=0;trashReceiptPath.clear();}commitDirectory(p,record,cursor);});});connect(proc,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(scan==proc)scan=nullptr;proc->deleteLater();if(id!=generation)return;if(trashBrowsePath(p))failTrashNavigation(id,p,proc->errorString());else navigationFailed(id,proc->errorString());}});proc->start(core,scanArgs);}
+ rememberDirectory(p,data);model.load(std::move(data),[=,this](bool ok){if(id!=generation)return;if(!ok){invalidate(p);if(trashBrowsePath(p))failTrashNavigation(id,p,"Invalid Trash directory data");else navigationFailed(id,"Invalid directory data");return;}if(archivePath(p)){archiveListingPath=p;archiveListingIdentity=listingStamp;}if(scanArgs.value(0)=="trash-browse-transfer-receipts"){trashListingReceipts=receiptSidecar;trashReceiptGeneration=id;trashReceiptPath=p;}else{trashListingReceipts.clear();trashReceiptGeneration=0;trashReceiptPath.clear();}commitDirectory(p,record,cursor);});});connect(proc,&QProcess::errorOccurred,this,[=,this](QProcess::ProcessError e){if(e==QProcess::FailedToStart){if(scan==proc)scan=nullptr;proc->deleteLater();if(id!=generation)return;if(trashBrowsePath(p))failTrashNavigation(id,p,proc->errorString());else navigationFailed(id,proc->errorString());}});proc->start(core,CoreWorker::args(scanArgs));}
  QString selected()const{if(!stableRows())return {};if(auto*u=activeUsage())return u->selection().value(0);auto i=view->currentIndex();if(path==trashPath)return i.isValid()?trashModel.index(i.row(),0).data(Qt::UserRole).toString():QString();return i.isValid()&&model.safe(i.row())?(trashBrowsePath(path)?trashBrowseChild(path,model.file(i.row())):archivePath(path)?archiveChild(path,model.file(i.row())):QDir(path).filePath(model.file(i.row()))):QString();}
  void completeMtpReadRetry(){
   invalidateMtpClipboard();
@@ -2971,7 +2985,7 @@ class Window:public QMainWindow{
   connect(d,&QDialog::finished,d,[p,d,debounce]{
    debounce->stop();retireReadWorker(p,d);
   });
-  p->start(core,{"search-session",base});
+  p->start(core,CoreWorker::args({"search-session",base}));
   fitNaturalDialog(d,this,66,22);d->show();
   q->setFocus();
  }
@@ -2994,10 +3008,11 @@ class Window:public QMainWindow{
   if(identity.isEmpty()||archiveListingPath!=path||archiveListingIdentity!=identity){
    showOperationError("Archive changed since listing; refresh and copy again");refresh();return {};
   }
-  QJsonArray rows;QSet<int> seen;
+  QJsonArray rows;
   auto indexes=view->selectionModel()->selectedIndexes();
   if(indexes.isEmpty()&&view->currentIndex().isValid())indexes<<view->currentIndex();
-  for(const auto&i:indexes){if(i.column()!=0||seen.contains(i.row()))continue;seen.insert(i.row());
+  const auto selected=MyfmFileRows::canonical(indexes);if(!selected){showOperationError("File selection changed; select the items again");return {};}
+  for(const auto&i:*selected){
    if(!model.safe(i.row())){showOperationError("One or more archive filenames cannot be represented safely");return {};}
    rows.append(QJsonObject{{"uri",archiveChild(path,model.file(i.row()))},{"kind",model.dir(i.row())?"directory":"file"},{"identity",identity}});
   }
@@ -3063,16 +3078,17 @@ class Window:public QMainWindow{
   const auto gesture=gridSource?gridSource->dragGesture():listSource->dragGesture();
   if(!(gridSource?gridSource->heldDrag(gesture):listSource->heldDrag(gesture)))return;
   const auto tab=activeTabIdentity(),requestGeneration=generation;const auto origin=path;
-  QStringList args{"trash-transfer-describe-checked"};QSet<int> seen;
-  for(const auto&i:view->selectionModel()->selectedIndexes()){
-   if(i.column()!=0||seen.contains(i.row()))continue;seen.insert(i.row());
-   if(!appendTrashTransferReceipt(args,i)){showOperationError("No exact Trash selection receipt; refresh and select the item again");return;}
-   if(seen.size()>64){showOperationError("Select at most 64 Trash items per drag");return;}
-  }
-  if(args.size()==1)return;const auto count=seen.size();
-  job(args,[owner,gridSource,listSource,gesture,tab,requestGeneration,origin,count](QByteArray bytes){
+  QStringList args{"trash-transfer-describe-checked"};const auto selected=MyfmFileRows::selected(view->selectionModel());
+  if(!selected){showOperationError("Trash selection changed; select the items again");return;}
+  if(selected->size()>64){showOperationError("Select at most 64 Trash items per drag");return;}
+  for(const auto&i:*selected){if(!appendTrashTransferReceipt(args,i)){showOperationError("No exact Trash selection receipt; refresh and select the item again");return;}}
+  if(args.size()==1)return;const auto count=selected->size();
+  job(args,[owner,gridSource,listSource,gesture,tab,requestGeneration,origin,count,args](QByteArray bytes){
    if(!owner||!owner->stableRows()||owner->generation!=requestGeneration||owner->path!=origin||owner->activeTabIdentity()!=tab)return;
    if(!(gridSource&&owner->view==gridSource.data()&&gridSource->heldDrag(gesture))&&!(listSource&&owner->view==listSource.data()&&listSource->heldDrag(gesture)))return;
+   const auto current=MyfmFileRows::selected(owner->view->selectionModel());if(!current||current->size()!=count)return;
+   QStringList currentArgs{"trash-transfer-describe-checked"};for(const auto&i:*current)if(!owner->appendTrashTransferReceipt(currentArgs,i))return;
+   if(currentArgs!=args)return;
    const auto rows=QJsonDocument::fromJson(bytes).array();if(rows.size()!=count){owner->showOperationError("Cannot prepare Trash drag");return;}
    const auto urls=trashDragUrls(rows);const auto payload=QJsonDocument(rows).toJson(QJsonDocument::Compact);
    if(gridSource)gridSource->exportVirtualItems(trashClipboardMime,payload,count,urls);else if(listSource)listSource->exportVirtualItems(trashClipboardMime,payload,count,urls);
@@ -3081,7 +3097,8 @@ class Window:public QMainWindow{
  void copyTrashSelection(bool moving){
   if(!stableRows()||!view)return;QStringList args{"trash-transfer-describe-checked"};
   auto indexes=view->selectionModel()->selectedIndexes();if(indexes.isEmpty()&&view->currentIndex().isValid())indexes<<view->currentIndex();
-  QSet<int> seen;for(const auto&i:indexes){if(i.column()!=0||seen.contains(i.row()))continue;seen.insert(i.row());
+  const auto selected=MyfmFileRows::canonical(indexes);if(!selected){showOperationError("Trash selection changed; select the items again");return;}
+  for(const auto&i:*selected){
    if(!appendTrashTransferReceipt(args,i)){showOperationError("No exact Trash selection receipt; refresh and select the item again");return;}
   }
   if(args.size()==1)return;
@@ -3107,16 +3124,16 @@ public:
  bool privilegedAvailable()const{
   // Never elevate a development binary or a user-writable executable.
   auto trusted=[](const char*p,bool directory){struct stat st{};return !::lstat(p,&st)&&(directory?S_ISDIR(st.st_mode):S_ISREG(st.st_mode))&&st.st_uid==0&&!(st.st_mode&022)&&::access(p,X_OK)==0;};
-  return QFileInfo(core).canonicalFilePath()==QStringLiteral("/usr/lib/myfm/myfm-core")
+  return QFileInfo(core).canonicalFilePath()==QStringLiteral("/usr/bin/myfm")
     &&trusted("/usr",true)&&trusted("/usr/lib",true)&&trusted("/usr/lib/myfm",true)&&trusted("/usr/bin",true)
-    &&trusted("/usr/lib/myfm/myfm-core",false)&&trusted("/usr/bin/pkexec",false);
+    &&trusted("/usr/bin/myfm",false)&&trusted("/usr/bin/pkexec",false);
  }
  void privilegedDelete(const QString&target){
   if(!privilegedAvailable()){showOperationError("No trusted installed administrator-deletion helper");return;}
   const auto parent=QFileInfo(target).absolutePath();const auto requestGeneration=generation;
   job({"privileged-probe",target},[this,target,parent,requestGeneration](QByteArray b){
    if(shuttingDown||path!=parent||generation!=requestGeneration)return;
-   auto identity=QJsonDocument::fromJson(b).object();QStringList args{"/usr/lib/myfm/myfm-core","privileged-unlink",target};
+   auto identity=QJsonDocument::fromJson(b).object();QStringList args{"/usr/bin/myfm","--core","privileged-unlink",target};
    for(const auto*key:{"parent_dev","parent_ino","dev","ino"}){const auto value=identity[key].toString();if(value.isEmpty()){showOperationError("Cannot establish safe administrator deletion identity");return;}args<<value;}
    const auto prompt=identity["directory"].toBool()?QStringLiteral("Permanently remove this exact empty folder using administrator authorization? Non-empty folders are refused."):QStringLiteral("Permanently delete this exact file using administrator authorization?");
    QMessageBox confirm(QMessageBox::Warning,"Administrator deletion",prompt+QStringLiteral("\n\n")+target+QStringLiteral("\n\nThis is not Trash and cannot be undone."),QMessageBox::Yes|QMessageBox::Cancel,this);
@@ -3302,9 +3319,9 @@ public:
   connect(p,&QProcess::errorOccurred,this,[this,p,task](QProcess::ProcessError e){if(e==QProcess::FailedToStart){undoBusy=false;operationTasks.finish(task,false,p->errorString());showOperationError(p->errorString());p->deleteLater();}});
   if(!crossRecord.isEmpty()){
    connect(p,&QProcess::started,this,[p,crossRecord]{p->write(crossRecord);p->closeWriteChannel();});
-   p->start(core,QStringList{nestedCross?"undo-trash-nested-cross":"undo-trash-cross-mount"});return;
+   p->start(core,CoreWorker::args(QStringList{nestedCross?"undo-trash-nested-cross":"undo-trash-cross-mount"}));return;
   }
-  p->start(core,!u.nestedTrash.isEmpty()?QStringList{"undo-trash-nested",QString::fromUtf8(QJsonDocument(u.nestedTrash).toJson(QJsonDocument::Compact))}:u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity});
+  p->start(core,CoreWorker::args(!u.nestedTrash.isEmpty()?QStringList{"undo-trash-nested",QString::fromUtf8(QJsonDocument(u.nestedTrash).toJson(QJsonDocument::Compact))}:u.trashed?QStringList{"undo-trash",u.from,u.identity,u.trashInfo,u.to}:u.copied?QStringList{"undo-copy",u.from,u.identity}:QStringList{"undo-move",u.from,u.to,u.identity}));
  }
  struct PendingBatch{
   quint64 task=0,transferClipboardGeneration=0;QString op,dest;QStringList paths;bool clipboardMove=false,destinationDrop=false,queuedLocalReceipt=false;
@@ -3550,19 +3567,19 @@ public:
    }
   });
   if(!mutationPayload.isEmpty()){
-   p->start(core,{"mutation-batch-task"});if(p->write(mutationPayload)!=mutationPayload.size())p->closeWriteChannel();
+   p->start(core,CoreWorker::args({"mutation-batch-task"}));if(p->write(mutationPayload)!=mutationPayload.size())p->closeWriteChannel();
   }else if(!checkedDrop.isEmpty()){
    const auto payload=checkedDrop+"\n";
    if(payload.size()>1024*1024){batchActive=false;operationTasks.finish(task,false,"Drop selection is too large");p->deleteLater();return;}
-   p->start(core,{virtualChecked?QStringLiteral("virtual-drop-task"):queuedLocalReceipt?QStringLiteral("queued-batch-task"):QStringLiteral("drop-batch-task")});if(p->write(payload)!=payload.size())p->closeWriteChannel();
+   p->start(core,CoreWorker::args({virtualChecked?QStringLiteral("virtual-drop-task"):queuedLocalReceipt?QStringLiteral("queued-batch-task"):QStringLiteral("drop-batch-task")}));if(p->write(payload)!=payload.size())p->closeWriteChannel();
   }else if(op=="trash-delete-checked"||op=="trash-restore-checked"){
    // Receipt line precedes any task-control command. No ARG_MAX limit on a
    // large Trash snapshot; the worker validates every row first.
    const auto payload=dest.toUtf8()+"\n";
    if(payload.size()>32*1024*1024){batchActive=false;operationTasks.finish(task,false,"Trash confirmation is too large");showOperationError("Trash confirmation is too large; select a smaller group");p->deleteLater();return;}
-   p->start(core,{op=="trash-restore-checked"?QStringLiteral("trash-restore-task"):QStringLiteral("trash-delete-task")});if(p->write(payload)!=payload.size()){p->closeWriteChannel();}
+   p->start(core,CoreWorker::args({op=="trash-restore-checked"?QStringLiteral("trash-restore-task"):QStringLiteral("trash-delete-task")}));if(p->write(payload)!=payload.size()){p->closeWriteChannel();}
   }else{
-   QStringList args=op=="archive-clipboard-copy"?QStringList{"archive-transfer-paste",dest}:trashTransfer?QStringList{"trash-transfer-paste-task",op=="trash-clipboard-move"?"move":"copy",dest}:QStringList{"batch-task",op,dest};args+=paths;p->start(core,args);
+   QStringList args=op=="archive-clipboard-copy"?QStringList{"archive-transfer-paste",dest}:trashTransfer?QStringList{"trash-transfer-paste-task",op=="trash-clipboard-move"?"move":"copy",dest}:QStringList{"batch-task",op,dest};args+=paths;p->start(core,CoreWorker::args(args));
   }
  }
  void newFolderInline(){
@@ -4033,6 +4050,7 @@ protected:
   }
  }if(side&&obj==side->viewport()&&event->type()==QEvent::MouseButtonRelease){auto*m=static_cast<QMouseEvent*>(event);auto i=side->indexAt(m->position().toPoint());if(m->button()==Qt::LeftButton&&DeviceDelegate::ejectable(i)&&sidebarDelegate->ejectRect(side->visualRect(i),side->layoutDirection()).contains(m->position().toPoint())){auto d=i.data(Qt::UserRole+1).toString();job({"unmount",d},[this](auto){devices();});return true;}}return QMainWindow::eventFilter(obj,event);}
 public:
+#ifdef MYFM_NATIVE_QA
  int blankRouteContextFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
   const auto scratch=QDir(qEnvironmentVariable("MYFM_BLANK_MENU_ROOT")).canonicalPath();
@@ -4112,12 +4130,14 @@ public:
   fprintf(stderr,"CONTEXT_TRANSFER_BUSY PASS %s native viewport menus, safe actions available, conflicting writes disabled\n",device?"MTP":"local");
   return true;
  }
+#endif // MYFM_NATIVE_QA
  void desktopThemeChanged(smallthingz::EffectiveThemeRevision change){
   if(shuttingDown)return;
   if(!visualExposed){themeDirty=true;return;}
   if(change.paletteChanged||change.iconsChanged)refreshTheme();
   else if(change.fontChanged)queueChromeMetrics();
  }
+#ifdef MYFM_NATIVE_QA
  int virtualDropChoiceFixture(){
   const auto root=QDir(QCoreApplication::applicationDirPath()+"/..").canonicalPath();
   const auto fixture=QDir(qEnvironmentVariable("MYFM_VIRTUAL_DROP_FIXTURE")).canonicalPath();
@@ -4725,7 +4745,7 @@ public:
   auto*probe=new QProcess(this);mtpProbe=probe;auto env=QProcessEnvironment::systemEnvironment();
   env.insert("MYFM_MTP_NAV_DELAY_PROBE","1");probe->setProcessEnvironment(env);
   connect(probe,&QProcess::finished,this,[this,probe]{finishMtpProbe(probe);probe->deleteLater();});
-  probe->start(core,{"mtp-detect"});
+  probe->start(core,CoreWorker::args({"mtp-detect"}));
   if(!until([&]{return QFileInfo::exists(probeReady);}))return 407;
   devices(true); // preserve an explicit hotplug refresh, not a second probe
   navigate(owned);auto foreground=tabStates[deviceTab].mtpNav;
@@ -6014,6 +6034,7 @@ public:
   return 0;
  }
  void openDialogSizeFixtures(){if(!path.startsWith('/')||model.rowCount()<2)return;searchFiles();auto*selection=grid->selectionModel();selection->clearSelection();selection->select(model.index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);selection->select(model.index(1,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);bulkRename();}
+#endif // MYFM_NATIVE_QA
  void openUsage(QString p={},bool partitionOnly=false,bool replaceEmpty=false){if(shuttingDown)return;if(!replaceEmpty)saveTab();auto*panel=new UsagePanel(usageSession,views);panel->setWindowExposed(visualExposed);panel->setPartitionOnly(partitionOnly);panel->navigateRequested=[this,panel](QString target){if(activeUsage()==panel)navigate(target);};panel->locationResolved=[this,panel](QString previous,QString resolved){if(shuttingDown)return;if(activeUsage()==panel&&path==previous){path=resolved;pending=resolved;if(pos>=0&&pos<history.size()&&history[pos]==previous)history[pos]=resolved;updateLocation(resolved);updateUsageTab();}else for(auto&t:tabStates)if(t.usage==panel&&t.path==previous){t.path=resolved;if(t.pos>=0&&t.pos<t.history.size()&&t.history[t.pos]==previous)t.history[t.pos]=resolved;break;}};panel->chooseRequested=[this,panel]{if(activeUsage()!=panel)return;auto picked=chooseLocalDirectory(this,"Choose Folder for Disk Usage",path.isEmpty()?QDir::homePath():path);if(!picked.isEmpty()&&activeUsage()==panel)navigate(picked);};panel->deleteRequested=[this](QStringList paths,bool permanent){deleteUsage(std::move(paths),permanent);};panel->openFileTabRequested=[this](QString target){addTab(target);};views->addWidget(panel);QSignalBlocker block(tabs);if(replaceEmpty&&tabStates.size()==1&&path.isEmpty()){tabs->removeTab(0);tabStates.clear();}TabState state;state.usage=panel;state.path=p;if(!p.isEmpty()){state.history={p};state.pos=0;}tabStates.append(state);activeTab=tabs->addTab(themed("view-statistics"),"Disk Usage");tabs->setCurrentIndex(activeTab);history=state.history;pos=state.pos;restoringTab=false;path.clear();pending.clear();if(p.isEmpty())showEmptyUsage(panel);else navigateUsage(p,false,false);}
  // Logical retirement precedes QWidget/QObject child destruction. Qt's
  // QProcess destructor can synchronously emit finished while waiting for a
@@ -6034,7 +6055,7 @@ public:
  Window(){connect(QApplication::clipboard(),&QClipboard::dataChanged,this,[this]{++clipboardGeneration;syncMtpClipboard();});gridLayoutTimer.setSingleShot(true);gridLayoutTimer.setTimerType(Qt::PreciseTimer);connect(&gridLayoutTimer,&QTimer::timeout,this,[this]{if(shuttingDown||!grid||!visualExposed||!grid->isVisible())return;layoutDirty=false;
   if(std::exchange(zoomPending,false)&&grid->iconSize().width()!=gestureCurrent.icon)
    grid->setIconSize(QSize(gestureCurrent.icon,gestureCurrent.icon));
-  const bool force=std::exchange(gridLayoutForce,false);if(gridDelegate->admitLayout(grid,force))grid->doItemsLayout();});trashPath="trash:/";core=QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../lib/myfm/myfm-core");if(!QFileInfo::exists(core))core=QCoreApplication::applicationDirPath()+"/../target/release/myfm-core";usageSession=new UsageSession(core,this);mtp=new MtpSession(core,this);mtp->operationTasks=&operationTasks;mtp->metadataIdle=[this]{scheduleMtpSummary();};mtp->sessionLost=[this](QString mount){if(shuttingDown)return;revokePendingMtpDrop();scheduleMtpSummary();invalidateMtpClipboard();mtpListingToken.clear();mtpListingPath.clear();for(auto&t:tabStates)if(t.mtpNav&&MtpSession::endpoint(t.mtpNav->uri)==mount){t.mtpNav->loading=false;t.mtpNav->presented=false;t.mtpNav->error="MTP session ended — refresh to reconnect";t.mtpNav->finalData.clear();t.mtpNav->batches.clear();t.mtpNav->previewBytes=0;}if(MtpSession::endpoint(path)==mount){
+  const bool force=std::exchange(gridLayoutForce,false);if(gridDelegate->admitLayout(grid,force))grid->doItemsLayout();});trashPath="trash:/";core=CoreWorker::program();usageSession=new UsageSession(core,this);mtp=new MtpSession(core,this);mtp->operationTasks=&operationTasks;mtp->metadataIdle=[this]{scheduleMtpSummary();};mtp->sessionLost=[this](QString mount){if(shuttingDown)return;revokePendingMtpDrop();scheduleMtpSummary();invalidateMtpClipboard();mtpListingToken.clear();mtpListingPath.clear();for(auto&t:tabStates)if(t.mtpNav&&MtpSession::endpoint(t.mtpNav->uri)==mount){t.mtpNav->loading=false;t.mtpNav->presented=false;t.mtpNav->error="MTP session ended — refresh to reconnect";t.mtpNav->finalData.clear();t.mtpNav->batches.clear();t.mtpNav->previewBytes=0;}if(MtpSession::endpoint(path)==mount){
    if(!pending.isEmpty()&&MtpSession::endpoint(pending)!=mount){
     // path is the last committed location while another route loads.
     // The old worker cannot invalidate that route's generation/model.
@@ -6079,6 +6100,7 @@ public:
  connect(menu,&QMenu::aboutToShow,this,[this,newFolder,undo,renameMenu,h]{const bool fileMode=!activeUsage(),local=path.startsWith('/'),device=mtpValidDestination(path);const bool selected=view&&view->selectionModel()->hasSelection();const bool renameAllowed=selected&&(local||(device&&mtpSelectionRows(true,false).size()==1));newFolder->setVisible(fileMode);newFolder->setEnabled(fileMode&&(local||device)&&!batchActive&&!mtpBusy);undo->setEnabled(!undoMoves.isEmpty()&&!undoBusy&&!batchActive&&!mtpBusy);renameMenu->setVisible(fileMode&&renameAllowed);renameMenu->setEnabled(fileMode&&renameAllowed&&!batchActive&&!mtpBusy);h->setVisible(fileMode);h->setEnabled(fileMode);});
  for(auto x:QList<QPair<QString,QString>>{{"rename","F2"},{"copy","Ctrl+C"},{"cut","Ctrl+X"},{"paste","Ctrl+V"},{"trash","Delete"}})shortcut(x.second,[=,this]{if(x.first=="paste"||(view&&view->selectionModel()->hasSelection()))operation(x.first);});shortcut("Alt+Return",[this]{if(!stableRows()||activeUsage())return;if(path.startsWith('/')){const auto item=selected();showProperties(item.isEmpty()?path:item);}else if(view)showVirtualProperties(view->currentIndex());});shortcut("Shift+Delete",[this]{permanentDeleteShortcut();});for(auto*v:{static_cast<QAbstractItemView*>(grid),static_cast<QAbstractItemView*>(list)}){v->setContextMenuPolicy(Qt::CustomContextMenu);connect(v,&QWidget::customContextMenuRequested,this,[this,v](QPoint p){contextMenu(v,p);});}debounce.setSingleShot(true);debounce.setInterval(150);connect(&watcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString&p){directoryChanged(p);});trashIconDelay.setSingleShot(true);trashIconDelay.setInterval(200);connect(&trashIconDelay,&QTimer::timeout,this,[this]{updateTrashIcon();});connect(&trashWatcher,&QFileSystemWatcher::directoryChanged,this,[this](QString){queueTrashIcon();if(path==trashPath||trashBrowsePath(path)){if(visualExposed)debounce.start();else markDirectoryDirty();}});connect(&debounce,&QTimer::timeout,this,[this]{refresh();});usageDelay.setSingleShot(true);usageDelay.setInterval(800);connect(&usageDelay,&QTimer::timeout,this,[this]{devices(false);});deviceDelay.setSingleShot(true);deviceDelay.setInterval(350);connect(&deviceDelay,&QTimer::timeout,this,[this]{devices();queueTrashIcon();});auto*udev=new QProcess(this);deviceMonitor=udev;connect(udev,&QProcess::readyReadStandardOutput,this,[this,udev]{udev->readAllStandardOutput();if(visualExposed)deviceDelay.start();else{devicesDirty=true;detectDevicesDirty=true;trashIconDirty=true;}});udev->start("udevadm",{"monitor","--udev","--subsystem-match=block","--subsystem-match=usb"});devices();queueTrashIcon();auto args=QCoreApplication::arguments();if(args.size()>1&&args[1]=="--usage")openUsage(args.value(2),true,true);else if(args.size()>1&&!args[1].startsWith("--")){explicitStartupRequest=locationRequest+1;navigate(args[1]);}else{QSettings settings("ItsMeSamey","myfm");int count=settings.beginReadArray("tabs");if(count>0){QSignalBlocker block(tabs);tabs->removeTab(0);tabStates.clear();for(int i=0;i<qMin(count,32);++i){settings.setArrayIndex(i);auto p=settings.value("path",QDir::homePath()).toString();if(trashBrowsePath(p))p=trashPath;if(p.startsWith("mtp:/")||(p.startsWith('/')&&!QFileInfo(p).isDir())||(archivePath(p)&&!QFileInfo(archiveOuter(p)).isFile()))p=QDir::homePath();auto h=settings.value("history",QStringList{p}).toStringList();int cursor=qBound(-1,settings.value("pos",0).toInt(),int(h.size())-1);if(h.value(cursor)!=p){const int found=h.lastIndexOf(p);if(found>=0)cursor=found;else{while(h.size()>cursor+1)h.removeLast();h.append(p);cursor=h.size()-1;}}tabStates.append({p,h,cursor,settings.value("scroll",0).toInt(),settings.value("selected").toString()});tabs->addTab(themed(p==trashPath?"user-trash":"folder"),p==trashPath?"Trash":QFileInfo(p).fileName());}settings.endArray();activeTab=qBound(0,settings.value("activeTab",0).toInt(),int(tabStates.size()-1));tabs->setCurrentIndex(activeTab);auto state=tabStates[activeTab];history=state.history;pos=state.pos;restoringTab=true;navigate(state.path,false);}else{settings.endArray();navigate(QDir::homePath());}}}
 };
+#ifdef MYFM_NATIVE_QA
 // Exercise the real native QScrollBar, including its drag mapping and
 // page hit testing, with the exact app-owned scoped style.
 static int thinScrollFixture(QApplication&app){
@@ -6338,9 +6360,36 @@ static int usageClosingReplayFixture(){
  if(sent.size()!=UsageClosingReplay::limit||sent.last()!=subscription(65,1,true)||!replay.isEmpty())return 532;
  fprintf(stderr,"USAGE_CLOSING_REPLAY PASS latest request and mode, detached/stale observer fencing, bounded overflow and capacity recovery\n");return 0;
 }
-int main(int argc,char**argv){if(argc==2&&QByteArray(argv[1])=="--version"){puts("myfm 0.1.0");return 0;}QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);QApplication app(argc,argv);if(app.arguments().contains("--usage-closing-replay-test"))return usageClosingReplayFixture();app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));if(app.arguments().contains("--local-launch-test"))return localLaunchFixture(app.arguments().value(2));if(app.arguments().contains("--local-launch-ui-test")&&!localLaunchFixtureRoot(app.arguments().value(1)))return 209;if(app.arguments().contains("--menu-geometry-test"))return menuGeometryFixture(app);if(app.arguments().contains("--properties-drafts-test"))return propertiesDraftFixture(app);if(app.arguments().contains("--grid-gesture-test"))return gridGestureFixture(app);if(app.arguments().contains("--large-grid-layout-test"))return largeGridLayoutFixture(app,app.arguments().last().toInt());if(app.arguments().contains("--secondary-dialog-test"))return secondaryDialogFixture(app.arguments().value(2));QImageReader::setAllocationLimit(64);app.setApplicationName("myfm");if(app.arguments().contains("--drag-receiver-test"))return dragReceiverFixture(app);if(app.arguments().contains("--model-pref-race-test"))return modelPreferenceRaceFixture(app);if(app.arguments().contains("--model-mime-test"))return modelMimeFixture(app);const auto launchArgs=app.arguments();bool testLaunch=false;for(const auto&arg:launchArgs)if(arg.endsWith("-test")||arg=="--self-test")testLaunch=true;if(!testLaunch&&launchArgs.value(1)=="--usage"&&UsageIpc::forward(launchArgs.value(2)))return 0;const auto nativeIconTheme=QIcon::themeName();QImage nativeIconProbe;
-if(app.arguments().contains("--icon-theme-test")&&qEnvironmentVariable("MYFM_PRIVATE_ICON_TEST")=="1")
- nativeIconProbe=compactIcon("go-home").pixmap(20,20).toImage();
+#endif // MYFM_NATIVE_QA
+int main(int argc,char**argv){
+ if(argc==2&&QByteArray(argv[1])=="--version"){puts("myfm 0.1.0");return 0;}
+ QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);QApplication app(argc,argv);
+#ifdef MYFM_NATIVE_QA
+ if(app.arguments().contains("--usage-closing-replay-test"))return usageClosingReplayFixture();
+#endif
+ app.setStyle(new SharpMenuStyle(QStyleFactory::create(app.style()->objectName())));
+#ifdef MYFM_NATIVE_QA
+ if(app.arguments().contains("--local-launch-test"))return localLaunchFixture(app.arguments().value(2));
+ if(app.arguments().contains("--local-launch-ui-test")&&!localLaunchFixtureRoot(app.arguments().value(1)))return 209;
+ if(app.arguments().contains("--menu-geometry-test"))return menuGeometryFixture(app);
+ if(app.arguments().contains("--properties-drafts-test"))return propertiesDraftFixture(app);
+ if(app.arguments().contains("--grid-gesture-test"))return gridGestureFixture(app);
+ if(app.arguments().contains("--large-grid-layout-test"))return largeGridLayoutFixture(app,app.arguments().last().toInt());
+ if(app.arguments().contains("--secondary-dialog-test"))return secondaryDialogFixture(app.arguments().value(2));
+#endif
+ QImageReader::setAllocationLimit(64);app.setApplicationName("myfm");
+ const auto launchArgs=app.arguments();bool testLaunch=false;
+#ifdef MYFM_NATIVE_QA
+ if(app.arguments().contains("--drag-receiver-test"))return dragReceiverFixture(app);
+ if(app.arguments().contains("--model-pref-race-test"))return modelPreferenceRaceFixture(app);
+ if(app.arguments().contains("--model-mime-test"))return modelMimeFixture(app);
+ for(const auto&arg:launchArgs)if(arg.endsWith("-test")||arg=="--self-test")testLaunch=true;
+#endif
+ if(!testLaunch&&launchArgs.value(1)=="--usage"&&UsageIpc::forward(launchArgs.value(2)))return 0;
+#ifdef MYFM_NATIVE_QA
+ const auto nativeIconTheme=QIcon::themeName();QImage nativeIconProbe;
+ if(app.arguments().contains("--icon-theme-test")&&qEnvironmentVariable("MYFM_PRIVATE_ICON_TEST")=="1")nativeIconProbe=compactIcon("go-home").pixmap(20,20).toImage();
+#endif
 // Preserve FM's established sharp menu/tooltip geometry. Shared DesktopUi
 // owns the process-level palette, icon configuration, watcher and revision.
 QPointer<Window> themeWindow;
@@ -6355,6 +6404,7 @@ desktopOptions.onRevision=[&themeWindow](smallthingz::EffectiveThemeRevision cha
 };
 smallthingz::DesktopUi desktopUi(app,std::move(desktopOptions));themeRevision=1;
 app.setStyleSheet("QDialog,QMainWindow{background:palette(window);color:palette(window-text);} QPushButton{background:palette(button);color:palette(button-text);border:1px solid palette(mid);border-radius:0;padding:3px 8px;} QPushButton:hover{background:palette(midlight);} QPushButton:disabled{color:palette(placeholder-text);} QPlainTextEdit,QTextEdit,QListWidget{background:palette(base);color:palette(text);border:1px solid palette(mid);border-radius:0;} QProgressBar{border:1px solid palette(mid);border-radius:0;text-align:center;} QProgressBar::chunk{background:palette(highlight);border-radius:0;}  QTabBar::tab{background:transparent;border:0;border-bottom:2px solid transparent;padding:3px 8px;margin-right:2px;border-radius:0;} QTabBar::tab:selected{border-bottom-color:palette(highlight);} QTabBar::tab:hover:!selected{background:palette(alternate-base);} QTabBar::tab:disabled{color:palette(placeholder-text);} QToolBar{spacing:2px;padding:2px;border:0;border-bottom:1px solid palette(mid);} QWidget#breadcrumbs{background:palette(base);border-radius:0;} QWidget#breadcrumbs QToolButton{padding:2px 6px;border:0;background:transparent;} QWidget#breadcrumbs QToolButton:hover{background:transparent;} QToolButton{padding:2px 4px;border-radius:0;} QToolButton:hover{background:palette(midlight);} QLineEdit{padding:3px;border:1px solid palette(mid);border-radius:0;} QTreeView,QListView{border:0;outline:0;} QListView::item{border-radius:0;padding:0;} QListView::indicator{border:0;} QTreeView::item{padding:1px 2px;} QTreeView#trashList::item{padding:1px 2px;margin:0;border:0;} QTreeWidget#placesSidebar{padding:0;border:0;} QTreeWidget#placesSidebar::item{padding:0;margin:0;border:0;} QTreeWidget#placesSidebar::branch{background:transparent;image:none;border:0;} QHeaderView::section{padding:3px;border:0;border-bottom:1px solid palette(mid);background:palette(window);} QSplitter::handle{background:palette(window);} QSplitter::handle:horizontal{width:6px;} QSplitter::handle:hover{background:palette(midlight);} QScrollArea{border:0;} QStatusBar{border-top:1px solid palette(midlight);}");desktopUi.refreshTooltips();QStringList filenameFixtures;
+#ifdef MYFM_NATIVE_QA
 if(app.arguments().contains("--thin-scroll-test"))return thinScrollFixture(app);
 if(app.arguments().contains("--filename-test")){
  auto dir=QDir(app.arguments().value(1)).canonicalPath();
@@ -6421,16 +6471,24 @@ if(app.arguments().contains("--visible-batch-row-ui-test")){
 }
 const bool closePendingTest=app.arguments().contains("--close-pending-operations-test");
 if(closePendingTest&&(qEnvironmentVariable("MYFM_PRIVATE_CLOSE_PENDING_TEST")!="1"||app.platformName()!="offscreen"))return 210;
+#endif // MYFM_NATIVE_QA
 Window w;themeWindow=&w;
 // In case a platform callback settled during Window construction, refresh
 // the widget consumers once against the already committed effective state.
 if(desktopUi.themeRevision())w.desktopThemeChanged({desktopUi.themeRevision(),true,true,true});
+#ifdef MYFM_NATIVE_QA
 if(closePendingTest){app.setQuitOnLastWindowClosed(false);w.show();return w.closePendingFixture();}
 if(app.arguments().contains("--external-drag-ui-test")){
  if(qEnvironmentVariable("MYFM_PRIVATE_DRAG_TEST")!="1"||app.platformName()!="xcb")return 87;
  w.setGeometry(0,0,1000,750);
 }
-std::unique_ptr<UsageIpc> usageIpc;if(!testLaunch||app.arguments().contains("--usage-ipc-test"))usageIpc=std::make_unique<UsageIpc>([&w](QString p){w.openUsage(p,true);w.show();w.raise();w.activateWindow();},&w);w.show();
+#endif // MYFM_NATIVE_QA
+std::unique_ptr<UsageIpc> usageIpc;
+#ifdef MYFM_NATIVE_QA
+if(!testLaunch||app.arguments().contains("--usage-ipc-test"))
+#endif
+ usageIpc=std::make_unique<UsageIpc>([&w](QString p){w.openUsage(p,true);w.show();w.raise();w.activateWindow();},&w);w.show();
+#ifdef MYFM_NATIVE_QA
 if(localDropChoiceTest)return w.localDropChoiceFixture(localDropScratch);
 if(app.arguments().contains("--virtual-drop-choice-ui-test"))return w.virtualDropChoiceFixture();
 if(app.arguments().contains("--session-fallback-test"))return w.sessionFallbackFixture();
@@ -8246,4 +8304,5 @@ if(app.arguments().contains("--mkdir-ui-test"))QTimer::singleShot(1500,&w,[&]{
   app.exit(blankCreated?0:37);
  });
 });
+#endif // MYFM_NATIVE_QA
 return app.exec();}

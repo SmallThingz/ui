@@ -1,4 +1,5 @@
 #pragma once
+#include "core_worker.hpp"
 #include <QtWidgets>
 #include "drag_appearance.hpp"
 #include "primary_pointer_activation.hpp"
@@ -404,7 +405,7 @@ struct DragLease {
         // that sleep, so neither phase may consume the traversal budget.
         constexpr int admissionMs=30000, traversalMs=30000, exitGraceMs=2000;
         QDeadlineTimer admission(admissionMs,Qt::PreciseTimer);
-        process.start(core,args);
+        process.start(core,CoreWorker::args(args));
         auto stop=[&]{
             if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(exitGraceMs);}
             return false;
@@ -427,7 +428,7 @@ struct DragLease {
         // are deliberately preserved rather than breaking a recipient.
         // Never retry a failed identity-checked cleanup.
         if(!cleanupAttempted&&!preserveOnDestroy){const auto args=cleanupArgs();if(!args.isEmpty()){
-            QProcess process;process.setProgram(core);process.setArguments(args);process.setWorkingDirectory(QStringLiteral("/"));
+            QProcess process;process.setProgram(core);process.setArguments(CoreWorker::args(args));process.setWorkingDirectory(QStringLiteral("/"));
             process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
             process.startDetached();
         }}
@@ -478,7 +479,7 @@ public:
         }
         if(program.isEmpty()||records.isEmpty())return;
         QProcess process;process.setProgram(program);
-        process.setArguments({"archive-retire-leases",QString::fromUtf8(QJsonDocument(records).toJson(QJsonDocument::Compact))});
+        process.setArguments(CoreWorker::args({"archive-retire-leases",QString::fromUtf8(QJsonDocument(records).toJson(QJsonDocument::Compact))}));
         process.setWorkingDirectory(QStringLiteral("/"));
         process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
         (void)process.startDetached();
@@ -584,8 +585,10 @@ public:
         // Linux file receivers need real local paths, not imaginary archive
         // URLs. Unsupported installations keep the bounded export fallback.
         const auto runtime=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#ifdef MYFM_NATIVE_QA
         if(qEnvironmentVariableIsSet("MYFM_PRIVATE_DRAG_TEST")&&
            qEnvironmentVariableIsSet("MYFM_TEST_DISABLE_STREAM_DRAG"))return nullptr;
+#endif
         if(live>=4||runtime.isEmpty()||!QFileInfo("/dev/fuse").exists()||
            QStandardPaths::findExecutable("fusermount3").isEmpty())return nullptr;
         auto*lease=new ArchiveStreamLease(runtime);
@@ -620,7 +623,7 @@ public:
         });
         QProcess process;
         process.setProgram(core);
-        process.setArguments({"archive-vfs",lease->mountPath(),QString::fromUtf8(payload),lease->controlPath()});
+        process.setArguments(CoreWorker::args({"archive-vfs",lease->mountPath(),QString::fromUtf8(payload),lease->controlPath()}));
         process.setStandardOutputFile(QProcess::nullDevice());
         process.setStandardErrorFile(QProcess::nullDevice());
         if(!process.startDetached(&lease->helperPid)){lease->deleteLater();return nullptr;}
@@ -679,7 +682,7 @@ class ArchiveDragJob final : public QObject {
         QStringList args{"archive-export-group",lease->path(),QString::number(lease->budget),
             QString::number(lease->nodeBudget),destinationIdentity};
         for(const auto&row:rows)args<<QString::fromUtf8(QJsonDocument(row.toObject()).toJson(QJsonDocument::Compact));
-        worker.start(core,args);
+        worker.start(core,CoreWorker::args(args));
     }
     void fallback(){
         stream.clear();
