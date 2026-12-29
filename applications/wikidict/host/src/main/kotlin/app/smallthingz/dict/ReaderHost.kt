@@ -493,7 +493,7 @@ internal class ReaderHost(
                 if (correct) right++
                 header(if (correct) "Correct" else word.title)
                 body.line(ui.button("Next", true) { draw() })
-                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                scroll?.let { it.post { it.fullScroll(View.FOCUS_DOWN) } }
             }
             when (game) {
                 0 -> {
