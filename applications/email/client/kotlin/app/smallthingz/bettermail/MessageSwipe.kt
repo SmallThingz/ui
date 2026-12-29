@@ -28,6 +28,8 @@ internal class MessageSwipe(
     private val slop = ViewConfiguration.get(ui).scaledTouchSlop
     private var startX = 0f
     private var startY = 0f
+    private var grabbedAt: Float? = null
+    private var settlingCommit = false
     private var origin: JSONObject? = null
     private var target: JSONObject? = null
     private var step = 0
@@ -42,13 +44,24 @@ internal class MessageSwipe(
     fun intercept(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                animation?.end()
-                startX = event.x
-                startY = event.y
                 val edges = ViewCompat.getRootWindowInsets(host)?.getInsets(WindowInsetsCompat.Type.systemGestures())
                 val margin = ui.dp(24)
-                origin = if (startX <= maxOf(margin, edges?.left ?: 0) ||
-                    host.width - startX <= maxOf(margin, edges?.right ?: 0)) null else current()
+                val edge = event.x <= maxOf(margin, edges?.left ?: 0) ||
+                    host.width - event.x <= maxOf(margin, edges?.right ?: 0)
+                if (animation != null) {
+                    // A second finger gesture can take over without snapping to either end.
+                    if (!edge && valid()) {
+                        stopAnimation()
+                        grabbedAt = event.x
+                        startX = event.x - (checkNotNull(pane).translationX - step * host.width)
+                        startY = event.y
+                        host.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    return true
+                }
+                startX = event.x
+                startY = event.y
+                origin = if (edge) null else current()
             }
             MotionEvent.ACTION_MOVE -> if (origin != null) {
                 val dx = event.x - startX
@@ -94,12 +107,16 @@ internal class MessageSwipe(
         val dx = event.x - startX
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
+                if (abs(event.x - (grabbedAt ?: event.x)) > slop) grabbedAt = null
                 if (step * dx > slop) begin(-step)
                 move(dx)
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> settle(false)
-            MotionEvent.ACTION_UP -> settle(-step * dx >= minOf(ui.dp(96), host.width / 3) &&
-                abs(dx) > abs(event.y - startY) && valid())
+            MotionEvent.ACTION_UP -> {
+                val commit = if (grabbedAt != null) settlingCommit else
+                    -step * dx >= minOf(ui.dp(96), host.width / 3) && abs(dx) > abs(event.y - startY)
+                settle(commit && valid())
+            }
         }
         return true
     }
@@ -114,6 +131,8 @@ internal class MessageSwipe(
     }
 
     private fun settle(commit: Boolean) {
+        grabbedAt = null
+        settlingCommit = commit
         val from = (pane ?: return).translationX - step * host.width
         val to = if (commit) -step * host.width.toFloat() else 0f
         fun finish() {
@@ -121,6 +140,7 @@ internal class MessageSwipe(
             if (!commit || !valid()) {
                 discardPane()
                 restore()
+                if (covering && host.documentVisible()) documentReady(ui.model.page.value)
                 return
             }
             cover?.let(host::removeView)
@@ -180,8 +200,12 @@ internal class MessageSwipe(
 
     fun documentReady(page: JSONObject) {
         if (pane != null || !covering) return
-        if (matches(page)) reset()
-        else if (page === ui.model.page.value) {
+        if (matches(page)) {
+            val owner = cover
+            host.postOnAnimation {
+                if (cover === owner && pane == null && matches(page) && host.documentVisible()) reset()
+            }
+        } else if (page === ui.model.page.value) {
             host.removeCallbacks(checkLoad)
             host.postDelayed(checkLoad, 100)
         }
@@ -201,13 +225,18 @@ internal class MessageSwipe(
         host.senderHeading.alpha = 1f
     }
 
-    fun reset() {
-        origin = null
-        if (!covering && pane == null) return
-        host.removeCallbacks(checkLoad)
+    private fun stopAnimation() {
         animation?.removeAllListeners()
         animation?.cancel()
         animation = null
+    }
+
+    fun reset() {
+        origin = null
+        grabbedAt = null
+        if (!covering && pane == null) return
+        host.removeCallbacks(checkLoad)
+        stopAnimation()
         discardPane()
         if (covering) host.previewSender(null)
         cover?.let(host::removeView)

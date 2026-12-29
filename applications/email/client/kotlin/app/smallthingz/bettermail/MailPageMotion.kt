@@ -15,6 +15,8 @@ internal class MailPageMotion(private val ui: MainActivity) : NativeBackPreview.
     private val revealed = mutableListOf<Layer>()
     private var moving: Surface? = null
     private var mounted: View? = null
+    private var readerReturn: Pair<View, Float>? = null
+    fun revealing(view: View) = moving?.alsoShow?.contains(view) == true
     private var direction = 1
     private var progress = 0f
     private var settling: ValueAnimator? = null
@@ -44,10 +46,12 @@ internal class MailPageMotion(private val ui: MainActivity) : NativeBackPreview.
     }
 
     fun enter(view: View, returning: Boolean) {
+        val offset = readerReturn?.takeIf { returning && it.first === view }?.second
+        readerReturn = null
         if (!ui.hasWindowFocus() || !ValueAnimator.areAnimatorsEnabled()) return
         view.animate().cancel()
         val sign = if ((view.layoutDirection == View.LAYOUT_DIRECTION_RTL) xor returning) -1 else 1
-        view.translationX = sign * ui.dp(if (returning) 24 else 48).toFloat()
+        view.translationX = offset ?: sign * ui.dp(if (returning) 24 else 48).toFloat()
         view.animate().translationX(0f).setDuration(175).setInterpolator(DecelerateInterpolator()).start()
     }
 
@@ -58,6 +62,7 @@ internal class MailPageMotion(private val ui: MainActivity) : NativeBackPreview.
         direction = if (edge == BackEventCompat.EDGE_RIGHT) -1 else 1
         layer.front.animate().cancel()
         val behind = layer.behind ?: return
+        behind.animate().cancel()
         val container = layer.front.parent as? ViewGroup ?: return
         if (behind.parent == null) {
             mounted = behind
@@ -83,6 +88,10 @@ internal class MailPageMotion(private val ui: MainActivity) : NativeBackPreview.
     }
 
     override fun finish(committed: Boolean) {
+        // A committed reader gesture reveals this same mailbox on either edge.
+        // Keep its exact displacement for enter(), including a fully settled zero.
+        readerReturn = moving?.takeIf { committed && it.front is MessageReader }
+            ?.behind?.let { it to it.translationX }
         if (committed || progress == 0f || !ui.hasWindowFocus() || !ValueAnimator.areAnimatorsEnabled()) {
             reset()
             return

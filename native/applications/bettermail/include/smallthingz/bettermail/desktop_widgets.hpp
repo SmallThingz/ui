@@ -54,6 +54,28 @@ inline AvatarTone avatarTone(const QString &key) {
 template <class Settings>
 class MessageRow final : public QStyledItemDelegate {
     const Settings &settings;
+    template<class Draw>
+    int previewLines(const QString &text, const QFont &font, int width, Draw draw) const {
+        if (text.isEmpty() || width <= 0) return 0;
+        const auto snippet = text.simplified();
+        if (snippet.isEmpty()) return 0;
+        QTextLayout body(snippet, font);
+        QTextOption wrap;
+        wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        body.setTextOption(wrap);
+        body.beginLayout();
+        int count = 0;
+        const int limit = settings.messageLines();
+        while (count < limit) {
+            auto part = body.createLine();
+            if (!part.isValid()) break;
+            part.setLineWidth(width);
+            draw(count, snippet, part.textStart(), count + 1 == limit ? -1 : part.textLength());
+            ++count;
+        }
+        body.endLayout();
+        return count;
+    }
 public:
     MessageRow(QObject *parent, const Settings &prefs) : QStyledItemDelegate(parent), settings(prefs) {}
     QRect avatarRect(QRect content, int h, Qt::LayoutDirection direction) const {
@@ -62,9 +84,16 @@ public:
         return QStyle::visualRect(direction, content,
             QRect(content.left() + inset, content.top() + qMax(2, h / 5), 2 * h, 2 * h));
     }
-    QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const override {
+    QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &index) const override {
+        return sizeForWidth(o, index, o.rect.width());
+    }
+    QSize sizeForWidth(const QStyleOptionViewItem &o, const QModelIndex &index, int width) const {
         const int h = o.fontMetrics.lineSpacing();
-        return {0, (2 + settings.messageLines()) * (h + 1) + 2 * qMax(2, h / 5)};
+        const bool portrait = !avatarRect(QRect(0, 0, width, 2*h), h, o.direction).isEmpty();
+        const int available = width - 2 * qMax(3, h / 3) - (portrait ? 3*h : 0);
+        const int lines = previewLines(index.data(MailListPresentation::PreviewRole).toString(),
+            o.font, available, [](int, const QString &, int, int) {});
+        return {0, (2 + lines) * (h + 1) + 2 * qMax(2, h / 5)};
     }
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         paintWithTrailing(p, option, index, 0);
@@ -118,24 +147,11 @@ public:
         p->setFont(o.font);
         line(row(1), subject, ink);
         p->setFont(option.font);
-        if (!preview.isEmpty() && area.width() > 0) {
-            const auto snippet = preview.simplified();
-            QTextLayout body(snippet, option.font);
-            QTextOption wrap;
-            wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            body.setTextOption(wrap);
-            body.beginLayout();
-            auto color = ink;
-            if (!selected) color.setAlphaF(.75);
-            for (int i = 0; i < settings.messageLines(); ++i) {
-                auto part = body.createLine();
-                if (!part.isValid()) break;
-                part.setLineWidth(area.width());
-                const bool last = i + 1 == settings.messageLines();
-                line(row(2 + i), snippet.mid(part.textStart(), last ? -1 : part.textLength()).trimmed(), color);
-            }
-            body.endLayout();
-        }
+        auto color = ink;
+        if (!selected) color.setAlphaF(.75);
+        previewLines(preview, option.font, area.width(), [&](int i, const QString &snippet, int start, int length) {
+            line(row(2 + i), snippet.mid(start, length).trimmed(), color);
+        });
         p->restore();
     }
 };

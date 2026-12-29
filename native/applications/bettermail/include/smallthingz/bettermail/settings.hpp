@@ -2,7 +2,7 @@
 #include <QtWidgets>
 #include <smallthingz/desktop_ui.hpp>
 #include <smallthingz/bettermail/list_presentation.hpp>
-#include "cache_presentation.hpp"
+#include "mail_storage.hpp"
 #include "settings_icon.hpp"
 #include "mail_profile.hpp"
 #include <smallthingz/wrapped_selectable_text.hpp>
@@ -16,7 +16,8 @@ class MailSettings final : public QWidget {
     using Glyph = smallthingz::bettermail::SettingsGlyph;
     QSettings prefs{"SmallThingz", "BetterMail"};
     smallthingz::DesktopUi &desktopUi;
-    enum Section { General, Accounts, Storage };
+    enum Section { General, Accounts, Storage, Setup };
+    enum NavRow { AccountsHeading = 1, AddRow, FirstOwner };
     // A form's native minimum is meaningful; its decorative page gutter is not.
     // Retain the normal inset whenever it fits, then yield only the horizontal
     // gutter before allowing unavoidable scroll for genuinely oversized controls.
@@ -67,29 +68,34 @@ class MailSettings final : public QWidget {
         QVBoxLayout *contentLayout() const { return pageLayout; }
     };
     QListWidget *navigation = new QListWidget;
-    QComboBox *compactNavigation = new QComboBox;
+    QBoxLayout *body = new QHBoxLayout;
+    QBoxLayout *accountColumns = new QVBoxLayout;
+    QFormLayout *accountFields = nullptr;
+    QLabel *title = new QLabel(tr("Settings"));
+    int returnSection = General;
     QStackedWidget *sectionPages = new QStackedWidget;
-    std::array<QScrollArea *, 3> sectionScrolls{};
+    std::array<QScrollArea *, 4> sectionScrolls{};
     int navigationWidth = 0;
     bool navigationReady = false;
     int selectedSection = General;
 
     void showSection(int row) {
-        if (row < General || row > Storage || row == selectedSection) return;
-        if (selectedSection == Storage) {
+        if (row < 0 || row == AccountsHeading) return;
+        if (row == AddRow && !accountForm) return;
+        if (storageActive()) {
             if (scanWork || !pendingScanPath.isEmpty()) storageStatus(tr("Not calculated"));
             cancelStorageScan();
             interruptedStorage = false;
         }
-        closeAccountForm();
-        selectedSection = row;
-        {
-            QSignalBlocker wide(navigation), narrow(compactNavigation);
-            navigation->setCurrentRow(row);
-            compactNavigation->setCurrentIndex(row);
+        selectedSection = row == General ? General : row == AddRow ? Setup :
+            row == navigation->count() - 1 ? Storage : Accounts;
+        if (selectedSection != Setup) closeAccountForm();
+        if (selectedSection == Accounts) {
+            ownerIndex = row - FirstOwner;
+            bindOwner();
+            sectionScrolls[Accounts]->verticalScrollBar()->setValue(0);
         }
-        sectionPages->setCurrentIndex(row);
-        if (row == Storage && isVisible()) refreshStorage();
+        showStorageSection();
     }
 
     void measureNavigation() {
@@ -104,11 +110,11 @@ class MailSettings final : public QWidget {
         navigation->setIconSize(QSize(icon, icon));
         for (int i = 0; i < navigation->count(); ++i)
             navigation->item(i)->setSizeHint(QSize(0, qMax(2 * unit, icon + 8)));
-        compactNavigation->setIconSize(QSize(icon, icon));
     }
 
     void adaptNavigation() {
         if (!navigationReady) return;
+        adaptStorage();
         const auto metrics = fontMetrics();
         // Native forms already wrap long labels. Reserve a readable form
         // column, not 29 font *heights* (which prematurely hides the desktop
@@ -117,101 +123,62 @@ class MailSettings final : public QWidget {
         const int chrome = layout() ? layout()->contentsMargins().left() + layout()->contentsMargins().right()
                                           + qMax(0, layout()->spacing()) : 0;
         const bool compact = width() < navigationWidth + formWidth + chrome;
-        if (compact == navigation->isHidden()) {
-            navigation->setFixedWidth(navigationWidth);
-            return;
-        }
-        const bool transfer = compact ? navigation->hasFocus() : compactNavigation->hasFocus();
-        if (compact) navigation->hide();
-        navigation->setFixedWidth(navigationWidth);
-        if (!compact) navigation->show();
-        compactNavigation->setVisible(compact);
-        if (transfer) (compact ? static_cast<QWidget *>(compactNavigation)
-                                : static_cast<QWidget *>(navigation))->setFocus();
+        body->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        navigation->setMinimumWidth(compact ? 0 : navigationWidth);
+        navigation->setMaximumWidth(compact ? QWIDGETSIZE_MAX : navigationWidth);
+        navigation->setMaximumHeight(compact ? qMin(height() / 3, 10 * metrics.height()) : QWIDGETSIZE_MAX);
+        const int space = width() - chrome - (compact ? 0 : navigationWidth);
+        accountFields->setRowWrapPolicy(space < 21 * metrics.height()
+            ? QFormLayout::WrapAllRows : QFormLayout::WrapLongRows);
+        accountColumns->setDirection(space >= 47 * metrics.height()
+            ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     }
 
     void resizeEvent(QResizeEvent *event) override {
         QWidget::resizeEvent(event);
         adaptNavigation();
     }
-    class CacheRing final : public QLabel {
-    public:
-        MailCachePresentation::Totals totals{};
-        static QColor color(int index, const QPalette &palette) {
-            const int hue = qMax(0, palette.highlight().color().hslHue());
-            return QColor::fromHsl((hue + index * 90) % 360, 165, palette.window().color().lightness() > 128 ? 105 : 165);
-        }
-        QSize sizeHint() const override {
-            const int side = qMax(10 * fontMetrics().height(), 2 * QLabel::sizeHint().width());
-            return {side, side};
-        }
-        void paintEvent(QPaintEvent *event) override {
-            QLabel::paintEvent(event);
-            QPainter p(this);
-            p.setRenderHint(QPainter::Antialiasing);
-            const int side = qMin(width(), height());
-            const int stroke = qMax(1, side / 8);
-            QRect ring(0, 0, side - stroke - 2, side - stroke - 2);
-            ring.moveCenter(rect().center());
-            const auto total = MailCachePresentation::total(totals);
-            if (!total) {
-                p.setPen(QPen(palette().mid().color(), stroke));
-                p.drawEllipse(ring);
-                return;
-            }
-            int start = 0;
-            double sum = 0;
-            for (size_t i = 0; i < totals.size(); ++i) {
-                sum += totals[i];
-                const int end = qRound(5760. * sum / total);
-                p.setPen(QPen(color(i, palette()), stroke, Qt::SolidLine, Qt::FlatCap));
-                p.drawArc(ring, 1440 - start, start - end);
-                start = end;
-            }
-        }
-    };
-    CacheRing *storage = new CacheRing;
-    static constexpr size_t visibleKinds = MailCachePresentation::Other;
-    struct CacheEntry { qint64 modified, bytes; };
-    class CacheItems final : public QAbstractListModel {
-        QVector<CacheEntry> entries;
-    public:
-        using QAbstractListModel::QAbstractListModel;
-        int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : entries.size(); }
-        QVariant data(const QModelIndex &index, int role) const override {
-            if (role != Qt::DisplayRole || !checkIndex(index, CheckIndexOption::IndexIsValid)) return {};
-            const auto &entry = entries.at(index.row());
-            const QLocale locale;
-            return locale.toString(QDateTime::fromMSecsSinceEpoch(entry.modified), QLocale::ShortFormat)
-                + " · " + locale.formattedDataSize(entry.bytes);
-        }
-        void replace(QVector<CacheEntry> items) {
-            beginResetModel();
-            entries = std::move(items);
-            endResetModel();
-        }
-    };
-    std::array<QToolButton *, visibleKinds> legend{};
-    std::array<QLabel *, visibleKinds> categories{};
-    std::array<CacheItems *, visibleKinds> inventories{};
-    void updateLegend() {
-        for (size_t i = 0; i < legend.size(); ++i) {
-            QPixmap dot(32, 32);
-            dot.fill(Qt::transparent);
-            QPainter p(&dot);
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(Qt::NoPen);
-            p.setBrush(CacheRing::color(i, palette()));
-            p.drawEllipse(4, 4, 24, 24);
-            p.end();
-            legend[i]->setIcon(QIcon(dot));
-        }
+    QHBoxLayout *generalColumns = new QHBoxLayout;
+    QVBoxLayout *storagePage = nullptr;
+    QGroupBox *cacheBox = new QGroupBox(tr("Mail cache"));
+    MailStorageChart *chart = nullptr;
+    QLabel *cacheSummary = new QLabel;
+    QPushButton *refreshCache = nullptr;
+    bool combined = false;
+    bool storageActive() const { return selectedSection == Storage || (combined && selectedSection == General); }
+    void showStorageSection() {
+        sectionPages->setCurrentIndex(combined && selectedSection == Storage ? General : selectedSection);
+        if (storageActive() && isVisible()) refreshStorage();
+        if (combined && selectedSection == Storage) refreshCache->setFocus();
+    }
+    void adaptStorage() {
+        const bool wide = width() - navigationWidth >= qMax(640, fontMetrics().height() * 46);
+        if (combined == wide) return;
+        auto *focus = QApplication::focusWidget();
+        const bool hadFocus = cacheBox->isAncestorOf(focus);
+        combined = wide;
+        if (wide) generalColumns->addWidget(cacheBox, 5, Qt::AlignTop);
+        else storagePage->insertWidget(0, cacheBox);
+        cacheBox->show();
+        sectionPages->setCurrentIndex(combined && selectedSection == Storage ? General : selectedSection);
+        if (hadFocus) focus->setFocus();
+        if (selectedSection != General) return;
+        if (wide && isVisible()) refreshStorage();
+        else cancelStorageScan();
     }
     QComboBox *theme = new QComboBox;
     QSpinBox *textSize = new QSpinBox;
     QComboBox *lines = new QComboBox;
     QComboBox *names = new QComboBox;
-    QComboBox *owners = new QComboBox;
+    QJsonArray owners;
+    int ownerIndex = -1;
+    void updateOwnerNames() {
+        const auto labels = accountLabels(owners);
+        for (int i = 0; i < labels.size(); ++i)
+            navigation->item(FirstOwner + i)->setText(labels.at(i));
+        measureNavigation();
+        adaptNavigation();
+    }
     QComboBox *interval = new QComboBox;
     QSpinBox *customMinutes = new QSpinBox;
     QLineEdit *nickname = new QLineEdit;
@@ -221,7 +188,6 @@ class MailSettings final : public QWidget {
     smallthingz::WrappedSelectableText *server = new smallthingz::WrappedSelectableText;
     QFormLayout *connections = nullptr;
     QVBoxLayout *accountActions = nullptr;
-    QPushButton *addAccount = nullptr;
     QWidget *accountForm = nullptr;
     bool applying = false;
 public:
@@ -243,6 +209,7 @@ private:
         if (!label.isValidUtf16() || label.size() > 60) return;
         prefs.setValue(labelKey(labelOwner), label);
         nickname->setText(label);
+        updateOwnerNames();
         if (onListChange) onListChange(true, false);
         changed();
     }
@@ -262,7 +229,7 @@ private:
         const QSignalBlocker block(folderList);
         folderList->clear();
         const auto hidden = prefs.value(foldersKey(accountId(selectedOwner()))).toStringList();
-        for (auto entry : owners->currentData(Qt::UserRole + 1).toJsonArray()) {
+        for (auto entry : owners.at(ownerIndex).toObject().value("folders").toArray()) {
             const auto folder = entry.toObject();
             const auto name = folder.value("name").toString();
             const auto id = folderId(folder);
@@ -291,10 +258,9 @@ private:
     }
     void bindOwner() {
         const auto owner = selectedOwner();
-        owners->parentWidget()->setVisible(!owner.isEmpty());
+        server->parentWidget()->setVisible(!owner.isEmpty());
         bindInterval(refreshMinutes(owner));
         interval->setEnabled(!owner.isEmpty());
-        openInbox->setEnabled(!owner.isEmpty());
         bindFolders();
         nickname->setEnabled(!owner.isEmpty());
         const auto id = accountId(owner);
@@ -310,7 +276,7 @@ private:
     struct StorageScan {
         std::atomic_bool cancelled{false};
         MailCachePresentation::Totals totals{};
-        std::array<QVector<CacheEntry>, visibleKinds> items;
+        MailStorageChart::Items items;
     };
     std::shared_ptr<StorageScan> scanWork;
     QString pendingScanPath;
@@ -350,19 +316,12 @@ private:
             scanWork.reset();
             // Queued completion signal delivers after the worker stops; cancelled
             // work is never displayed, including rapid close/reopen.
-            if (!work->cancelled.load(std::memory_order_relaxed) && isVisible() && selectedSection == Storage) {
-                const auto &totals = work->totals;
-                const QLocale locale;
-                for (size_t i = 0; i < categories.size(); ++i) {
-                    inventories[i]->replace(std::move(work->items[i]));
-                    legend[i]->setVisible(totals[i] > 0);
-                    categories[i]->setVisible(totals[i] > 0);
-                    categories[i]->setText(locale.formattedDataSize(totals[i]));
-                    legend[i]->setAccessibleDescription(categories[i]->text());
-                }
-                storage->totals = totals;
-                storage->update();
-                storage->setText(locale.formattedDataSize(MailCachePresentation::total(totals)));
+            if (!work->cancelled.load(std::memory_order_relaxed) && isVisible() && storageActive()) {
+                qsizetype count = 0;
+                for (const auto &items : work->items) count += items.size();
+                cacheSummary->setText(!count ? tr("No mail cached on this device") :
+                    count == 1 ? tr("1 file on this device") : tr("%1 files on this device").arg(QLocale().toString(count)));
+                chart->present(work->totals, std::move(work->items));
             }
             startStorageScan();
         });
@@ -371,14 +330,8 @@ private:
     }
 
     void storageStatus(const QString &message) {
-        storage->totals = {};
-        storage->setText(message);
-        for (auto *label : categories) label->hide();
-        for (auto *heading : legend) {
-            heading->setChecked(false);
-            heading->hide();
-        }
-        for (auto *items : inventories) items->replace({});
+        cacheSummary->setText(tr("On this device"));
+        chart->present({}, {}, message);
     }
 
     void refreshStorage() {
@@ -399,7 +352,8 @@ private:
 
     void changeEvent(QEvent *event) override {
         QWidget::changeEvent(event);
-        if (navigationReady && event->type() == QEvent::PaletteChange) updateLegend();
+        if (navigationReady && event->type() == QEvent::PaletteChange)
+            navigation->item(AccountsHeading)->setForeground(palette().text());
         if (navigationReady && (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange ||
                                 event->type() == QEvent::ApplicationFontChange)) {
             measureNavigation();
@@ -423,7 +377,7 @@ private:
         // cancelled work. Ordinary Settings navigation calls openSettings()
         // immediately after show and clears the flag, avoiding double scans.
         if (interruptedStorage) QMetaObject::invokeMethod(this, [this] {
-            if (interruptedStorage && isVisible() && selectedSection == Storage) refreshStorage();
+            if (interruptedStorage && isVisible() && storageActive()) refreshStorage();
         }, Qt::QueuedConnection);
     }
 
@@ -431,7 +385,6 @@ public:
     QPushButton *backups = new QPushButton(tr("Backup"));
     ~MailSettings() override { cancelStorageScan(); }
     QPushButton *back = new QPushButton(settingsIcon(Glyph::Back), QString());
-    QPushButton *openInbox = new QPushButton(settingsIcon(Glyph::Inbox), tr("Open inbox"));
     std::function<void(bool relabel, bool relayout)> onListChange;
     std::function<void(int)> onTextSize;
     std::function<void()> onPreferencesChanged;
@@ -453,31 +406,37 @@ public:
         form->hide();
         for (auto line : form->findChildren<QLineEdit *>()) line->clear();
         accountActions->removeWidget(form);
-        if (addAccount) {
-            addAccount->show();
-            addAccount->setFocus();
-        }
         form->deleteLater();
+        if (selectedSection == Setup) {
+            title->setText(tr("Settings"));
+            title->setAccessibleName(title->text());
+            navigation->show();
+            navigation->setCurrentRow(returnSection == Storage ? navigation->count() - 1 :
+                returnSection == Accounts && ownerIndex >= 0 ? FirstOwner + ownerIndex : General);
+            navigation->setFocus();
+        }
         return true;
     }
     void showAccountForm(QWidget *form) {
-        showSection(Accounts);
         closeAccountForm();
+        returnSection = selectedSection;
+        navigation->hide();
+        title->setText(tr("Add account"));
+        title->setAccessibleName(title->text());
         accountForm = form;
-        if (addAccount) addAccount->hide();
-        accountActions->insertWidget(1, form);
+        accountActions->insertWidget(0, form);
+        if (navigation->currentRow() == AddRow) showSection(AddRow);
+        else navigation->setCurrentRow(AddRow);
         form->show();
-        QTimer::singleShot(0, form, [this, form] {
-            if (form == accountForm) sectionScrolls[Accounts]->ensureWidgetVisible(form);
-        });
+        sectionScrolls[Setup]->verticalScrollBar()->setValue(0);
     }
     QWidget *currentAccountForm() const { return accountForm; }
-    void addAccountCommand(QAction *action, const QString &label) {
-        addCommand(action, label, false);
-        addAccount = new QPushButton(settingsIcon(Glyph::Add), label);
-        addAccount->setObjectName("addAccount");
-        accountActions->insertWidget(0, addAccount, 0, Qt::AlignLeading);
-        connect(addAccount, &QPushButton::clicked, action, &QAction::trigger);
+    void addAccountCommand(QAction *action) {
+        auto activate = [this, action](QListWidgetItem *item) {
+            if (item == navigation->item(AddRow) && !accountForm) action->trigger();
+        };
+        connect(navigation, &QListWidget::itemClicked, action, activate);
+        connect(navigation, &QListWidget::itemActivated, action, activate);
     }
     void addCommand(QAction *action, const QString &label, bool leave = true) {
         auto button = new QPushButton(settingsIcon(leave ? Glyph::Folder : Glyph::Add), label);
@@ -497,12 +456,12 @@ public:
         outer->setContentsMargins(unit / 2, unit / 2, unit / 2, unit / 2);
         outer->setSpacing(unit / 2);
         auto header = new QHBoxLayout;
-        auto title = new QLabel(tr("Settings"));
         auto font = title->font();
         font.setPointSizeF(font.pointSizeF() > 0 ? font.pointSizeF() * 1.2 : 12);
         font.setWeight(QFont::DemiBold);
         title->setFont(font);
         title->setAccessibleName(title->text());
+        back->setObjectName("mailSettingsBack");
         back->setToolTip(tr("Back"));
         back->setAccessibleName(back->toolTip());
         header->addWidget(back);
@@ -515,21 +474,20 @@ public:
         navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         navigation->setTextElideMode(Qt::ElideRight);
         navigation->setUniformItemSizes(true);
-        compactNavigation->setObjectName("mailSettingsCompactNavigation");
-        compactNavigation->setAccessibleName(navigation->accessibleName());
-        compactNavigation->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        const QStringList sections{tr("General"), tr("Accounts"), tr("Storage")};
-        const Glyph icons[]{Glyph::General, Glyph::Account, Glyph::Storage};
+        const QStringList sections{tr("General"), tr("Accounts"), tr("Add account"), tr("Storage")};
+        const Glyph icons[]{Glyph::General, Glyph::Account, Glyph::Add, Glyph::Storage};
         for (int i = 0; i < sections.size(); ++i) {
-            auto icon = settingsIcon(icons[i]);
-            auto item = new QListWidgetItem(icon, sections[i], navigation);
-            item->setToolTip(sections[i]);
-            compactNavigation->addItem(icon, sections[i]);
+            auto item = new QListWidgetItem(settingsIcon(icons[i]), sections[i], navigation);
+            if (i == AccountsHeading) {
+                item->setFlags(Qt::NoItemFlags);
+                item->setForeground(palette().text());
+                auto heading = navigation->font();
+                heading.setBold(true);
+                item->setFont(heading);
+                item->setIcon({});
+            }
         }
         measureNavigation();
-        outer->addWidget(compactNavigation);
-        compactNavigation->hide();
-        auto body = new QHBoxLayout;
         body->setSpacing(unit / 2);
         body->addWidget(navigation);
         sectionPages->setObjectName("mailSettingsPages");
@@ -543,7 +501,7 @@ public:
             sectionScrolls[index] = scroll;
             return scroll->contentLayout();
         };
-        auto group = [&](QVBoxLayout *page, const QString &name) {
+        auto group = [&](QBoxLayout *page, const QString &name) {
             auto box = new QGroupBox(name);
             // Keep native desktop form geometry. Long translated labels and
             // narrow windows wrap rather than forcing a wider top-level window.
@@ -557,7 +515,12 @@ public:
             page->addWidget(box);
             return form;
         };
-        auto general = addPage(General);
+        auto generalPage = addPage(General);
+        generalPage->addLayout(generalColumns);
+        generalPage->addStretch();
+        auto general = new QVBoxLayout;
+        generalColumns->addLayout(general, 4);
+        generalColumns->setSpacing(unit);
         auto form = group(general, tr("Appearance"));
         theme->setObjectName("mailTheme");
         theme->addItems({tr("System"), tr("Light"), tr("Dark")});
@@ -585,15 +548,11 @@ public:
         connections->addRow(backups);
         general->addStretch();
 
-        auto accounts = accountActions = addPage(Accounts);
-        form = group(accounts, tr("Account settings"));
+        auto accounts = addPage(Accounts);
+        accounts->addLayout(accountColumns);
+        accountFields = form = group(accountColumns, tr("Account settings"));
         form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-        owners->setObjectName("mailAccounts");
-        owners->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        owners->setMinimumContentsLength(8);
-        owners->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        owners->setMaximumWidth(32 * unit);
-        form->addRow(tr("Account"), owners);
+        form->addRow(tr("Profile picture"), profile);
         server->setObjectName("mailServerDetails");
         server->setAccessibleName(tr("Account and server"));
         form->addRow(tr("Server"), server);
@@ -604,11 +563,10 @@ public:
         nickname->setMaximumWidth(32 * unit);
         form->addRow(tr("Account label"), nickname);
         connect(nickname, &QLineEdit::editingFinished, this, &MailSettings::saveLabel);
-        form->addRow(tr("Profile picture"),profile);
         profile->updated = [this](const QByteArray &id,bool local) {
-            for (int i=0; i<owners->count(); ++i) {
-                const auto owner = owners->itemData(i).toJsonObject();
-                if (accountId(owner)==id) owners->setItemIcon(i,accountIcon(owner));
+            for (int i=0; i<owners.size(); ++i) {
+                const auto owner = owners.at(i).toObject().value("owner").toObject();
+                if (accountId(owner)==id) navigation->item(FirstOwner + i)->setIcon(accountIcon(owner));
             }
             if (onAvatarChanged) onAvatarChanged(id);
             if (local) changed();
@@ -624,13 +582,9 @@ public:
         customMinutes->setRange(1, 1440);
         customMinutes->setSuffix(tr(" min"));
         customMinutes->setKeyboardTracking(false);
-        auto timing = new QHBoxLayout;
-        timing->addWidget(interval);
-        timing->addWidget(customMinutes);
-        form->addRow(tr("Auto-refresh"), timing);
-        openInbox->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        form->addRow(openInbox);
-        auto folders = group(accounts, tr("Visible folders"));
+        form->addRow(tr("Auto-refresh"), interval);
+        form->addRow(QString(), customMinutes);
+        auto folders = group(accountColumns, tr("Visible folders"));
         folderList->setObjectName("mailVisibleFolders");
         folderList->setAccessibleName(tr("Visible folders"));
         folderList->setFrameShape(QFrame::NoFrame);
@@ -651,7 +605,6 @@ public:
             changed();
         });
         accounts->addStretch();
-        connect(owners, &QComboBox::currentIndexChanged, this, &MailSettings::bindOwner);
         connect(interval, &QComboBox::currentIndexChanged, this, [this] {
             const int minutes = interval->currentData().toInt();
             if (minutes < 0) {
@@ -666,59 +619,25 @@ public:
         connect(customMinutes, &QSpinBox::valueChanged, this, &MailSettings::saveInterval);
         bindOwner();
 
-        auto storagePage = addPage(Storage);
-        form = group(storagePage, tr("Mail cache"));
-        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        auto refresh = new QPushButton(settingsIcon(Glyph::Refresh), tr("Refresh"));
-        refresh->setObjectName("mailCacheRefresh");
-        refresh->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        connect(refresh, &QPushButton::clicked, this, &MailSettings::refreshStorage);
-        form->addRow(refresh);
-        form->setAlignment(refresh, Qt::AlignRight);
-        storage->setObjectName("mailCacheSize");
-        storage->setAccessibleName(tr("Cache size"));
-        storage->setAlignment(Qt::AlignCenter);
-        storage->setFont(font);
-        storage->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        form->addRow(storage);
-        form->setAlignment(storage, Qt::AlignHCenter);
-        const QStringList objects{"mailCacheMetadata", "mailCacheOffline", "mailCacheImages"};
-        const QStringList labels{tr("Mailbox metadata"), tr("Offline message copies"), tr("Remote image cache")};
-        for (size_t i = 0; i < categories.size(); ++i) {
-            auto *heading = legend[i] = new QToolButton;
-            heading->setObjectName(objects.at(i) + "Heading");
-            heading->setText(labels.at(i) + "  ▸");
-            heading->setAccessibleName(labels.at(i));
-            heading->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-            heading->setAutoRaise(true);
-            heading->setCheckable(true);
-            auto *amount = categories[i] = new QLabel;
-            amount->setObjectName(objects.at(i));
-            amount->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            form->addRow(heading, amount);
-            auto *list = new QListView;
-            list->setObjectName(objects.at(i) + "Items");
-            list->setAccessibleName(labels.at(i));
-            list->setUniformItemSizes(true);
-            list->setModel(inventories[i] = new CacheItems(list));
-            list->hide();
-            form->addRow(list);
-            connect(heading, &QToolButton::toggled, list, [heading, list, label = labels.at(i)](bool open) {
-                heading->setText(label + (open ? "  ▾" : "  ▸"));
-                if (open) {
-                    const int rows = qMin(8, list->model()->rowCount());
-                    list->setFixedHeight(rows * list->sizeHintForRow(0) + 2 * list->frameWidth());
-                }
-                list->setVisible(open);
-            });
-        }
-        updateLegend();
+        storagePage = addPage(Storage);
+        storagePage->addWidget(cacheBox);
+        auto cacheLayout = new QVBoxLayout(cacheBox);
+        auto summary = new QHBoxLayout;
+        cacheSummary->setObjectName("mailCacheSummary");
+        cacheSummary->setWordWrap(true);
+        summary->addWidget(cacheSummary, 1);
+        refreshCache = new QPushButton(settingsIcon(Glyph::Refresh), tr("Refresh"));
+        refreshCache->setObjectName("mailCacheRefresh");
+        connect(refreshCache, &QPushButton::clicked, this, &MailSettings::refreshStorage);
+        summary->addWidget(refreshCache);
+        cacheLayout->addLayout(summary);
+        cacheLayout->addWidget(chart = new MailStorageChart(font));
         storagePage->addStretch();
         storageStatus(tr("Not calculated"));
         navigation->setCurrentRow(General);
-        compactNavigation->setCurrentIndex(General);
+        accountActions = addPage(Setup);
+        accountActions->addStretch();
         connect(navigation, &QListWidget::currentRowChanged, this, &MailSettings::showSection);
-        connect(compactNavigation, &QComboBox::currentIndexChanged, this, &MailSettings::showSection);
         connect(theme, &QComboBox::currentIndexChanged, this, [this](int value) {
             prefs.setValue("theme", value);
             applyTheme();
@@ -749,20 +668,30 @@ public:
     int messageLines() const { return lines->currentData().toInt(); }
     int textPercent() const { return textSize->value(); }
     MailListPresentation::DateMode dateMode() const { return MailListPresentation::DateMode::Contextual; }
-    QJsonObject selectedOwner() const { return owners->currentData().toJsonObject(); }
+    QJsonObject selectedOwner() const { return owners.at(ownerIndex).toObject().value("owner").toObject(); }
     void setAccounts(const QJsonArray &entries, const QJsonObject &active = {}) {
-        const auto selected = active.isEmpty() ? selectedOwner() : active;
-        const QSignalBlocker block(owners);
-        owners->clear();
+        const auto selected = accountId(active.isEmpty() ? selectedOwner() : active);
+        const QSignalBlocker block(navigation);
+        while (navigation->count() > FirstOwner + 1) delete navigation->takeItem(FirstOwner);
+        owners = {};
+        ownerIndex = -1;
+        QSet<QByteArray> seen;
         auto add = [&](const QJsonObject &owner, const QJsonArray &folders = {}) {
-            if (accountId(owner).isEmpty() || owners->findData(owner) >= 0) return;
-            owners->addItem(accountIcon(owner),owner.value("user").toString() + " · " + owner.value("host").toString(), owner);
-            owners->setItemData(owners->count() - 1, folders, Qt::UserRole + 1);
-            if (owner == selected) owners->setCurrentIndex(owners->count() - 1);
+            const auto id = accountId(owner);
+            if (id.isEmpty() || seen.contains(id)) return;
+            seen.insert(id);
+            if (id == selected || ownerIndex < 0) ownerIndex = owners.size();
+            auto item = new QListWidgetItem(accountIcon(owner), QString());
+            item->setToolTip(Qt::convertFromPlainText(owner.value("user").toString() + " · " + owner.value("host").toString()));
+            navigation->insertItem(FirstOwner + owners.size(), item);
+            owners.append(QJsonObject{{"owner", owner}, {"folders", folders}});
         };
         for (auto entry : entries) add(entry.toObject().value("owner").toObject(), entry.toObject().value("folders").toArray());
         add(active);
-        owners->setEnabled(owners->count() > 0);
+        if (selectedSection == Accounts && ownerIndex < 0) showSection(General);
+        navigation->setCurrentRow(selectedSection == General ? General : selectedSection == Setup ? AddRow :
+            selectedSection == Storage ? navigation->count() - 1 : FirstOwner + ownerIndex);
+        updateOwnerNames();
         bindOwner();
     }
     QStringList accountLabels(const QJsonArray &entries) const {
@@ -865,12 +794,13 @@ public:
                 if (accountId(selectedOwner()) == id) bindInterval(minutes);
             }
         }
+        if (relabel) updateOwnerNames();
         if (relabel && onListChange) onListChange(true,false);
     }
 
     void openSettings() {
-        if (selectedSection == Storage) refreshStorage();
-        sectionScrolls[selectedSection]->verticalScrollBar()->setValue(0);
+        if (storageActive()) refreshStorage();
+        sectionScrolls[sectionPages->currentIndex()]->verticalScrollBar()->setValue(0);
         adaptNavigation();
         back->setFocus();
     }
