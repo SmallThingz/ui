@@ -14,6 +14,12 @@ class MessageRow final : public QStyledItemDelegate {
     const Settings &settings;
 public:
     MessageRow(QObject *parent, const Settings &prefs) : QStyledItemDelegate(parent), settings(prefs) {}
+    QRect avatarRect(QRect content, int h, Qt::LayoutDirection direction) const {
+        const int inset = qMax(3, h / 3);
+        if (!settings.avatars() || content.width() - 2 * inset < 7 * h) return {};
+        return QStyle::visualRect(direction, content,
+            QRect(content.left() + inset, content.top() + qMax(2, h / 5), 2 * h, 2 * h));
+    }
     QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const override {
         const int h = o.fontMetrics.lineSpacing();
         return {0, 2 * (h + 1) + 2 * qMax(2, h / 5)};
@@ -37,8 +43,7 @@ public:
         const auto muted = o.palette.color(selected ? QPalette::HighlightedText : QPalette::PlaceholderText);
         auto visual = [&](QRect r) { return QStyle::visualRect(o.direction, o.rect, r); };
         p->setFont(o.font);
-        if (settings.avatars() && area.width() >= 15*h) {
-            const QRect avatar = visual({area.left(), area.top(), 2*h, 2*h});
+        if (const auto avatar = avatarRect(o.rect, h, o.direction); !avatar.isEmpty()) {
             p->setRenderHint(QPainter::Antialiasing);
             p->setPen(Qt::NoPen);
             p->setBrush(o.palette.brush(selected ? QPalette::Base : QPalette::Highlight));
