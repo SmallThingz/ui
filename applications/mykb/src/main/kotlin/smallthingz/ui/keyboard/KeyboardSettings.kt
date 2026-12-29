@@ -93,9 +93,9 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             marginStart=dp(16);marginEnd=dp(16)
         })
     }
-    fun button(label:String,icon:MaterialRoundedIcon,action:()->Unit)=
+    fun button(label:String,icon:MaterialRoundedIcon,detail:String?=null,action:()->Unit)=
         NativeSettingsRow(activity,ui.colors.settingsControls).apply {
-            bind(label,icon=MaterialRoundedIconDrawable(icon,activity.resources.displayMetrics.density,ui.ink),onClick=action)
+            bind(label,detail=detail,icon=MaterialRoundedIconDrawable(icon,activity.resources.displayMetrics.density,ui.ink),onClick=action)
             add(this)
         }
     fun field(label:String,type:Int) = EditText(activity).apply {
