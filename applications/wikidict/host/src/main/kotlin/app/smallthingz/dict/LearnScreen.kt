@@ -52,7 +52,7 @@ internal fun LearnPanel(pool: List<SavedWord>, target: Int, onAnswer: (String, B
             Text("Loading dictionary words…")
         }
         if (sampleFailed) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Unable to load dictionary words. Try again.")
+            Text("Words unavailable.")
             ReaderButton("Retry words", onClick = onRetry)
         }
         Segments(Game.entries, game, { it.name }, { game = it }, Modifier.fillMaxWidth())
@@ -78,7 +78,7 @@ internal fun QuizGame(pool: List<SavedWord>, target: Int, onAnswer: (String, Boo
     val studyClue by rememberStudyClue(question.takeIf { hasChoices && total < target }, libraryRevision, loadStudyClue)
     Box(Modifier.fillMaxWidth()) { Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (hasChoices) Text("$right correct · $total of $target", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!hasChoices) { if (showEmpty) Text("Open or bookmark at least two different words first.") }
+        if (!hasChoices) { if (showEmpty) Text("Save two words to start.") }
         else if (total >= target) {
             Text("Round complete", style = MaterialTheme.typography.headlineSmall)
             Text("You got $right of $total correct.")

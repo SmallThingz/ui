@@ -291,18 +291,16 @@ fun DictApp(library: LibraryStore, learning: LearningStore,
         ) {
         Box(Modifier.panel()) {
             Box(Modifier.navigationBarsPadding().imePadding()) {
-                androidx.compose.animation.Crossfade(searching, label = "dock") { search ->
-                    if (search) SearchDock(query, { value -> navigation.interrupt { query = value } }, { returnTo(AppScreen.Dictionary) })
-                    else Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        listOf(AppScreen.Saved, AppScreen.History, AppScreen.Dictionary, AppScreen.Learn, AppScreen.Settings).forEach { target ->
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                DockButton(screenIcon(target), target.name, screen == target || (target == AppScreen.Settings && screen == AppScreen.Library),
-                                    selectedActionLabel = "Search".takeIf { target == AppScreen.Dictionary && library.dictionaries.isNotEmpty() }) {
-                                    navigation.interrupt {
-                                        if (target == AppScreen.Dictionary) searching = library.dictionaries.isNotEmpty()
-                                        screen = target
-                                        importLibraryVisit = false
-                                    }
+                if (searching) SearchDock(query, { value -> navigation.interrupt { query = value } }, { returnTo(AppScreen.Dictionary) })
+                else Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf(AppScreen.Saved, AppScreen.History, AppScreen.Dictionary, AppScreen.Learn, AppScreen.Settings).forEach { target ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            DockButton(screenIcon(target), target.name, screen == target || (target == AppScreen.Settings && screen == AppScreen.Library),
+                                selectedActionLabel = "Search".takeIf { target == AppScreen.Dictionary && library.dictionaries.isNotEmpty() }) {
+                                navigation.interrupt {
+                                    if (target == AppScreen.Dictionary) searching = library.dictionaries.isNotEmpty()
+                                    screen = target
+                                    importLibraryVisit = false
                                 }
                             }
                         }
@@ -335,7 +333,7 @@ fun DictApp(library: LibraryStore, learning: LearningStore,
                             }, settings = learning.data.settings, onScrollDirection = { dockHidden = it }, anchorRequest = anchorRequest, onAnchorConsumed = { if (anchorRequest === it) anchorRequest = null }, onNavigate = { navigation.cancel() }, onLink = { target ->
                                 dispatchEntryLink(entry, target, readerUri::openUri,
                                     { navigation.openLink(it, entry) },
-                                    { scope.launch { snackbar.showSnackbar("The source edition for this link is unavailable.") } })
+                                    { scope.launch { snackbar.showSnackbar("Edition unavailable.") } })
                             })
                         }
                     } ?: LibraryScreen(library, autoRefresh = importNavigationRequest == 0L,
@@ -407,7 +405,7 @@ internal fun SearchResults(query: String, revision: Int, search: suspend (String
                 is SearchResult.Matches -> WordMatches(state.hits, open)
                 SearchResult.Failed -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Unable to search dictionaries. Try again.")
+                        Text("Search failed.")
                         ReaderButton("Retry search", onClick = { retry++ })
                     }
                 }
@@ -420,7 +418,7 @@ internal fun SearchResults(query: String, revision: Int, search: suspend (String
 internal fun WordMatches(hits: List<WordHit>, open: (WordHit)->Unit) {
     if(hits.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text("No matching words",style=MaterialTheme.typography.bodyMedium) }
     else LazyColumn(contentPadding=PaddingValues(horizontal=12.dp)) { items(hits,key={it.key}) { hit ->
-        ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent={Text(hit.title,style=MaterialTheme.typography.titleLarge)},supportingContent={Column {Text(hit.language);Text(sourceLabel(hit.edition))}},modifier=Modifier.clickable {open(hit)})
+        ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent={Text(hit.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)},supportingContent={Text("${hit.language} · ${sourceLabel(hit.edition)}", maxLines = 1)},modifier=Modifier.clickable {open(hit)})
     } }
 }
 

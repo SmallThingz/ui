@@ -39,7 +39,7 @@ fun DockButton(icon: ImageVector, label: String, selected: Boolean, selectedActi
             Modifier.clickable(role = Role.Button, onClickLabel = selectedActionLabel, onClick = onClick)
         } else Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick))
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
     }
 }
 

@@ -38,8 +38,7 @@ fun LibraryScreen(library: LibraryStore, autoRefresh: Boolean = true,
                 DropdownMenu(expanded=importMenu,onDismissRequest={importMenu=false}) {
                     DropdownMenuItem(text={Text("Dictionary file")},onClick={importMenu=false;onImport()})
                     DropdownMenuItem(text={Column {
-                        Text("Completed-empty edition folder")
-                        Text("Newest dated release, e.g. inside aawiktionary",style=MaterialTheme.typography.bodySmall)
+                        Text("Edition folder")
                     }},onClick={importMenu=false;onImportEdition?.invoke()})
                 }
             }
@@ -78,7 +77,7 @@ fun LibraryScreen(library: LibraryStore, autoRefresh: Boolean = true,
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).clickable { onSelectEmpty(edition) }.padding(vertical=8.dp)) {
                         Text(sourceLabel(edition.edition),style=MaterialTheme.typography.titleMedium)
-                        Text("Completed release · No published dictionaries",style=MaterialTheme.typography.bodyMedium)
+                        Text("No dictionaries",style=MaterialTheme.typography.bodyMedium)
                         Text("${edition.sourcePages} source pages processed",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick={removeEmpty=edition.edition},enabled=library.busy==null) {
@@ -86,7 +85,7 @@ fun LibraryScreen(library: LibraryStore, autoRefresh: Boolean = true,
                     }
                 }
                 androidx.compose.animation.AnimatedVisibility(removeEmpty==edition.edition) { Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("Remove saved summary? The source folder is kept.",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                    Text("Remove summary?",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
                     ReaderButton("Keep", onClick = {removeEmpty=null})
                     ReaderButton("Remove", onClick = {library.removeEmptyEdition(edition.edition);removeEmpty=null})
                 } }
@@ -94,7 +93,7 @@ fun LibraryScreen(library: LibraryStore, autoRefresh: Boolean = true,
         }
         item { Text("Available",style=MaterialTheme.typography.titleLarge) }
         if (library.catalog.isEmpty() && library.busy == null) item {
-            Text(if (onImportEdition == null) "No downloads listed. Add a catalogue or import a file." else "No downloads listed. Add a catalogue or import a dictionary file or completed-empty edition.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("No downloads", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(library.catalog,key={it.url}) { item -> Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(item.label,style=MaterialTheme.typography.titleMedium);item.bytes?.let {Text(Formatter.formatShortFileSize(context, it),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)} }
