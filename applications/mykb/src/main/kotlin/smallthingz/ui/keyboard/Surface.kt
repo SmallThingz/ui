@@ -322,7 +322,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
                     selectedKey=target(key,e.x)
                     key.isPressed=true;start=e.x;originY=e.y;consumed=false;picking=false;pressedAt=e.eventTime
                     tick()
-                    if(key.letter && prefs.getBoolean("preview",true)) popup(selectedKey,selectedKey.text.toString())
+                    if(key.letter) popup(selectedKey,selectedKey.text.toString())
                     words=-1
                     if(key.hints.isNotEmpty() || key.label=="Delete" || key.label=="Space" && holdVoice!=null) key.postDelayed(hold,prefs.getInt("holdMs",250).coerceIn(150,750).toLong())
                 }
@@ -384,7 +384,7 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
             gliding=false
-            first=if(stroke!=null && prefs.getBoolean("glide",true)) letterAt(e.x,e.y) else null
+            first=if(stroke!=null) letterAt(e.x,e.y) else null
             first?.let {
                 startX=e.x;startY=e.y;trace.clear();times.clear();lastPreview=0;point(e.x,e.y,e.eventTime)
                 path.reset();path.moveTo(e.x,e.y)
