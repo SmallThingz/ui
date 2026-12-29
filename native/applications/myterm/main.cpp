@@ -517,7 +517,13 @@ public:
             pruneFontSets();imageRevision_=0;snapshotDirty_=true;
             if(session_)requestRenderRelease();
         }else if(isVisible()){
-            updateMetrics();resizeModel();refresh();schedulePaint();
+            // A real re-expose restores this widget's entire backing store.
+            // The preceding Wayland frame timeout can leave Qt's old
+            // QWindow update request pending even after exposure returns.
+            // Mark the rebuilt grid dirty through the ordinary QWidget
+            // backing-store path before Qt handles the exposure, rather
+            // than queueing the restoration behind that old frame request.
+            updateMetrics();resizeModel();refresh(false);QWidget::update();
         }
     }
     int previewFontSize()const{return fontSize_;}

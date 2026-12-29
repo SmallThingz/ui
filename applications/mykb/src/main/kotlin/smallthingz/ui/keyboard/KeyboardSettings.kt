@@ -6,7 +6,7 @@ import smallthingz.ui.icons.*
 import smallthingz.ui.common.*
 import smallthingz.ui.components.*
 
-class KeyboardSettings(private val activity:Activity,private val ui:Ui,private val prefs:SharedPreferences,info:()->Unit) {
+class KeyboardSettings(private val activity:Activity,private val ui:Ui,private val prefs:SharedPreferences,about:(android.view.View)->Unit) {
     val scroll=ScrollView(activity)
     private val body=ui.column()
     private lateinit var group:NativeGroupLayout
@@ -26,14 +26,16 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             }
         val logo=ImageView(activity).apply {
             setImageDrawable(activity.applicationInfo.loadIcon(activity.packageManager))
-            contentDescription=activity.applicationInfo.loadLabel(activity.packageManager)
+            contentDescription="About "+activity.applicationInfo.loadLabel(activity.packageManager)
+            setOnClickListener {about(it)}
+            isFocusable=true
             adjustViewBounds=true
             maxWidth=dp(40)
             maxHeight=dp(40)
         }
         root.addView(NativeCenteredTopBarLayout(activity,density,
             action("Back",MaterialRoundedIcon.ArrowBack){activity.finish()},logo,
-            action("About mykb",MaterialRoundedIcon.Info,info)),-1,-2)
+            Space(activity)),-1,-2)
         scroll.isVerticalScrollBarEnabled=false
         body.background=null
         body.setPadding(dp(16),0,dp(16),dp(16))
@@ -91,11 +93,11 @@ class KeyboardSettings(private val activity:Activity,private val ui:Ui,private v
             marginStart=dp(16);marginEnd=dp(16)
         })
     }
-    fun button(label:String,icon:MaterialRoundedIcon,action:()->Unit) {
-        add(NativeSettingsRow(activity,ui.colors.settingsControls).apply {
-            bind(label,icon=MaterialRoundedIconDrawable(icon,activity.resources.displayMetrics.density,ui.ink),onClick=action)
-        })
-    }
+    fun button(label:String,icon:MaterialRoundedIcon,detail:String?=null,action:()->Unit)=
+        NativeSettingsRow(activity,ui.colors.settingsControls).apply {
+            bind(label,detail=detail,icon=MaterialRoundedIconDrawable(icon,activity.resources.displayMetrics.density,ui.ink),onClick=action)
+            add(this)
+        }
     fun field(label:String,type:Int) = EditText(activity).apply {
             hint=label
             inputType=type
