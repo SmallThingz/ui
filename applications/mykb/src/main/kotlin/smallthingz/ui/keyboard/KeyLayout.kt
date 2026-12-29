@@ -100,52 +100,46 @@ class KeyLayout(
                     },-1,dp(36))
                 }
                 if(matches.isEmpty() && clips.childCount==0)clips.addView(ui.key(if(query.isBlank())"No recent text" else "No matches",false,14){},-1,dp(42))
+                val grid=ClipGrid(ui,wide)
+                clips.addView(grid,-1,-2)
+                val button=dp(28)
                 for(item in matches) {
                     val pinned=item in data.pins
-                    val card=LinearLayout(ui.ctx).apply {
-                        gravity=Gravity.CENTER_VERTICAL
-                        background=ui.shape(tint(ui.ink,if(pinned).10f else .045f),10).apply {
-                            setStroke(1,tint(ui.ink,.07f))
-                        }
+                    val card=FrameLayout(ui.ctx).apply {
+                        setBackgroundColor(tint(ui.ink,if(pinned).11f else .045f))
                     }
-                    val line=TextView(ui.ctx).apply {
+                    val line=ClipText(ui,if(data.pin==null)button else 2*button).apply {
                         text=item
                         maxLines=2
-                        ellipsize=android.text.TextUtils.TruncateAt.END
-                        includeFontPadding=false
-                        textSize=15f
+                        textSize=14f
                         setTextColor(ui.ink)
                         if(item==data.current)typeface=ui.medium
-                        gravity=Gravity.CENTER_VERTICAL
-                        setPadding(dp(10),dp(3),dp(10),dp(3))
-                        minHeight=dp(36)
-                        background=ui.ripple(0,ui.ink,10)
+                        background=ui.ripple(0,ui.ink,0)
                         setOnClickListener {commit(item);press("Back")}
                         setOnLongClickListener {
                             val label=if(dc)"Copy to phone" else "Send to DC"
-                            val button=ui.key(label,true,14){data.transfer(item);render()}
-                            val index=clips.indexOfChild(card)
-                            clips.removeView(card)
-                            clips.addView(button,index,LinearLayout.LayoutParams(-1,dp(40)))
+                            card.removeAllViews()
+                            card.addView(ui.key(label,true,14){data.transfer(item);render()},-1,-1)
                             true
                         }
                     }
-                    card.slot(line)
+                    card.addView(line,-1,-1)
+                    fun action(offset:Int)=FrameLayout.LayoutParams(button,button,Gravity.TOP or Gravity.RIGHT).apply {
+                        rightMargin=offset
+                    }
                     data.pin?.let { pin ->
-                        card.addView(Face(ui,"Pin",strong=pinned,flat=true).apply {
+                        card.addView(Face(ui,"Pin",flat=true).apply {
                             contentDescription=if(pinned)"Unpin" else "Pin"
-                            alpha=if(pinned)1f else .61f
+                            if(pinned)background=ui.shape(tint(ui.ink,.13f),8) else alpha=.61f
                             setOnClickListener {pin(item)}
-                        },dp(36),dp(36))
+                        },action(button))
                     }
                     card.addView(Face(ui,"Remove",flat=true).apply {
                         contentDescription=if(dc)"Hide on phone" else "Remove"
                         alpha=.55f
                         setOnClickListener {data.remove(item)}
-                    },dp(36),dp(36))
-                    clips.addView(card,LinearLayout.LayoutParams(-1,-2).apply {
-                        setMargins(dp(4),dp(3),dp(4),0)
-                    })
+                    },action(0))
+                    grid.addView(card)
                 }
             }
             fun update(value:String) {
