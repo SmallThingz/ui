@@ -305,7 +305,6 @@ internal class ReaderHost(
                 previous = page
                 current = entry
                 learning.record(entry)
-                library.rememberWord(hit)
                 go(Page.Word)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { note("Unable to open word") }
