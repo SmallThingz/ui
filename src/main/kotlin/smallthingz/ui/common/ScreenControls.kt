@@ -89,6 +89,19 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
             bindToolbarAction(density, colors, enabled, NativeToolbarActionTone.NEUTRAL, click)
         }
 
+    fun primaryNavigationAction(icon: MaterialRoundedIcon, label: String, click: () -> Unit) =
+        NativeThemedToolbarAction(activity, density, colors, { content }, label, sharedSurface = true,
+            foreground = { _, _ -> colors.onPrimary }, style = appearance.toolbars).apply {
+            bindStyle(appearance.toolbars.action.copy(glyphDp = 30f))
+            setGlyph(MaterialRoundedIconDrawable(icon, density, colors.onPrimary), colors.onPrimary)
+            bindToolbarAction(density, colors, true, NativeToolbarActionTone.NEUTRAL, click)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(this@ScreenControls.colors.primary)
+            }
+            elevation = 3f * density
+        }
+
     fun navigationItem(icon: MaterialRoundedIcon, label: String, selected: Boolean, click: () -> Unit) =
         action(icon, label, click = click).apply {
             isSelected = selected

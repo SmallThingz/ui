@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.activity.ComponentActivity
@@ -25,7 +26,7 @@ import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon as Icon
 import smallthingz.ui.text.NativeTypographyRole as Role
 
-private enum class Page { Library, Search, Word, Saved, History, Learn, Settings }
+private enum class Page { Library, Browse, Search, Word, Saved, History, Learn, Settings }
 
 internal class ReaderHost(
     private val activity: ComponentActivity, private val startup: ReaderStartup,
@@ -35,7 +36,8 @@ internal class ReaderHost(
     private val learning get() = startup.stores!!.learning
     private val scope get() = activity.lifecycleScope
     private var page = Page.Library
-    private var previous = Page.Search
+    private var previous = Page.Browse
+    private var beforeSearch = Page.Browse
     private var current: Entry? = null
     private val trail = ArrayDeque<WordHit>()
     private val voice = Pronunciation(activity.applicationContext)
@@ -60,6 +62,7 @@ internal class ReaderHost(
         when {
             adding -> { adding = false; draw() }
             filtering -> { filtering = false; filter = ""; draw() }
+            page == Page.Search -> go(beforeSearch)
             page == Page.Word -> articleBack()
             else -> go(home())
         }
@@ -102,7 +105,7 @@ internal class ReaderHost(
                         installed = library.dictionaries.size
                         if (added && page == Page.Library) {
                             query = ""
-                            go(Page.Search)
+                            go(home())
                             lookupSelection()
                         } else if (changed || page == Page.Library && !adding) draw(true)
                     }
@@ -113,7 +116,7 @@ internal class ReaderHost(
 
     override fun onStop(owner: LifecycleOwner) { voice.stop() }
     override fun onDestroy(owner: LifecycleOwner) { voice.close(); controls?.close() }
-    private fun home() = if (library.dictionaries.isEmpty()) Page.Library else Page.Search
+    private fun home() = if (library.dictionaries.isEmpty()) Page.Library else Page.Browse
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private fun LinearLayout.flex(view: View) = addView(view, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -126,6 +129,11 @@ internal class ReaderHost(
         adding = false
         filtering = false
         filter = ""
+        if (next == Page.Search && page != Page.Search) beforeSearch = page
+        if (page == Page.Search && next != Page.Search) {
+            activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+        }
         if (next == Page.Learn) pool = emptyList()
         voice.stop()
         page = next
@@ -146,7 +154,7 @@ internal class ReaderHost(
         val root = column()
         body = column()
         list = when (page) {
-            Page.Library, Page.Search, Page.History, Page.Saved -> ScreenList(ui, body, gap)
+            Page.Library, Page.Browse, Page.Search, Page.History, Page.Saved -> ScreenList(ui, body, gap)
             else -> null
         }
         val content = list?.view ?: ScrollView(activity).apply {
@@ -159,25 +167,38 @@ internal class ReaderHost(
             { library.refreshCatalogs() }) else content
         back.isEnabled = page != home() || adding || filtering
         val density = ui.theme.textDensity.density
-        val dockHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
-        val dock = row().apply {
-            nativePanel(ui.colors)
+        val barHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
+        val raised = page != Page.Search && home() == Page.Browse
+        val lift = if (raised) (16 * density).toInt() else 0
+        val dockHeight = barHeight + lift
+        val dock = FrameLayout(activity)
+        dock.addView(View(activity).apply { nativePanel(ui.colors) },
+            FrameLayout.LayoutParams(MATCH_PARENT, barHeight, Gravity.BOTTOM))
+        val actions = row()
+        dock.addView(actions, MATCH_PARENT, MATCH_PARENT)
+        if (page != Page.Search) with(actions) {
             fun tab(icon: Icon, label: String, target: Page) {
-                val selected = page == target || target == home() && (page == Page.Word || page == Page.Library)
+                val selected = page == target || target == Page.Settings && page == Page.Library && raised
                 addView(ui.navigationItem(icon, label, selected) { go(target) },
-                    LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                    LinearLayout.LayoutParams(0, barHeight, 1f).apply { gravity = Gravity.BOTTOM })
             }
             tab(Icon.Save, "Saved", Page.Saved)
             tab(Icon.RestartAlt, "History", Page.History)
-            if (home() == Page.Search) tab(Icon.Search, "Search", Page.Search)
-            else tab(Icon.FormatListBulleted, "Library", Page.Library)
+            if (raised) {
+                val diameter = barHeight
+                val slot = FrameLayout(activity).apply {
+                    addView(ui.primaryNavigationAction(Icon.Search, "Search") { go(Page.Search) },
+                        FrameLayout.LayoutParams(diameter, diameter, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                }
+                addView(slot, LinearLayout.LayoutParams(0, MATCH_PARENT, 1.5f))
+            } else tab(Icon.FormatListBulleted, "Library", Page.Library)
             tab(Icon.PlayArrow, "Learn", Page.Learn)
             tab(Icon.Settings, "Settings", Page.Settings)
         }
         if (page == Page.Word && panel is ScrollView) {
-            val frame = android.widget.FrameLayout(activity)
+            val frame = FrameLayout(activity)
             frame.addView(panel, MATCH_PARENT, MATCH_PARENT)
-            frame.addView(dock, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, dockHeight, Gravity.BOTTOM))
+            frame.addView(dock, FrameLayout.LayoutParams(MATCH_PARENT, dockHeight, Gravity.BOTTOM))
             panel.clipToPadding = false
             panel.setPadding(0, 0, 0, dockHeight)
             var hidden = false
@@ -197,7 +218,8 @@ internal class ReaderHost(
         when (page) {
             Page.Library -> libraryPage()
             Page.Settings -> settings()
-            Page.Search -> search()
+            Page.Browse -> search(null)
+            Page.Search -> search(actions)
             Page.Word -> article(requireNotNull(current))
             Page.Saved, Page.History -> saved(page == Page.History)
             Page.Learn -> practice()
@@ -327,32 +349,43 @@ internal class ReaderHost(
         setSelection(value.length)
     }
 
-    private fun search() {
-        val input = searchField("Search all dictionaries", query)
-        body.line(row().apply {
-            flex(input)
-            addView(ui.action(Icon.Loop, "Random word") { open { library.random() } })
-            addView(ui.action(Icon.Folder, "Library") { go(Page.Library) })
-        }, gap)
+    private fun search(actions: LinearLayout?) {
         val empty = ui.text("No matches", muted = true).apply { visibility = View.GONE }
         body.line(empty, gap)
         fun refresh() {
             resultsJob?.cancel()
             resultsJob = scope.launch {
                 try {
-                    val hits = library.search(query)
+                    val hits = library.search(if (actions == null) "" else query)
                     empty.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
                     list?.submit(hits) { hit -> bind(hit.title, value = hit.language, onClick = { open { hit } }) }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { note("Search failed") }
             }
         }
+        refresh()
+        if (actions == null) return
+        val input = searchField("Search all dictionaries", query)
+        actions.apply {
+            setPadding(gap, 0, gap / 2, 0)
+            flex(input)
+            addView(ui.action(Icon.Loop, "Random word") { open { library.random() } })
+            alpha = 0f
+            scaleX = .8f
+            animate().alpha(1f).scaleX(1f).setDuration(160).start()
+        }
         input.doAfterTextChanged { query = it.toString(); refresh() }
         input.setOnEditorActionListener { _, _, _ ->
             open { library.search(query, 1).firstOrNull() }
             true
         }
-        refresh()
+        input.post {
+            if (input.isAttachedToWindow && input.requestFocus()) {
+                input.selectAll()
+                activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
     }
 
     private fun articleBack() {
@@ -398,6 +431,7 @@ internal class ReaderHost(
                 }
                 val entry = library.read(hit)
                 if (page != Page.Word) {
+                    if (page == Page.Search && beforeSearch == Page.Word) beforeSearch = home()
                     previous = page
                     trail.clear()
                 } else if (!restore) {
