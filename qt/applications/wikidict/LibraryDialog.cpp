@@ -1,7 +1,10 @@
 #include "LibraryDialog.hpp"
 #include "DictApi.hpp"
 
-#include <QComboBox>
+#include <smallthingz/widgets.hpp>
+#include <QAction>
+#include <QMenu>
+#include <QShortcut>
 #include <QAbstractTableModel>
 #include <QPropertyAnimation>
 #include <QDebug>
@@ -113,14 +116,20 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(10);
     auto *installedActions = new QHBoxLayout;
-    chooseButton_ = new QPushButton(tr("Open folder…"), this);
-    chooseButton_->setObjectName("chooseDictionaryFolder");
-    chooseButton_->setToolTip(root_);
+    auto icon = [this](const char *name, QStyle::StandardPixmap fallback) {
+        return smallthingz::systemIcon(*this, QString::fromLatin1(name), fallback);
+    };
+    auto button = [this](const QString &label, const QIcon &glyph) {
+        auto *action = new QPushButton(glyph, {}, this);
+        action->setToolTip(label);
+        action->setAccessibleName(label);
+        action->setIconSize(QSize(18,18));
+        action->setAutoDefault(false);
+        return action;
+    };
     installedSummary_ = new QLabel(this);
     installedSummary_->setWordWrap(false);
-    importButton_ = new QPushButton(QStringLiteral("Import file..."), this);
-    importButton_->setObjectName(QStringLiteral("importDictionary"));
-    removeButton_ = new QPushButton(QStringLiteral("Remove"), this);
+    removeButton_ = button(tr("Remove"), icon("edit-delete", QStyle::SP_TrashIcon));
     removeButton_->setObjectName(QStringLiteral("removeDictionary"));
     installedActions->addWidget(installedSummary_, 1);
 
@@ -135,16 +144,14 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     installedSummary_->hide();
     removeButton_->hide();
 
-    auto *availableActions = new QHBoxLayout;
     filter_ = new QLineEdit(this);
-    filter_->setPlaceholderText(QStringLiteral("Filter available dictionaries"));
+    filter_->setPlaceholderText(tr("Search dictionaries"));
+    filter_->setAccessibleName(filter_->placeholderText());
     filter_->setClearButtonEnabled(true);
-    filter_->setAccessibleName(QStringLiteral("Filter available dictionaries"));
-    downloadButton_ = new QPushButton(QStringLiteral("Download"), this);
+    filter_->hide();
+    layout->addWidget(filter_);
+    downloadButton_ = button(tr("Download"), icon("download", QStyle::SP_DialogSaveButton));
     downloadButton_->setObjectName(QStringLiteral("downloadDictionary"));
-    availableActions->addWidget(filter_, 1);
-
-    layout->addLayout(availableActions);
     available_ = new QTreeView(this);
     available_->setModel(new CatalogModel(available_));
     available_->setRootIsDecorated(false);
@@ -162,30 +169,11 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     availableSummary_->setWordWrap(false);
     layout->addWidget(availableSummary_);
 
-    auto *options = new QWidget(this);
-    auto *sourcesRow = new QHBoxLayout(options);
-    sourcesRow->setContentsMargins(0,0,0,0);
-    sources_ = new QComboBox(this);
-    sources_->setAccessibleName(QStringLiteral("Catalogue sources"));
-    sources_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    sources_->setMinimumContentsLength(18);
-    sources_->setToolTip(QStringLiteral("HTTPS catalogues provide downloadable dictionaries."));
-    QSettings settings;
-    const QStringList saved = settings.value(QStringLiteral("library/catalogSources"),
-        QStringList{LibraryStorage::DefaultCatalog}).toStringList();
-    for (const auto &source : saved) if (LibraryStorage::isHttpsUrl(QUrl(source))) sources_->addItem(source);
-    addSourceButton_ = new QPushButton(QStringLiteral("Add source..."), this);
-    addSourceButton_->setObjectName(QStringLiteral("addCatalogueSource"));
-    removeSourceButton_ = new QPushButton(QStringLiteral("Remove source"), this);
-    refreshButton_ = new QPushButton(QStringLiteral("Refresh"), this);
+    for (const auto &url : QSettings().value("library/customCatalogues").toStringList()) {
+        if (url != LibraryStorage::DefaultCatalog && LibraryStorage::isHttpsUrl(QUrl(url))) sources_.append(url);
+    }
+    refreshButton_ = button(tr("Refresh"), icon("view-refresh", QStyle::SP_BrowserReload));
     refreshButton_->setObjectName(QStringLiteral("refreshCatalogues"));
-    sourcesRow->addWidget(sources_, 1);
-    sourcesRow->addWidget(addSourceButton_);
-    sourcesRow->addWidget(removeSourceButton_);
-    sourcesRow->addWidget(importButton_);
-    layout->addWidget(options);
-    options->hide();
-
     status_ = new QLabel(this);
     status_->setObjectName(QStringLiteral("libraryStatus"));
     status_->setTextFormat(Qt::PlainText);
@@ -196,32 +184,51 @@ LibraryDialog::LibraryDialog(QWidget *parent, const QString &root,
     progress_ = new QProgressBar(this);
     progress_->setObjectName(QStringLiteral("libraryProgress"));
     progress_->setTextVisible(true);
-    cancelButton_ = new QPushButton(QStringLiteral("Cancel"), this);
+    cancelButton_ = button(tr("Cancel"), icon("process-stop", QStyle::SP_DialogCancelButton));
     cancelButton_->setObjectName(QStringLiteral("cancelLibraryOperation"));
     progressRow->addWidget(progress_, 1);
     progressRow->addWidget(cancelButton_);
     layout->addLayout(progressRow);
     auto *actions = new QHBoxLayout;
-    auto *more = new QPushButton(tr("More"), this);
-    more->setCheckable(true);
-    connect(more, &QPushButton::toggled, options, &QWidget::setVisible);
-    actions->addWidget(chooseButton_);
+    auto *search = button(tr("Search"), icon("edit-find", QStyle::SP_FileDialogContentsView));
+    search->setObjectName("searchDictionaries");
+    search->setCheckable(true);
+    connect(search, &QPushButton::toggled, this, [this](bool visible) {
+        filter_->setVisible(visible);
+        if (visible) filter_->setFocus();
+        else filter_->clear();
+    });
+    auto *find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this, search] {
+        search->setChecked(true);
+        filter_->setFocus();
+        filter_->selectAll();
+    });
+    auto *more = button(tr("More"), icon("view-more-symbolic", QStyle::SP_FileDialogDetailedView));
+    auto *menu = new QMenu(more);
+    more->setMenu(menu);
+    chooseButton_ = menu->addAction(icon("folder-open", QStyle::SP_DirOpenIcon), tr("Open folder…"), this, &LibraryDialog::chooseRoot);
+    chooseButton_->setObjectName("chooseDictionaryFolder");
+    chooseButton_->setToolTip(root_);
+    importButton_ = menu->addAction(icon("document-open", QStyle::SP_FileIcon), tr("Import file…"), this, &LibraryDialog::importFile);
+    importButton_->setObjectName("importDictionary");
+    menu->addSeparator();
+    addSourceButton_ = menu->addAction(icon("list-add", QStyle::SP_FileDialogNewFolder), tr("Add catalogue…"), this, &LibraryDialog::addSource);
+    addSourceButton_->setObjectName("addCatalogueSource");
+    removeSourceButton_ = menu->addAction(icon("list-remove", QStyle::SP_TrashIcon), tr("Remove catalogue…"), this, &LibraryDialog::removeSource);
+    actions->addWidget(search);
     actions->addWidget(more);
     actions->addStretch();
     actions->addWidget(refreshButton_);
     actions->addWidget(downloadButton_);
     layout->addLayout(actions);
-    filter_->setFocus();
+    search->setFocus();
     connect(available_, &QTreeView::doubleClicked, this, [this] {
         if (downloadButton_->isEnabled()) downloadSelected();
     });
-    connect(chooseButton_, &QPushButton::clicked, this, &LibraryDialog::chooseRoot);
-    connect(importButton_, &QPushButton::clicked, this, &LibraryDialog::importFile);
     connect(removeButton_, &QPushButton::clicked, this, &LibraryDialog::removeSelected);
     connect(downloadButton_, &QPushButton::clicked, this, &LibraryDialog::downloadSelected);
     connect(refreshButton_, &QPushButton::clicked, this, &LibraryDialog::refreshCatalogs);
-    connect(addSourceButton_, &QPushButton::clicked, this, &LibraryDialog::addSource);
-    connect(removeSourceButton_, &QPushButton::clicked, this, &LibraryDialog::removeSource);
     connect(cancelButton_, &QPushButton::clicked, this, &LibraryDialog::cancelOperation);
     connect(filter_, &QLineEdit::textChanged, this, &LibraryDialog::refreshCatalogView);
     connect(installed_, &QTreeWidget::itemSelectionChanged, this, [this] {
@@ -258,10 +265,10 @@ void LibraryDialog::setBusy(bool busy, const QString &label) {
     status_->setVisible(busy);
     chooseButton_->setEnabled(!busy || catalogRefresh_);
     importButton_->setEnabled(!busy || catalogRefresh_);
-    sources_->setEnabled(!busy);
     addSourceButton_->setEnabled(!busy);
-    removeSourceButton_->setEnabled(!busy && sources_->count() > 0);
-    refreshButton_->setEnabled(!busy && sources_->count() > 0);
+    removeSourceButton_->setVisible(!sources_.isEmpty());
+    removeSourceButton_->setEnabled(!busy);
+    refreshButton_->setEnabled(!busy);
     removeButton_->setEnabled(!busy && selectedDictionary(installed_));
     const auto item = available_->currentIndex();
     downloadButton_->setEnabled(!busy && item.isValid() && !item.data(Qt::UserRole + 1).toBool());
@@ -511,12 +518,11 @@ QNetworkReply *LibraryDialog::get(const QUrl &url, const QByteArray &range) {
 }
 void LibraryDialog::refreshCatalogs() {
     if (busy_) return;
-    pendingSources_.clear();
-    for (int i = 0; i < sources_->count(); ++i) pendingSources_.append(sources_->itemText(i));
+    pendingSources_ = sources_;
+    pendingSources_.prepend(LibraryStorage::DefaultCatalog);
     catalog_.clear();
     catalogErrors_.clear();
     refreshCatalogView();
-    if (pendingSources_.isEmpty()) { availableSummary_->setText(QStringLiteral("No catalogue")); return; }
     catalogRefresh_ = true;
     setBusy(true, QStringLiteral("Reading catalogues"));
     fetchNextCatalog();
@@ -593,7 +599,7 @@ void LibraryDialog::downloadSelected() {
     const QStorageInfo storage(root_);
     qint64 limit = LibraryStorage::MaxDownloadBytes;
     if (storage.isValid() && storage.bytesAvailable() >= 0) limit = std::min(limit, storage.bytesAvailable() - LibraryStorage::SpaceReserve);
-    if (limit <= 0 || (item.bytes >= 0 && item.bytes > (limit - item.packed) / 2)) {
+    if (limit <= 0 || (item.bytes >= 0 && item.bytes > (limit - (item.url.path().endsWith(".zip") ? item.packed : 0)) / 2)) {
         finishOperation(QStringLiteral("Not enough space"), true);
         return;
     }
@@ -647,7 +653,7 @@ void LibraryDialog::downloadSelected() {
         if (!error.isEmpty()) { finishOperation(error, true); return; }
         if (item.transferSize() > 0 && *received != item.transferSize()) { finishOperation(QStringLiteral("The download is incomplete. Please try again."), true); return; }
         download_->close();
-        startImport(download_->fileName(), item.sha256, item.bytes, QFileInfo(item.url.path()).fileName(), item.packed != 0);
+        startImport(download_->fileName(), item.sha256, item.bytes, QFileInfo(item.url.path()).fileName(), item.packed && item.url.path().endsWith(".zip"));
     });
 }
 void LibraryDialog::cancelOperation() {
@@ -657,9 +663,7 @@ void LibraryDialog::cancelOperation() {
     if (reply_) reply_->abort();
 }
 void LibraryDialog::saveSources() {
-    QStringList sources;
-    for (int i = 0; i < sources_->count(); ++i) sources.append(sources_->itemText(i));
-    QSettings().setValue(QStringLiteral("library/catalogSources"), sources);
+    QSettings().setValue("library/customCatalogues", sources_);
     setBusy(false);
 }
 void LibraryDialog::addSource() {
@@ -670,14 +674,14 @@ void LibraryDialog::addSource() {
     const QUrl url(text, QUrl::StrictMode);
     if (!LibraryStorage::isHttpsUrl(url)) { finishOperation(QStringLiteral("Enter an HTTPS URL without credentials or a fragment."), true); return; }
     const QString normalized = url.toString();
-    if (sources_->findText(normalized) < 0) sources_->addItem(normalized);
-    sources_->setCurrentText(normalized);
+    if (normalized == LibraryStorage::DefaultCatalog || sources_.contains(normalized)) return;
+    sources_.append(normalized);
     saveSources();
     refreshCatalogs();
 }
 void LibraryDialog::removeSource() {
-    if (sources_->currentIndex() < 0) return;
-    sources_->removeItem(sources_->currentIndex());
+    const auto selected = QInputDialog::getItem(this, tr("Remove catalogue"), tr("Catalogue"), sources_, 0, false);
+    if (!sources_.removeOne(selected)) return;
     saveSources();
     refreshCatalogs();
 }

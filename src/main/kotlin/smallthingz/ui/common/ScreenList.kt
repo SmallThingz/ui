@@ -16,7 +16,9 @@ class ScreenList(private val ui: ScreenControls, private val header: View, inset
         override fun getItemCount() = count + 1
         override fun getItemViewType(position: Int) = if (position == 0) 0 else 1
         override fun onCreateViewHolder(parent: ViewGroup, type: Int) =
-            Holder(if (type == 0) header else ui.row(""))
+            Holder((if (type == 0) header else ui.row("")).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
         override fun onBindViewHolder(holder: Holder, position: Int) {
             if (position > 0) bindRow(holder.itemView as NativeSettingsRow, position - 1)
         }

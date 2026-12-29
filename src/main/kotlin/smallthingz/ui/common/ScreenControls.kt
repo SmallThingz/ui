@@ -6,6 +6,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.ViewCompat
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.view.Choreographer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.plus
+import smallthingz.ui.platform.AndroidUiFrameClock
+import smallthingz.ui.scroll.NativeVerticalScrollState
 import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
@@ -90,6 +96,46 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         return control.view
     }
 
+    fun expandableToggle(scope: CoroutineScope, label: String, checked: Boolean, change: (Boolean) -> Unit,
+                         content: () -> View): View {
+        val reveal = own(NativeExpansionView(activity, checked, scope + AndroidUiFrameClock(Choreographer.getInstance()), alignBottom = true) {
+            object : NativeExpansionContent {
+                override val view = content()
+                override fun close() = Unit
+            }
+        })
+        val switchRow = toggle(label, checked) { value -> change(value); reveal.visible(value) }
+        return object : NativeExpandableSettingsSectionLayout(activity) {
+            init { installExpansion(switchRow, reveal) }
+        }
+    }
+
+    private var popup: NativePopupMenu<MaterialRoundedIcon>? = null
+
+    fun menu(anchor: View, scope: CoroutineScope, vararg actions: NativeMenuAction<MaterialRoundedIcon>) {
+        popup?.close()
+        val icons = object : NativeMenuIcons<MaterialRoundedIcon> {
+            override val check = MaterialRoundedIcon.Check
+            override fun create(context: android.content.Context, icon: MaterialRoundedIcon, color: Int): View =
+                ImageView(context).also { bind(it, icon, color) }
+            override fun bind(view: View, icon: MaterialRoundedIcon, color: Int) {
+                (view as ImageView).setImageDrawable(MaterialRoundedIconDrawable(icon, density, color))
+            }
+        }
+        lateinit var menu: NativePopupMenu<MaterialRoundedIcon>
+        val frames = AndroidUiFrameClock(Choreographer.getInstance())
+        menu = NativePopupMenu(anchor, theme.textDensity, appearance.typography, theme.sharedFontResolver,
+            colors, NativeVerticalScrollState(), frames, scope + frames, icons,
+            recipe = appearance.modals.anchoredPanel,
+            onDismissRequest = { menu.expanded(false) },
+            onTerminal = { if (popup === menu) popup = null; menu.close() })
+        popup = menu
+        menu.bindActions(actions.map { item -> item.copy(onClick = {
+            if (item.enabled && menu.acceptAction()) item.onClick()
+        }) })
+        menu.show()
+    }
+
     fun <T : Any> segments(options: List<SegmentOption<T>>, selected: T, change: (T) -> Unit): View {
         lateinit var control: SegmentedSelector<T>
         control = own(SegmentedSelector(activity, theme, options, selected) { next ->
@@ -112,6 +158,8 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
     }
 
     override fun close() {
+        popup?.close()
+        popup = null
         while (resources.isNotEmpty()) resources.removeFirst().close()
     }
 }

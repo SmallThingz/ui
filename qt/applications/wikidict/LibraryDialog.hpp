@@ -8,7 +8,7 @@
 #include <functional>
 #include <memory>
 
-class QComboBox;
+class QAction;
 class QLabel;
 class QLineEdit;
 class QNetworkReply;
@@ -75,14 +75,14 @@ private:
     QTreeWidget *installed_ = nullptr;
     QTreeView *available_ = nullptr;
     QLineEdit *filter_ = nullptr;
-    QComboBox *sources_ = nullptr;
+    QStringList sources_;
     QProgressBar *progress_ = nullptr;
-    QPushButton *chooseButton_ = nullptr;
-    QPushButton *importButton_ = nullptr;
+    QAction *chooseButton_ = nullptr;
+    QAction *importButton_ = nullptr;
     QPushButton *removeButton_ = nullptr;
     QPushButton *downloadButton_ = nullptr;
     QPushButton *refreshButton_ = nullptr;
-    QPushButton *addSourceButton_ = nullptr;
-    QPushButton *removeSourceButton_ = nullptr;
+    QAction *addSourceButton_ = nullptr;
+    QAction *removeSourceButton_ = nullptr;
     QPushButton *cancelButton_ = nullptr;
 };

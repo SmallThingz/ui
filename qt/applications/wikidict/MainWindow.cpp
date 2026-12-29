@@ -5,6 +5,9 @@
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QTextBoundaryFinder>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QUrlQuery>
 
 using namespace smallthingz;
 
@@ -36,7 +39,28 @@ public:
 
 static QJsonObject json(const QByteArray &data) { return QJsonDocument::fromJson(data).object(); }
 static QJsonObject entry(const QByteArray &data) { return json(data)["entries"].toArray().at(0).toObject(); }
-static QString textOf(const QJsonObject &block) { return block["spans"].toArray().at(0)["text"].toString(); }
+static QString textOf(const QJsonObject &block) {
+    QString result;
+    for (const QJsonValue span : block["spans"].toArray()) result += span["text"].toString();
+    return result;
+}
+
+static QString markup(const QJsonObject &block) {
+    QString result;
+    for (const QJsonValue span : block["spans"].toArray()) {
+        const auto text = span["text"].toString().toHtmlEscaped().replace("\n", "<br>");
+        auto target = span["target"].toString();
+        if (target.isEmpty()) result += text;
+        else result += "<a href='word:" + QString::fromLatin1(QUrl::toPercentEncoding(target)) + "'>" + text + "</a>";
+    }
+    return result;
+}
+
+static QJsonObject preferredEntry(const QJsonArray &entries, const QString &language) {
+    for (const QJsonValue item : entries)
+        if (item["language"].toString() == language) return item.toObject();
+    return entries.isEmpty() ? QJsonObject{} : entries.first().toObject();
+}
 
 static QString clueFor(const QJsonObject &entry) {
     for (const QJsonValue section : entry["sections"].toArray())
@@ -107,13 +131,27 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     auto *side = new Pane(tr("Words"), results_, split_);
     count_ = new QLabel;
     side->box()->addWidget(count_);
-    more_ = new QPushButton(tr("Show more"));
-    side->box()->addWidget(more_);
     reader_ = new QTextBrowser;
     reader_->setOpenLinks(false);
     reader_->setFrameShape(QFrame::NoFrame);
     reader_->viewport()->setAutoFillBackground(false);
     page_ = new Pane(tr("WikiDict"), reader_, split_, Surface::Content);
+    for (const QString program : {QStringLiteral("spd-say"), QStringLiteral("espeak-ng"), QStringLiteral("espeak")}) {
+        const auto executable = QStandardPaths::findExecutable(program);
+        if (executable.isEmpty()) continue;
+        auto *speak = new IconButton(tr("Pronounce"), "audio-volume-high", QStyle::SP_MediaVolume);
+        speak->setIconSize(bar->iconSize());
+        page_->header()->addWidget(speak);
+        connect(speak, &QToolButton::clicked, this, [this, executable, program] {
+            if (current_.title.isEmpty()) return;
+            const auto code = currentEntry_["language_code"].toString();
+            QStringList args;
+            if (!code.isEmpty() && code != "und") args << (program == "spd-say" ? "-l" : "-v") << code;
+            args << "--" << current_.title;
+            if (!QProcess::startDetached(executable, args)) statusBar()->showMessage(tr("Voice unavailable"), 3000);
+        });
+        break;
+    }
     auto *save = new QToolButton;
     bookmark_ = actionsFor(*this)(nullptr, tr("Save word"), QKeySequence("Ctrl+D"), [this]{
         learning_.toggleBookmark(current_);
@@ -139,7 +177,7 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     split_->setStretchFactor(1,1);
     auto *timer = new QTimer(this);
     timer->setSingleShot(true);
-    connect(search_, &QLineEdit::textChanged, timer, [timer]{ timer->start(75); });
+    connect(search_, &QLineEdit::textChanged, timer, [timer]{ timer->start(0); });
     connect(timer, &QTimer::timeout, this, [this]{ search(); });
     connect(search_, &QLineEdit::returnPressed, this, [this,timer]{
         timer->stop(); search();
@@ -148,13 +186,36 @@ MainWindow::MainWindow(DesktopUi &desktop, QString root, QString word) : desktop
     connect(results_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item){
         if (item) open(item->data(Qt::UserRole).toString(), true, item->data(Qt::UserRole+1).toString());
     });
-    connect(more_, &QPushButton::clicked, this, [this]{ search(true); });
-    connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url){
+    auto *scroll = results_->verticalScrollBar();
+    connect(scroll, &QScrollBar::valueChanged, this, [this, scroll](int value) {
+        if (more_ && value > 0 && value + scroll->pageStep() >= scroll->maximum()) search(true);
+    });
+    connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         if (url.scheme() == "library") return chooseRoot();
+        if (url.scheme() == "word") return open(url.path(QUrl::FullyDecoded), true, current_.language);
         if (url.scheme() != "section") return;
-        int index = url.path().toInt();
-        if (!folded_.remove(index)) folded_.insert(index);
+        const auto id = url.path();
+        if (!toggled_.remove(id)) toggled_.insert(id);
         render();
+    });
+    auto *preview = new QTimer(reader_);
+    preview->setSingleShot(true);
+    connect(reader_, &QTextBrowser::highlighted, this, [preview](const QUrl &url) {
+        preview->stop();
+        QToolTip::hideText();
+        if (url.scheme() == "word") preview->start(180);
+    });
+    connect(preview, &QTimer::timeout, this, [this] {
+        auto *view = reader_->viewport();
+        const auto url = QUrl(reader_->anchorAt(view->mapFromGlobal(QCursor::pos())));
+        if (!api_ || url.scheme() != "word") return;
+        const auto title = url.path(QUrl::FullyDecoded);
+        try {
+            auto next = preferredEntry(json(api_->lookup(title))["entries"].toArray(), current_.language);
+            const auto clue = clueFor(next);
+            const auto tip = clue.isEmpty() ? tr("No installed definition") : clue;
+            QToolTip::showText(QCursor::pos(), "<b>" + title.toHtmlEscaped() + "</b><br>" + tip.toHtmlEscaped(), view);
+        } catch (const DictApiError &e) { statusBar()->showMessage(QString::fromUtf8(e.what()), 3000); }
     });
     QSettings prefs;
     restoreGeometry(prefs.value("reader/geometry").toByteArray());
@@ -207,7 +268,8 @@ void MainWindow::load(QString root, QString language, QString word) {
     current_ = {};
     search_->clear();
     results_->clear();
-    more_->hide();
+    more_ = false;
+    stopImage();
     count_->clear();
     page_->setTitle(tr("WikiDict"));
     reader_->setPlainText(tr("Opening dictionaries…"));
@@ -267,6 +329,7 @@ void MainWindow::search(bool more) {
     if (!api_) return;
     try {
         const QSignalBlocker block(results_);
+        more_ = false;
         if (!more) results_->clear();
         auto response = json(api_->search(search_->text().trimmed(), 100, results_->count()));
         for (const QJsonValue match : response["matches"].toArray()) {
@@ -277,7 +340,7 @@ void MainWindow::search(bool more) {
             item->setData(Qt::UserRole+1, language);
             item->setData(Qt::AccessibleTextRole, title + ", " + language);
         }
-        more_->setVisible(response["has_more"].toBool());
+        more_ = response["has_more"].toBool();
         auto total = response["total_matches"].toInteger();
         count_->setText(total ? tr("%L1 matches").arg(total) : tr("No matches"));
     } catch (const std::exception &e) { count_->setText(QString::fromUtf8(e.what())); }
@@ -294,8 +357,7 @@ void MainWindow::open(QString title, bool visit, QString language) {
     if (!api_) return;
     try {
         const auto entries = json(title.isEmpty() ? api_->random() : api_->lookup(title))["entries"].toArray();
-        auto next = entries.at(0).toObject();
-        for (const QJsonValue item : entries) if (item["language"].toString() == language) { next = item.toObject(); break; }
+        auto next = preferredEntry(entries, language);
         if (next.isEmpty()) {
             statusBar()->showMessage(tr("Word not found"), 3000);
             return;
@@ -318,46 +380,137 @@ void MainWindow::open(QString title, bool visit, QString language) {
             if (item->data(Qt::UserRole + 1).toString() == current_.language) { selected = item; break; }
         results_->setCurrentItem(selected);
         page_->setTitle(current_.language);
+        loadImage();
         resetFolding();
         reader_->verticalScrollBar()->setValue(0);
     } catch (const std::exception &e) { statusBar()->showMessage(QString::fromUtf8(e.what()), 5000); }
 }
 
-void MainWindow::resetFolding() {
-    folded_.clear();
-    int i = 0;
-    for (const QJsonValue section : currentEntry_["sections"].toArray()) {
-        auto heading = section["title"].toString().toLower();
-        if ((learning_.settings().collapsePronunciation && heading.startsWith("pronunciation")) ||
-            (learning_.settings().collapseEtymology && heading.startsWith("etymology"))) folded_.insert(i);
-        ++i;
+void MainWindow::stopImage() {
+    if (imageRequest_) {
+        auto *reply = imageRequest_.data();
+        imageRequest_.clear();
+        reply->abort();
     }
+    thumbnail_ = {};
+}
+
+void MainWindow::loadImage() {
+    stopImage();
+    if (!learning_.settings().onlineImages || current_.title.isEmpty()) return;
+    auto edition = currentEntry_["edition"].toString().section("wiktionary", 0, 0);
+    static const QRegularExpression code("^[a-z][a-z0-9-]{0,32}$");
+    if (!code.match(edition).hasMatch()) edition = "en";
+    QUrl url("https://" + edition + ".wiktionary.org/w/api.php");
+    QUrlQuery query("action=query&format=json&formatversion=2&prop=pageimages&piprop=thumbnail&pithumbsize=320");
+    query.addQueryItem("titles", QString::fromLatin1(QUrl::toPercentEncoding(current_.title)));
+    url.setQuery(query);
+    requestImage(url, false);
+}
+
+void MainWindow::requestImage(const QUrl &url, bool thumbnail) {
+    if (thumbnail && (url.scheme() != "https" || url.host() != "upload.wikimedia.org" ||
+                      url.port(443) != 443 || !url.userInfo().isEmpty())) return;
+    if (!network_) network_ = new QNetworkAccessManager(this);
+    QNetworkRequest request(url);
+    request.setTransferTimeout(8000);
+    request.setRawHeader("User-Agent", "WikiDict/0.1.0 (https://github.com/SmallThingz/wikidict)");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    auto *reply = network_->get(request);
+    imageRequest_ = reply;
+    constexpr qint64 maxBytes = 2 * 1024 * 1024;
+    reply->setReadBufferSize(maxBytes + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > maxBytes) reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, thumbnail] {
+        reply->deleteLater();
+        if (imageRequest_ != reply || reply->error() != QNetworkReply::NoError ||
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
+        if (!thumbnail) {
+            const auto pages = json(reply->readAll())["query"].toObject()["pages"].toArray();
+            if (!pages.isEmpty()) {
+                const QUrl source(pages.first()["thumbnail"].toObject()["source"].toString());
+                if (!source.isEmpty()) requestImage(source, true);
+            }
+            return;
+        }
+        QBuffer bytes;
+        bytes.setData(reply->readAll());
+        bytes.open(QIODevice::ReadOnly);
+        QImageReader image(&bytes);
+        const auto format = image.format();
+        if (format != "jpeg" && format != "png" && format != "webp") return;
+        const auto size = image.size();
+        if (size.isEmpty() || size.width() > 2048 || size.height() > 2048) return;
+        thumbnail_ = image.read();
+        if (!thumbnail_.isNull()) render();
+    });
+}
+
+void MainWindow::resetFolding() {
+    toggled_.clear();
     render();
 }
 
 void MainWindow::render() {
     if (currentEntry_.isEmpty()) return;
-    auto y = reader_->verticalScrollBar()->value();
-    bool parentFolded = false;
-    QString html = "<h1>" + current_.title.toHtmlEscaped() + "</h1>";
+    const auto y = reader_->verticalScrollBar()->value();
+    QString html;
+    if (!thumbnail_.isNull()) {
+        const auto width = std::min(180, reader_->viewport()->width() / 3);
+        auto size = thumbnail_.size().scaled(width, 160, Qt::KeepAspectRatio);
+        html += QString("<img src='wiki:thumbnail' align='right' width='%1' height='%2'>")
+                    .arg(size.width()).arg(size.height());
+    }
+    html += "<h1>" + current_.title.toHtmlEscaped() + "</h1>";
+    const auto &expanded = learning_.settings().expandedTags;
+    auto toggle = [&](const QString &id, const QString &name, bool initial, const QString &element) {
+        const bool visible = initial != toggled_.contains(id);
+        html += "<" + element + "><a href='section:" + id + "'>" +
+                (visible ? "▾ " : "▸ ") + name.toHtmlEscaped() + "</a></" + element + ">";
+        return visible;
+    };
+    bool parentVisible = true;
     int index = 0;
     for (const QJsonValue section : currentEntry_["sections"].toArray()) {
-        bool child = section["level"].toInt() == 4;
-        if (child && parentFolded) { ++index; continue; }
-        bool folded = folded_.contains(index);
-        if (!child) parentFolded = folded;
-        html += QString(child ? "<h4><a href='section:%1'>%2 %3</a></h4>" : "<h3><a href='section:%1'>%2 %3</a></h3>").arg(index++)
-            .arg(folded ? "▸" : "▾", section["title"].toString().toHtmlEscaped());
-        if (folded) continue;
-        for (const QJsonValue block : section["blocks"].toArray()) {
-            auto text = textOf(block.toObject()).toHtmlEscaped().replace("\n", "<br>");
-            if (block["kind"] == "example") html += "<blockquote><i>" + text + "</i></blockquote>";
-            else if (block["kind"] == "definition")
-                html += "<p><b>" + block["number"].toString().toHtmlEscaped() + ".</b> " + text + "</p>";
-            else html += "<p>" + text + "</p>";
+        const auto id = QString::number(index++);
+        const bool child = section["level"].toInt() == 4;
+        if (child && !parentVisible) continue;
+        const auto blocks = section["blocks"].toArray();
+        const int tag = blocks.isEmpty() ? 0 : blocks.first()["tag"].toInt();
+        const bool visible = toggle(id, section["title"].toString(), !child || expanded.contains(tag),
+                                    child ? "h4" : "h3");
+        if (!child) parentVisible = visible;
+        if (!visible) continue;
+        int number = 0;
+        for (qsizetype i = 0; i < blocks.size(); ++i) {
+            const auto block = blocks[i].toObject();
+            const auto kind = block["kind"].toString();
+            if (kind == "example") {
+                const auto first = i;
+                while (i + 1 < blocks.size() && blocks.at(i + 1)["kind"] == "example") ++i;
+                html += "<div style='margin-left:16px'>";
+                if (toggle(id + "." + QString::number(first), tr("Examples"), expanded.contains(3), "p")) {
+                    for (auto j = first; j <= i; ++j)
+                        html += "<p><i>" + markup(blocks.at(j).toObject()) + "</i></p>";
+                }
+                html += "</div>";
+            } else if (kind == "definition") {
+                const auto n = block["number"].toString();
+                ++number;
+                html += "<p><b>" + (n.isEmpty() ? QString::number(number) : n.toHtmlEscaped())
+                      + ".</b> " + markup(block) + "</p>";
+            } else {
+                html += "<p>" + markup(block) + "</p>";
+            }
         }
     }
     reader_->setHtml(html);
+    if (!thumbnail_.isNull()) {
+        reader_->document()->addResource(QTextDocument::ImageResource, QUrl("wiki:thumbnail"), thumbnail_);
+        reader_->viewport()->update();
+    }
     reader_->verticalScrollBar()->setValue(y);
 }
 
@@ -409,19 +562,22 @@ void MainWindow::showLearningDialog(int tab) {
     auto *historyPage = new QWidget(tabs);
     auto *historyLayout = new QVBoxLayout(historyPage);
     auto *historyList = makeWordList(learning_.history());
-    auto *clearHistory = new QPushButton(QStringLiteral("Clear history"), historyPage);
+    auto *clearHistory = new IconButton(tr("Clear history"), "edit-clear-history", QStyle::SP_TrashIcon, historyPage);
     clearHistory->setEnabled(!learning_.history().isEmpty());
-    auto *removeHistory = new QPushButton(QStringLiteral("Remove selected word"), historyPage);
+    auto *removeHistory = new IconButton(tr("Remove selected word"), "list-remove", QStyle::SP_DialogDiscardButton, historyPage);
     auto *historyEmpty = addWordList(historyLayout, historyList, QStringLiteral("No history yet."));
-    historyLayout->addWidget(removeHistory);
-    historyLayout->addWidget(clearHistory);
+    auto *historyTools = new QHBoxLayout;
+    historyTools->addStretch();
+    historyTools->addWidget(removeHistory);
+    historyTools->addWidget(clearHistory);
+    historyLayout->addLayout(historyTools);
     tabs->addTab(historyPage, QStringLiteral("History"));
     auto *bookmarkPage = new QWidget(tabs);
     auto *bookmarkLayout = new QVBoxLayout(bookmarkPage);
     auto *bookmarkList = makeWordList(learning_.bookmarks());
-    auto *removeBookmark = new QPushButton(QStringLiteral("Remove selected bookmark"), bookmarkPage);
+    auto *removeBookmark = new IconButton(tr("Remove selected bookmark"), "list-remove", QStyle::SP_DialogDiscardButton, bookmarkPage);
     auto *bookmarkEmpty = addWordList(bookmarkLayout, bookmarkList, QStringLiteral("No bookmarks yet."));
-    bookmarkLayout->addWidget(removeBookmark);
+    bookmarkLayout->addWidget(removeBookmark, 0, Qt::AlignRight);
     tabs->addTab(bookmarkPage, QStringLiteral("Bookmarks"));
 
     const auto selectedWordItem = [](QListWidget *list) -> QListWidgetItem * {
@@ -454,14 +610,14 @@ void MainWindow::showLearningDialog(int tab) {
     };
     connect(historyList, &QListWidget::itemActivated, &dialog, [&](QListWidgetItem *item) { openFrom(item, learning_.history()); });
     connect(bookmarkList, &QListWidget::itemActivated, &dialog, [&](QListWidgetItem *item) { openFrom(item, learning_.bookmarks()); });
-    connect(clearHistory, &QPushButton::clicked, &dialog, [&] {
+    connect(clearHistory, &QToolButton::clicked, &dialog, [&] {
         if (QMessageBox::question(&dialog, QStringLiteral("Clear history?"), QStringLiteral("Remove all viewed words from history? Saved words and learning scores will stay."), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
         learning_.clearHistory(); historyList->clear();
         clearHistory->setEnabled(false);
         updateEmptyWordList(historyList, historyEmpty);
         updateWordRemoval();
     });
-    connect(removeHistory, &QPushButton::clicked, &dialog, [&] {
+    connect(removeHistory, &QToolButton::clicked, &dialog, [&] {
         auto *item = selectedWordItem(historyList);
         if (!item) return;
         learning_.removeHistory(item->data(Qt::UserRole).toString());
@@ -470,7 +626,7 @@ void MainWindow::showLearningDialog(int tab) {
         updateWordRemoval();
         clearHistory->setEnabled(!learning_.history().isEmpty());
     });
-    connect(removeBookmark, &QPushButton::clicked, &dialog, [&] {
+    connect(removeBookmark, &QToolButton::clicked, &dialog, [&] {
         auto *item = selectedWordItem(bookmarkList); if (!item) return;
         learning_.removeBookmark(item->data(Qt::UserRole).toString()); delete item;
         updateEmptyWordList(bookmarkList, bookmarkEmpty);
@@ -728,11 +884,7 @@ void MainWindow::showLearningDialog(int tab) {
     auto *theme = new QComboBox(settingsPage);
     theme->addItem(QStringLiteral("System"), QStringLiteral("system")); theme->addItem(QStringLiteral("Light"), QStringLiteral("light")); theme->addItem(QStringLiteral("Dark"), QStringLiteral("dark"));
     theme->setCurrentIndex(std::max(0, theme->findData(learning_.settings().theme)));
-    auto *collapsePronunciation = new QCheckBox(settingsPage);
-    collapsePronunciation->setChecked(learning_.settings().collapsePronunciation);
-    auto *collapseEtymology = new QCheckBox(settingsPage);
-    collapseEtymology->setChecked(learning_.settings().collapseEtymology);
-    auto *resetStudy = new QPushButton(QStringLiteral("Reset scores"), learnPage);
+    auto *resetStudy = new IconButton(tr("Reset scores"), "edit-undo", QStyle::SP_BrowserReload, learnPage);
     form->addRow(QStringLiteral("Remember viewed words"), rememberHistory);
     form->addRow(tr("History limit"), limitRow);
     auto *practiceOptions = new QFormLayout;
@@ -740,10 +892,29 @@ void MainWindow::showLearningDialog(int tab) {
     practiceOptions->addRow(tr("Practice words"), randomPool);
     learnLayout->insertLayout(1, practiceOptions);
     form->addRow(QStringLiteral("Theme"), theme);
-    form->addRow(new QLabel(tr("Collapse when opening a word")));
-    form->addRow(tr("Pronunciation"), collapsePronunciation);
-    form->addRow(QStringLiteral("Etymology"), collapseEtymology);
-    learnLayout->addWidget(resetStudy);
+    auto *images = new QCheckBox(settingsPage);
+    images->setChecked(learning_.settings().onlineImages);
+    images->setToolTip(tr("Look up the open word on Wiktionary for a thumbnail"));
+    form->addRow(tr("Online images"), images);
+    connect(images, &QCheckBox::toggled, &dialog, [this](bool value) {
+        learning_.setOnlineImages(value);
+        loadImage();
+        render();
+    });
+    form->addRow(new QLabel(tr("Collapse Sections")));
+    const QStringList details = { tr("Examples"), tr("Etymology"), tr("Pronunciation"), tr("Headword forms"),
+        tr("Synonyms"), tr("Antonyms"), tr("Usage notes"), tr("Related terms"), tr("Derived terms"),
+        tr("Translations"), tr("Forms"), tr("References") };
+    for (int tag = 3; tag < 3 + details.size(); ++tag) {
+        auto *fold = new QCheckBox(settingsPage);
+        fold->setChecked(!learning_.settings().expandedTags.contains(tag));
+        form->addRow(details.at(tag - 3), fold);
+        connect(fold, &QCheckBox::toggled, &dialog, [this, tag](bool checked) {
+            learning_.setExpanded(tag, !checked);
+            resetFolding();
+        });
+    }
+    learnLayout->addWidget(resetStudy, 0, Qt::AlignRight);
     addScrollablePage(settingsPage, QStringLiteral("Settings"), QStringLiteral("learningSettingsScroll"));
 
     connect(rememberHistory, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setHistoryEnabled(value); });
@@ -768,10 +939,8 @@ void MainWindow::showLearningDialog(int tab) {
         refreshPractice();
     });
     connect(tabs, &QTabWidget::currentChanged, &dialog, [&](int index) { if (index == 2) refreshPractice(); });
-    connect(collapsePronunciation, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setCollapsePronunciation(value); resetFolding(); });
-    connect(collapseEtymology, &QCheckBox::toggled, &dialog, [this](bool value) { learning_.setCollapseEtymology(value); resetFolding(); });
     connect(theme, &QComboBox::currentIndexChanged, &dialog, [&, theme](int) { learning_.setTheme(theme->currentData().toString()); applyTheme(); });
-    connect(resetStudy, &QPushButton::clicked, &dialog, [&] {
+    connect(resetStudy, &QToolButton::clicked, &dialog, [&] {
         if (QMessageBox::question(&dialog, QStringLiteral("Reset learning scores?"), QStringLiteral("Clear all scores?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) { learning_.clearStudy(); refreshPractice(); }
     });
 

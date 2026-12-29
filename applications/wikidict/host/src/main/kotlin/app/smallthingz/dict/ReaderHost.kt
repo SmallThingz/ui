@@ -17,7 +17,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import smallthingz.ui.common.ScreenList
+import smallthingz.ui.common.ScreenPullRefresh
 import smallthingz.ui.common.ScreenControls
+import smallthingz.ui.common.selectableText
 import smallthingz.ui.common.SegmentOption
 import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon as Icon
@@ -35,11 +37,15 @@ internal class ReaderHost(
     private var page = Page.Library
     private var previous = Page.Search
     private var current: Entry? = null
+    private val trail = ArrayDeque<WordHit>()
+    private val voice = Pronunciation(activity.applicationContext)
+    private var imageJob: Job? = null
+    private var selection: String? = null
     private var query = ""
     private var filter = ""
     private var address = ""
     private var adding = false
-    private var picking = false
+    private var filtering = false
     private var list: ScreenList? = null
     private var transferJob: Job? = null
     private var mode = NativeThemeMode.SYSTEM
@@ -53,7 +59,8 @@ internal class ReaderHost(
     private val back = activity.onBackPressedDispatcher.addCallback(activity, false) {
         when {
             adding -> { adding = false; draw() }
-            page == Page.Word -> go(previous)
+            filtering -> { filtering = false; filter = ""; draw() }
+            page == Page.Word -> articleBack()
             else -> go(home())
         }
     }
@@ -87,6 +94,7 @@ internal class ReaderHost(
                         started = true
                         installed = library.dictionaries.size
                         go(home())
+                        lookupSelection()
                         if (installed == 0 && library.sources.isNotEmpty()) library.refreshCatalogs()
                     } else if (started) {
                         val added = library.dictionaries.size > installed
@@ -95,6 +103,7 @@ internal class ReaderHost(
                         if (added && page == Page.Library) {
                             query = ""
                             go(Page.Search)
+                            lookupSelection()
                         } else if (changed || page == Page.Library && !adding) draw(true)
                     }
                 }
@@ -102,7 +111,8 @@ internal class ReaderHost(
         }
     }
 
-    override fun onDestroy(owner: LifecycleOwner) { controls?.close() }
+    override fun onStop(owner: LifecycleOwner) { voice.stop() }
+    override fun onDestroy(owner: LifecycleOwner) { voice.close(); controls?.close() }
     private fun home() = if (library.dictionaries.isEmpty()) Page.Library else Page.Search
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -114,8 +124,10 @@ internal class ReaderHost(
     private fun note(label: String) = body.line(ui.text(label.lineSequence().first(), Role.BODY_MEDIUM, muted = true), gap)
     private fun go(next: Page) {
         adding = false
-        picking = false
+        filtering = false
+        filter = ""
         if (next == Page.Learn) pool = emptyList()
+        voice.stop()
         page = next
         draw()
         if (next == Page.Library && library.dictionaries.isNotEmpty() && library.catalog.isEmpty()
@@ -124,6 +136,7 @@ internal class ReaderHost(
 
     private fun draw(keepScroll: Boolean = false) {
         pending?.cancel()
+        imageJob?.cancel()
         transferJob?.cancel()
         resultsJob?.cancel()
         val y = if (keepScroll) scroll?.scrollY ?: 0 else 0
@@ -141,12 +154,21 @@ internal class ReaderHost(
             addView(body, MATCH_PARENT, WRAP_CONTENT)
         }
         scroll = content as? ScrollView
-        root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        back.isEnabled = page != home() || adding
+        val panel = if (page == Page.Library) ScreenPullRefresh(content, ui, scope,
+            { !adding && library.busy == null && library.sources.isNotEmpty() },
+            { library.refreshCatalogs() }) else content
+        back.isEnabled = page != home() || adding || filtering
+        val density = ui.theme.textDensity.density
+        val dockHeight = (ui.appearance.toolbars.centeredHeightDp * density).toInt()
         val dock = row().apply {
             nativePanel(ui.colors)
             fun tab(icon: Icon, label: String, target: Page) {
-                flex(ui.action(icon, label) { go(target) })
+                val selected = page == target || target == home() && (page == Page.Word || page == Page.Library)
+                val tone = if (selected) NativeToolbarActionTone.ACCENT else NativeToolbarActionTone.MUTED
+                val button = ui.action(icon, label) { go(target) }
+                button.isSelected = selected
+                button.bindToolbarAction(density, ui.colors, true, tone) { go(target) }
+                flex(button)
             }
             tab(Icon.Save, "Saved", Page.Saved)
             tab(Icon.RestartAlt, "History", Page.History)
@@ -155,7 +177,25 @@ internal class ReaderHost(
             tab(Icon.PlayArrow, "Learn", Page.Learn)
             tab(Icon.Settings, "Settings", Page.Settings)
         }
-        root.line(dock)
+        if (page == Page.Word && panel is ScrollView) {
+            val frame = android.widget.FrameLayout(activity)
+            frame.addView(panel, MATCH_PARENT, MATCH_PARENT)
+            frame.addView(dock, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, dockHeight, Gravity.BOTTOM))
+            panel.clipToPadding = false
+            panel.setPadding(0, 0, 0, dockHeight)
+            var hidden = false
+            panel.setOnScrollChangeListener { _, _, y, _, old ->
+                val next = y > gap && y > old
+                if (next != hidden && y != old) {
+                    hidden = next
+                    dock.animate().translationY(if (next) dockHeight.toFloat() else 0f).setDuration(160).start()
+                }
+            }
+            root.addView(frame, MATCH_PARENT, MATCH_PARENT)
+        } else {
+            root.addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            root.addView(dock, MATCH_PARENT, dockHeight)
+        }
         ui.install(root)
         when (page) {
             Page.Library -> libraryPage()
@@ -173,8 +213,8 @@ internal class ReaderHost(
         body.removeAllViews()
         header(label)
         body.line(row().apply {
-            flex(ui.button("Cancel") { draw() })
-            flex(ui.button("Confirm", true) { remove(); draw() })
+            flex(ui.action(Icon.Close, "Cancel") { draw() })
+            flex(ui.action(Icon.Check, "Confirm") { remove(); draw() })
         }, gap)
     }
 
@@ -182,14 +222,21 @@ internal class ReaderHost(
         val idle = library.busy == null
         body.line(row().apply {
             flex(ui.text("Library", Role.TITLE_LARGE))
-            addView(ui.action(Icon.Add, "Add catalogue", idle) { adding = !adding; picking = false; draw() })
-            addView(ui.action(Icon.Loop, "Refresh", idle && library.sources.isNotEmpty()) { library.refreshCatalogs() })
-            addView(ui.action(Icon.Folder, "Import", idle) { picking = !picking; adding = false; draw() })
+            addView(ui.action(if (filtering) Icon.Close else Icon.Search, if (filtering) "Close search" else "Search languages") {
+                filtering = !filtering
+                filter = ""
+                adding = false
+                draw()
+            })
+            lateinit var options: View
+            options = ui.action(Icon.MoreVert, "Library menu", idle) {
+                ui.menu(options, scope,
+                    NativeMenuAction("Add custom source", Icon.Add) { adding = true; filtering = false; filter = ""; draw() },
+                    NativeMenuAction("Install from file", Icon.Download, onClick = file),
+                    NativeMenuAction("Install from folder", Icon.Folder, onClick = edition))
+            }
+            addView(options)
         }, gap)
-        if (picking) body.line(row().apply {
-            flex(ui.button("File", click = file))
-            flex(ui.button("Folder", click = edition))
-        })
         library.initializationError?.let(::note)
         library.error?.let(::note)
         if (!idle || library.hasRetainedDownload) {
@@ -218,8 +265,8 @@ internal class ReaderHost(
             url.doAfterTextChanged { address = it.toString() }
             body.line(url, gap)
             body.line(row().apply {
-                flex(ui.button("Cancel") { adding = false; draw() })
-                flex(ui.button("Add", true) {
+                flex(ui.action(Icon.Close, "Cancel") { adding = false; draw() })
+                flex(ui.action(Icon.Add, "Add") {
                     try {
                         library.addSource(address)
                         address = ""
@@ -238,9 +285,7 @@ internal class ReaderHost(
                     confirm("Remove ${d.language}?") { library.remove(d.id) }
                 }) { go(Page.Search) })
         }
-        if (library.catalog.isEmpty() || adding || picking) return
-        val input = ui.field("Find a language or pair").apply { setText(filter) }
-        body.line(input, gap)
+        if (adding) return
         val source = library.catalog
         val installed = library.dictionaries.map { it.id.substringBefore('-') }.toSet()
         fun show() {
@@ -253,21 +298,40 @@ internal class ReaderHost(
                 list?.submit(items) { item ->
                     val present = item.sha256 in installed
                     val size = (item.packed.takeIf { it > 0 } ?: item.bytes)?.let { Formatter.formatShortFileSize(activity, it) }
-                    bind(item.label, size, value = if (present) "Installed" else "Download",
-                        onClick = if (idle && !present) ({ library.download(item); Unit }) else null)
+                    bind(item.label, size)
+                    setAccessory(ui.action(if (present) Icon.Check else Icon.Download,
+                        if (present) "Installed ${item.label}" else "Download ${item.label}", idle && !present) {
+                        library.download(item)
+                    })
                 }
             }
         }
-        input.doAfterTextChanged { filter = it.toString(); show() }
+        if (filtering) {
+            val input = searchField("Find a language or pair", filter)
+            input.doAfterTextChanged { filter = it.toString(); show() }
+            body.line(input, gap)
+            input.post {
+                if (input.isAttachedToWindow && idle) {
+                    input.requestFocus()
+                    activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
         show()
     }
 
+    private fun searchField(hint: String, value: String) = ui.field(hint).apply {
+        val glyph = smallthingz.ui.icons.MaterialRoundedIconDrawable(Icon.Search, ui.theme.textDensity.density, ui.colors.muted)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
+        compoundDrawablePadding = gap
+        imeOptions = EditorInfo.IME_ACTION_SEARCH
+        setText(value)
+        setSelection(value.length)
+    }
+
     private fun search() {
-        val input = ui.field("Search all dictionaries").apply {
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setText(query)
-            setSelection(query.length)
-        }
+        val input = searchField("Search all dictionaries", query)
         body.line(row().apply {
             flex(input)
             addView(ui.action(Icon.Loop, "Random word") { open { library.random() } })
@@ -278,7 +342,6 @@ internal class ReaderHost(
         fun refresh() {
             resultsJob?.cancel()
             resultsJob = scope.launch {
-                if (query.isNotEmpty()) delay(65)
                 try {
                     val hits = library.search(query)
                     empty.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
@@ -295,14 +358,55 @@ internal class ReaderHost(
         refresh()
     }
 
-    private fun open(resolve: suspend () -> WordHit?) {
+    private fun articleBack() {
+        if (trail.isEmpty()) go(previous)
+        else open(restore = true) { trail.removeLast() }
+    }
+
+    fun define(word: String) {
+        selection = word
+        if (startup.stores != null && library.revision > 0) lookupSelection()
+    }
+
+    private fun lookupSelection() {
+        val word = selection ?: return
+        if (library.dictionaries.isEmpty()) return
+        selection = null
+        query = word
+        go(Page.Search)
+        open { library.exact(word) }
+    }
+
+    private fun follow(target: String) {
+        val title = target.substringBefore('#').replace('_', ' ').trim()
+        if (title.isEmpty()) return
+        open {
+            val hit = library.exact(title, current?.origin?.language)
+            if (hit == null) {
+                query = title
+                go(Page.Search)
+            }
+            hit
+        }
+    }
+
+    private fun open(restore: Boolean = false, resolve: suspend () -> WordHit?) {
         pending?.cancel()
         pending = scope.launch {
             try {
                 val hit = resolve()
-                if (hit == null) { note("Word unavailable"); return@launch }
+                if (hit == null) {
+                    if (page != Page.Search) note("Word unavailable")
+                    return@launch
+                }
                 val entry = library.read(hit)
-                previous = page
+                if (page != Page.Word) {
+                    previous = page
+                    trail.clear()
+                } else if (!restore) {
+                    if (current?.key == entry.key) return@launch
+                    current?.let { trail.addLast(it.origin) }
+                }
                 current = entry
                 learning.record(entry)
                 go(Page.Word)
@@ -313,55 +417,103 @@ internal class ReaderHost(
 
     private fun article(entry: Entry) {
         val hit = entry.origin
+        val code = library.dictionaries.firstOrNull { it.id == hit.dictionary }?.code.orEmpty()
+        val unavailable = ui.text("No voice for this language", muted = true).apply { visibility = View.GONE }
         body.line(row().apply {
-            addView(ui.action(Icon.ArrowBack, "Back") { go(previous) })
-            flex(ui.text(hit.title, Role.HEADLINE_MEDIUM))
-            addView(language(hit.language))
+            addView(ui.action(Icon.ArrowBack, "Back", click = ::articleBack))
+            flex(ui.selectableText(activity, hit.title, Role.HEADLINE_MEDIUM))
+            if (code.isNotBlank() && code != "und") addView(ui.action(Icon.GraphicEq, "Pronounce") {
+                unavailable.visibility = View.GONE
+                voice.speak(hit.title, code) { unavailable.visibility = View.VISIBLE }
+            })
             val saved = learning.isBookmarked(entry)
             addView(ui.action(if (saved) Icon.Check else Icon.Save, if (saved) "Unsave" else "Save") {
                 learning.toggleBookmark(entry)
                 draw(true)
             })
         }, gap)
+        body.line(unavailable)
         val prefs = learning.data.settings
-        for (section in entry.sections) {
-            header(section.title)
-            var number = 0
-            val details = mutableListOf<View>()
-            section.lines.filter { it.tag < 4 }.forEach { line ->
-                val text = if (line.tag == 2) "${++number}. ${line.text}" else line.text
-                val example = line.tag == 3
-                val view = ui.text(text, if (example) Role.BODY_MEDIUM else Role.BODY_LARGE, false, example)
-                if (example) {
-                    details += view
-                    if (prefs.collapseDetails) view.visibility = View.GONE
-                }
-                body.line(view, gap)
+        if (prefs.onlineImages) {
+            val picture = android.widget.ImageView(activity).apply {
+                adjustViewBounds = true
+                maxHeight = gap * 15
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                visibility = View.GONE
             }
-            if (details.isNotEmpty()) body.line(ui.button("Examples") {
-                details.forEach { it.visibility = if (it.visibility == View.GONE) View.VISIBLE else View.GONE }
-            })
-            section.lines.filter { it.tag >= 4 }.groupBy { it.tag }.forEach { (tag, lines) ->
-                val label = listOf("Etymology", "Pronunciation", "Headword", "Synonyms", "Antonyms")[tag-4]
-                val folded = when (tag) { 4 -> prefs.collapseEtymology; 5 -> prefs.collapsePronunciation; 6 -> prefs.collapseHeadwords; 7 -> prefs.collapseSynonyms; else -> prefs.collapseAntonyms }
-                val block = column()
-                fun expand() {
-                    if (block.childCount == 0) lines.forEach { block.line(ui.text(it.text, singleLine = false), gap) }
-                    block.visibility = View.VISIBLE
+            body.line(picture, gap)
+            imageJob = scope.launch { picture.illustrate(hit) }
+        }
+        entry.sections.forEachIndexed { index, section ->
+            body.line(row().apply {
+                flex(ui.text(section.title, Role.TITLE_LARGE, singleLine = false))
+                if (index == 0) addView(language(hit.language))
+            }, gap)
+            val extras = mutableListOf<Line>()
+            var sense = 0
+            fun details() {
+                extras.groupBy { it.tag }.forEach { (tag, lines) ->
+                    val (label, folded) = when (tag) {
+                        3 -> "Examples" to prefs.collapseDetails
+                        4 -> "Etymology" to prefs.collapseEtymology
+                        5 -> "Pronunciation" to prefs.collapsePronunciation
+                        6 -> "Headword forms" to prefs.collapseHeadwords
+                        7 -> "Synonyms" to prefs.collapseSynonyms
+                        8 -> "Antonyms" to prefs.collapseAntonyms
+                        9 -> "Usage notes" to prefs.collapseUsage
+                        10 -> "Related terms" to prefs.collapseRelated
+                        11 -> "Derived terms" to prefs.collapseRelated
+                        12 -> "Translations" to prefs.collapseTranslations
+                        13 -> "Inflected forms" to prefs.collapseHeadwords
+                        14 -> "References" to prefs.collapseReferences
+                        else -> error("Unknown section type")
+                    }
+                    disclosure(label, folded, lines)
                 }
-                block.visibility = View.GONE
-                if (!folded) expand()
-                body.line(ui.row(label, accessory = ui.action(Icon.ArrowDropDown, label) {
-                    if (block.visibility == View.GONE) expand() else block.visibility = View.GONE
-                }))
-                body.line(block)
+                extras.clear()
             }
+            for (line in section.lines) {
+                if (line.tag > 2) {
+                    extras.add(line)
+                    continue
+                }
+                details()
+                val text = ui.selectableText(activity, line.linkedText(::follow))
+                if (line.tag == 2) body.line(row().apply {
+                    gravity = Gravity.TOP
+                    addView(ui.text("${++sense}.  ", Role.TITLE_MEDIUM))
+                    flex(text)
+                }, gap)
+                else body.line(text, gap)
+            }
+            details()
         }
     }
+
+    private fun disclosure(title: String, folded: Boolean, lines: List<Line>) {
+        val block = column().apply {
+            visibility = View.GONE
+            setPaddingRelative(gap, 0, gap, gap)
+        }
+        lateinit var arrow: View
+        fun toggle() {
+            if (block.childCount == 0) for (line in lines)
+                block.line(ui.selectableText(activity, line.linkedText(::follow), Role.BODY_MEDIUM), gap / 2)
+            val expand = block.visibility == View.GONE
+            block.visibility = if (expand) View.VISIBLE else View.GONE
+            arrow.rotation = if (expand) 180f else 0f
+            arrow.stateDescription = if (expand) "Expanded" else "Collapsed"
+        }
+        arrow = ui.action(Icon.ArrowDropDown, title, click = ::toggle)
+        body.line(ui.row(title, accessory = arrow, click = ::toggle))
+        body.line(block)
+        if (!folded) toggle()
+    }
+
     private fun saved(history: Boolean) {
         body.line(row().apply {
             flex(ui.text(if (history) "History" else "Saved", Role.TITLE_LARGE))
-            if (history && learning.data.history.isNotEmpty()) addView(ui.button("Clear history") {
+            if (history && learning.data.history.isNotEmpty()) addView(ui.action(Icon.Delete, "Clear history") {
                 confirm("Clear history?", learning::clearHistory)
             })
         }, gap)
@@ -380,34 +532,50 @@ internal class ReaderHost(
         val s = learning.data.settings
         fun selected() = NativeThemeMode.valueOf(learning.data.settings.darkMode.uppercase())
         header("Settings")
-        body.line(ui.group(ui.row("Dictionaries") { go(Page.Library) }), gap)
         body.line(ui.themeSelector(::selected) { choice ->
             learning.updateSettings { it.copy(darkMode = choice.name.lowercase()) }
             body.post { if (!activity.isDestroyed && page == Page.Settings) draw(true) }
         }, gap)
-        header("Collapse when opening a word")
+        body.line(ui.group(ui.row("Library", accessory = ui.action(Icon.Forward, "Open library") {
+            go(Page.Library)
+        }) { go(Page.Library) }), gap)
+        body.line(ui.group(ui.toggle("Online Wiktionary images", s.onlineImages) { v ->
+            learning.updateSettings { it.copy(onlineImages = v) }
+        }), gap)
+        header("Collapse Sections")
         body.line(ui.group(
             ui.toggle("Examples", s.collapseDetails) { v -> learning.updateSettings { it.copy(collapseDetails = v) } },
+            ui.toggle("Usage notes", s.collapseUsage) { v -> learning.updateSettings { it.copy(collapseUsage = v) } },
             ui.toggle("Pronunciation", s.collapsePronunciation) { v -> learning.updateSettings { it.copy(collapsePronunciation = v) } },
             ui.toggle("Etymology", s.collapseEtymology) { v -> learning.updateSettings { it.copy(collapseEtymology = v) } },
-            ui.toggle("Headword forms", s.collapseHeadwords) { v -> learning.updateSettings { it.copy(collapseHeadwords = v) } },
+            ui.toggle("Word forms", s.collapseHeadwords) { v -> learning.updateSettings { it.copy(collapseHeadwords = v) } },
             ui.toggle("Synonyms", s.collapseSynonyms) { v -> learning.updateSettings { it.copy(collapseSynonyms = v) } },
             ui.toggle("Antonyms", s.collapseAntonyms) { v -> learning.updateSettings { it.copy(collapseAntonyms = v) } },
+            ui.toggle("Related and derived terms", s.collapseRelated) { v -> learning.updateSettings { it.copy(collapseRelated = v) } },
+            ui.toggle("Translations", s.collapseTranslations) { v -> learning.updateSettings { it.copy(collapseTranslations = v) } },
+            ui.toggle("References", s.collapseReferences) { v -> learning.updateSettings { it.copy(collapseReferences = v) } },
         ), gap)
         header("History")
-        body.line(ui.group(ui.toggle("Remember words", s.historyEnabled) { v ->
-            learning.updateSettings { it.copy(historyEnabled = v) }
-        }), gap)
         val limits = listOf(100, 1000, 2000, 3000, 4000, 5000, 6000, 10000, 20000, 30000, 40000, 50000, 60000, 100000)
-        limit("Words", s.historyLimit, limits) { v -> learning.updateSettings { it.copy(historyLimit = v) } }
+        val remember = ui.expandableToggle(scope, "Remember words", s.historyEnabled, { enabled ->
+            learning.updateSettings { it.copy(historyEnabled = enabled) }
+        }) {
+            column().apply {
+                setPadding(gap, 0, gap, gap)
+                limit("Words", learning.data.settings.historyLimit, limits, this) { v ->
+                    learning.updateSettings { it.copy(historyLimit = v) }
+                }
+            }
+        }
+        body.line(ui.group(remember), gap)
     }
 
-    private fun limit(title: String, value: Int, options: List<Int>, save: (Int) -> Unit) {
+    private fun limit(title: String, value: Int, options: List<Int>, target: LinearLayout = body, save: (Int) -> Unit) {
         val index = options.indices.minBy { kotlin.math.abs(options[it] - value) }
         fun caption(i: Int) = "$title  ${"%,d".format(options[i])}"
         val label = ui.text(caption(index), Role.TITLE_MEDIUM)
-        body.line(label, gap)
-        body.line(NativeSlider(activity, ui.colors.pageControls).apply {
+        target.line(label, gap)
+        target.line(NativeSlider(activity, ui.colors.pageControls).apply {
             max = options.lastIndex
             progress = index
             contentDescription = title
@@ -432,7 +600,7 @@ internal class ReaderHost(
         val s = learning.data.settings
         body.line(row().apply {
             flex(ui.text("Learn", Role.TITLE_LARGE))
-            addView(ui.button("Reset scores") { pending?.cancel(); confirm("Reset scores?") {
+            addView(ui.action(Icon.RestartAlt, "Reset scores") { pending?.cancel(); confirm("Reset scores?") {
                 learning.clearStudy()
                 turns = 0
                 right = 0
@@ -460,7 +628,7 @@ internal class ReaderHost(
         val target = learning.data.settings.quizLength
         if (turns >= target) {
             header("$right / $turns")
-            body.line(ui.button("Play again", true) { turns = 0; right = 0; pool = emptyList(); draw() })
+            body.line(ui.action(Icon.RestartAlt, "Play again") { turns = 0; right = 0; pool = emptyList(); draw() })
             return
         }
         pending = scope.launch {
@@ -491,7 +659,7 @@ internal class ReaderHost(
                 turns++
                 if (correct) right++
                 header(if (correct) "Correct" else word.title)
-                body.line(ui.button("Next", true) { draw() })
+                body.line(ui.action(Icon.Forward, "Next") { draw() })
                 scroll?.let { it.post { it.fullScroll(View.FOCUS_DOWN) } }
             }
             when (game) {
@@ -504,14 +672,14 @@ internal class ReaderHost(
                 }
                 1 -> {
                     header(word.title)
-                    body.line(ui.button("Reveal") {
+                    body.line(ui.action(Icon.Visibility, "Reveal") {
                         if (body.findViewWithTag<View>("clue") == null) {
                             body.line(ui.text(word.clue, singleLine = false).apply { tag = "clue" })
                             body.line(row().apply {
                                 flex(ui.button("Again") { answer(false) })
                                 flex(ui.button("Got it") { answer(true) })
                             })
-                            body.line(ui.button("Read") { open { library.savedWord(word) } })
+                            body.line(ui.action(Icon.Forward, "Read") { open { library.savedWord(word) } })
                         }
                     })
                 }
@@ -519,7 +687,7 @@ internal class ReaderHost(
                     header(scramble(word.title))
                     val guess = ui.field("Answer")
                     body.line(guess, gap)
-                    body.line(ui.button("Check") { answer(scrambleAnswerMatches(guess.text.toString(), word.title)) })
+                    body.line(ui.action(Icon.Check, "Check") { answer(scrambleAnswerMatches(guess.text.toString(), word.title)) })
                 }
             }
         }
