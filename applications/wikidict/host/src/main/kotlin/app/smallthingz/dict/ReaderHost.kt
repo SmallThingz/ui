@@ -16,6 +16,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import smallthingz.ui.common.ScreenList
 import smallthingz.ui.common.ScreenControls
 import smallthingz.ui.common.SegmentOption
 import smallthingz.ui.components.*
@@ -38,12 +39,15 @@ internal class ReaderHost(
     private var filter = ""
     private var address = ""
     private var adding = false
+    private var picking = false
+    private var list: ScreenList? = null
+    private var transferJob: Job? = null
     private var mode = NativeThemeMode.SYSTEM
     private var pending: Job? = null
     private var resultsJob: Job? = null
     private var controls: ScreenControls? = null
     private lateinit var body: LinearLayout
-    private lateinit var scroll: ScrollView
+    private var scroll: ScrollView? = null
     private val ui get() = requireNotNull(controls)
     private val gap = (activity.resources.displayMetrics.density * 12).toInt()
     private val back = activity.onBackPressedDispatcher.addCallback(activity, false) {
@@ -58,6 +62,7 @@ internal class ReaderHost(
         activity.lifecycle.addObserver(this)
         scope.launch {
             var started = false
+            var installed = 0
             startup.changes.collectLatest {
                 if (startup.stores == null) {
                     val screen = ScreenControls(activity, mode)
@@ -80,11 +85,17 @@ internal class ReaderHost(
                 library.changes.collectLatest {
                     if (!started && (library.revision > 0 || library.initializationError != null)) {
                         started = true
+                        installed = library.dictionaries.size
                         go(home())
-                        if (library.sources.isNotEmpty()) library.refreshCatalogs()
-                    } else if (started && page == Page.Library && !adding) {
-                        delay(50)
-                        draw(keepScroll = true)
+                        if (installed == 0 && library.sources.isNotEmpty()) library.refreshCatalogs()
+                    } else if (started) {
+                        val added = library.dictionaries.size > installed
+                        val changed = installed != library.dictionaries.size
+                        installed = library.dictionaries.size
+                        if (added && page == Page.Library) {
+                            query = ""
+                            go(Page.Search)
+                        } else if (changed || page == Page.Library && !adding) draw(true)
                     }
                 }
             }
@@ -103,22 +114,34 @@ internal class ReaderHost(
     private fun note(label: String) = body.line(ui.text(label.lineSequence().first(), Role.BODY_MEDIUM, muted = true), gap)
     private fun go(next: Page) {
         adding = false
+        picking = false
         if (next == Page.Learn) pool = emptyList()
         page = next
         draw()
+        if (next == Page.Library && library.dictionaries.isNotEmpty() && library.catalog.isEmpty()
+            && library.busy == null && library.sources.isNotEmpty()) library.refreshCatalogs()
     }
 
     private fun draw(keepScroll: Boolean = false) {
         pending?.cancel()
+        transferJob?.cancel()
         resultsJob?.cancel()
-        val y = if (keepScroll && ::scroll.isInitialized) scroll.scrollY else 0
+        val y = if (keepScroll) scroll?.scrollY ?: 0 else 0
         controls?.close()
         mode = NativeThemeMode.valueOf(learning.data.settings.darkMode.uppercase())
         controls = ScreenControls(activity, mode)
         val root = column()
-        body = column().apply { setPadding(gap, 0, gap, gap) }
-        scroll = ScrollView(activity).apply { addView(body, MATCH_PARENT, WRAP_CONTENT) }
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        body = column()
+        list = when (page) {
+            Page.Library, Page.Search, Page.History, Page.Saved -> ScreenList(ui, body, gap)
+            else -> null
+        }
+        val content = list?.view ?: ScrollView(activity).apply {
+            body.setPadding(gap, 0, gap, gap)
+            addView(body, MATCH_PARENT, WRAP_CONTENT)
+        }
+        scroll = content as? ScrollView
+        root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         back.isEnabled = page != home() || adding
         val dock = row().apply {
             nativePanel(ui.colors)
@@ -127,7 +150,8 @@ internal class ReaderHost(
             }
             tab(Icon.Save, "Saved", Page.Saved)
             tab(Icon.RestartAlt, "History", Page.History)
-            tab(Icon.FormatListBulleted, "Dictionary", home())
+            if (home() == Page.Search) tab(Icon.Search, "Search", Page.Search)
+            else tab(Icon.FormatListBulleted, "Library", Page.Library)
             tab(Icon.PlayArrow, "Learn", Page.Learn)
             tab(Icon.Settings, "Settings", Page.Settings)
         }
@@ -141,10 +165,11 @@ internal class ReaderHost(
             Page.Saved, Page.History -> saved(page == Page.History)
             Page.Learn -> practice()
         }
-        if (y > 0) scroll.post { scroll.scrollTo(0, y) }
+        if (y > 0) scroll?.let { it.post { it.scrollTo(0, y) } }
     }
 
     private fun confirm(label: String, remove: () -> Unit) {
+        list?.clear()
         body.removeAllViews()
         header(label)
         body.line(row().apply {
@@ -157,33 +182,35 @@ internal class ReaderHost(
         val idle = library.busy == null
         body.line(row().apply {
             flex(ui.text("Library", Role.TITLE_LARGE))
-            addView(ui.action(Icon.Folder, "Import dictionary", idle, file))
+            addView(ui.action(Icon.Add, "Add catalogue", idle) { adding = !adding; picking = false; draw() })
             addView(ui.action(Icon.Loop, "Refresh", idle && library.sources.isNotEmpty()) { library.refreshCatalogs() })
+            addView(ui.action(Icon.Folder, "Import", idle) { picking = !picking; adding = false; draw() })
         }, gap)
+        if (picking) body.line(row().apply {
+            flex(ui.button("File", click = file))
+            flex(ui.button("Folder", click = edition))
+        })
         library.initializationError?.let(::note)
         library.error?.let(::note)
         if (!idle || library.hasRetainedDownload) {
-            body.line(ui.row(library.busy ?: "Download paused", library.transferDetail,
-                ui.action(Icon.Close, "Cancel") { library.cancel() }))
             val colors = ui.colors
             val density = activity.resources.displayMetrics.density
-            body.line(NativeDeterminateLinearProgress(activity, colors.primary, colors.field, density).apply {
-                bind(library.progress.coerceIn(0f,1f), colors.primary, colors.field, density, 1L, false)
-            })
-        }
-        if (library.sources.isEmpty()) {
-            body.line(ui.group(ui.row("No catalogue", accessory = ui.button("Add catalogue", true) {
-                adding = true
-                draw()
-            })), gap)
-        } else {
-            body.line(row().apply {
-                flex(ui.text("Catalogues", Role.TITLE_MEDIUM))
-                addView(ui.action(Icon.Add, "Add catalogue") { adding = true; draw() })
-            })
-            library.sources.forEach { url ->
-                body.line(ui.row(if (url == Catalog.DEFAULT) "Wiktionary" else url, accessory = ui.action(Icon.Close, "Remove source", idle) { library.removeSource(url) }))
+            val title = library.busy ?: "Download paused"
+            val status = ui.row(title, accessory = ui.action(Icon.Close, "Cancel") { library.cancel() })
+            val bar = NativeDeterminateLinearProgress(activity, colors.primary, colors.field, density)
+            body.line(status)
+            body.line(bar)
+            transferJob = scope.launch {
+                library.transfer.collect { (value, detail) ->
+                    val fraction = value.coerceIn(0f, 1f)
+                    status.bind(title, detail, value = if (fraction > 0f) "${(fraction*100).toInt()}%" else null)
+                    bar.bind(fraction, colors.primary, colors.field, density, 1L, fraction >= 1f)
+                }
             }
+        }
+        if (adding) library.sources.forEach { url ->
+            if (url == Catalog.DEFAULT) body.line(ui.row("Wiktionary"))
+            else body.line(ui.row(url, accessory = ui.action(Icon.Close, "Remove source", idle) { library.removeSource(url) }))
         }
         if (adding) {
             val url = ui.field("HTTPS catalogue URL")
@@ -211,48 +238,28 @@ internal class ReaderHost(
                     confirm("Remove ${d.language}?") { library.remove(d.id) }
                 }) { go(Page.Search) })
         }
-        if (library.catalog.isNotEmpty()) {
-            val matches = column()
-            val input = ui.field("Find a language or pair").apply { setText(filter) }
-            body.line(input, gap)
-            body.line(matches)
-            fun show() {
-                matches.removeAllViews()
+        if (library.catalog.isEmpty() || adding || picking) return
+        val input = ui.field("Find a language or pair").apply { setText(filter) }
+        body.line(input, gap)
+        val source = library.catalog
+        val installed = library.dictionaries.map { it.id.substringBefore('-') }.toSet()
+        fun show() {
+            resultsJob?.cancel()
+            resultsJob = scope.launch {
                 val terms = filter.trim().split(' ').filter { it.isNotEmpty() }
-                val items = if (terms.isEmpty()) library.catalog else library.catalog.filter { item ->
-                    terms.all { item.label.contains(it, ignoreCase = true) }
+                val items = if (terms.isEmpty()) source else withContext(Dispatchers.Default) {
+                    source.filter { item -> terms.all { item.label.contains(it, ignoreCase = true) } }
                 }
-                val hashes = library.dictionaries.map { it.id.substringBefore('-') }.toSet()
-                paged(items, target = matches) { item ->
-                    val installed = item.sha256 in hashes
-                    ui.row(item.label, (item.packed.takeIf { it > 0 } ?: item.bytes)?.let { Formatter.formatShortFileSize(activity, it) },
-                        ui.action(if (installed) Icon.Check else Icon.Save, if (installed) "Installed" else "Download ${item.label}",
-                            idle && !installed) { library.download(item) })
+                list?.submit(items) { item ->
+                    val present = item.sha256 in installed
+                    val size = (item.packed.takeIf { it > 0 } ?: item.bytes)?.let { Formatter.formatShortFileSize(activity, it) }
+                    bind(item.label, size, value = if (present) "Installed" else "Download",
+                        onClick = if (idle && !present) ({ library.download(item); Unit }) else null)
                 }
             }
-            input.doAfterTextChanged {
-                filter = it.toString()
-                resultsJob?.cancel()
-                resultsJob = scope.launch { delay(120); show() }
-            }
-            show()
         }
-        library.emptyEditions.forEach { empty ->
-            body.line(ui.row(empty.edition, "No entries", ui.action(Icon.Delete, "Remove summary") {
-                library.removeEmptyEdition(empty.edition)
-            }))
-        }
-        body.line(ui.button("Import edition folder", enabled = idle, click = edition), gap)
-    }
-
-    private fun <T> paged(items: List<T>, start: Int = 0, target: LinearLayout = body, make: (T) -> View) {
-        val end = minOf(start + 40, items.size)
-        for (i in start until end) target.line(make(items[i]))
-        if (end < items.size) {
-            lateinit var more: View
-            more = ui.button("Show more") { target.removeView(more); paged(items, end, target, make) }
-            target.line(more)
-        }
+        input.doAfterTextChanged { filter = it.toString(); show() }
+        show()
     }
 
     private fun search() {
@@ -266,20 +273,16 @@ internal class ReaderHost(
             addView(ui.action(Icon.Loop, "Random word") { open { library.random() } })
             addView(ui.action(Icon.Folder, "Library") { go(Page.Library) })
         }, gap)
-        val matches = column()
-        body.line(matches, gap)
-        var hits = emptyList<WordHit>()
+        val empty = ui.text("No matches", muted = true).apply { visibility = View.GONE }
+        body.line(empty, gap)
         fun refresh() {
             resultsJob?.cancel()
             resultsJob = scope.launch {
                 if (query.isNotEmpty()) delay(65)
                 try {
-                    hits = library.search(query)
-                    matches.removeAllViews()
-                    if (hits.isEmpty()) matches.line(ui.text("No matches", muted = true))
-                    hits.forEach { hit ->
-                        matches.line(ui.row(hit.title, accessory = language(hit.language)) { open { hit } })
-                    }
+                    val hits = library.search(query)
+                    empty.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
+                    list?.submit(hits) { hit -> bind(hit.title, value = hit.language, onClick = { open { hit } }) }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { note("Search failed") }
             }
@@ -365,14 +368,12 @@ internal class ReaderHost(
         }, gap)
         val words = if (history) learning.data.history else learning.data.bookmarks
         if (words.isEmpty()) note("No words")
-        paged(words) { word ->
-            ui.row(word.title, accessory = row().apply {
-                addView(language(word.language.orEmpty()))
-                addView(ui.action(Icon.Delete, "Remove ${word.title}") {
-                    if (history) learning.removeHistory(word.key) else learning.removeBookmark(word.key)
-                    draw(true)
-                })
-            }) { open { library.savedWord(word) } }
+        list?.submit(words) { word ->
+            bind(word.title, value = word.language, onClick = { open { library.savedWord(word) } })
+            setAccessory(ui.action(Icon.Delete, "Remove ${word.title}") {
+                if (history) learning.removeHistory(word.key) else learning.removeBookmark(word.key)
+                draw(true)
+            })
         }
     }
 

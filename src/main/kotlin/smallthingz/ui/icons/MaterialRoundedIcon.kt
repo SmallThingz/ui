@@ -10,6 +10,7 @@ import smallthingz.ui.components.NativePathIconMask
  */
 enum class MaterialRoundedIcon(val autoMirrored: Boolean = false) {
     Settings,
+    Search,
     Warning,
     Share,
     ContentCopy,

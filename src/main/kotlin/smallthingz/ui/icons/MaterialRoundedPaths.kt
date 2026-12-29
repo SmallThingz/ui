@@ -26,6 +26,15 @@ internal object MaterialRoundedPaths {
     fun copyWarningPath(): Path = Path(incidentsPath0)
 
     fun mask(icon: MaterialRoundedIcon): NativePathIconMask = when (icon) {
+        MaterialRoundedIcon.Search -> NativePathIconMask(Path().apply {
+            addCircle(10f, 10f, 7.5f, Path.Direction.CW)
+            addCircle(10f, 10f, 5.5f, Path.Direction.CCW)
+            moveTo(14f, 15.5f)
+            lineTo(20f, 21.5f)
+            quadTo(22f, 22f, 21.5f, 20f)
+            lineTo(15.5f, 14f)
+            close()
+        })
         MaterialRoundedIcon.Settings -> NativePathIconMask(settingsPath0)
         MaterialRoundedIcon.Warning -> NativePathIconMask(incidentsPath0)
         MaterialRoundedIcon.Share -> NativePathIconMask(sharePath0)
