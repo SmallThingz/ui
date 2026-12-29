@@ -942,7 +942,7 @@ void MainWindow::showLearningDialog(int tab) {
     auto *syncRow = new QHBoxLayout;
     syncRow->addWidget(sync, 1);
     syncRow->addWidget(syncNow);
-    form->addRow(tr("MySync"), syncRow);
+    form->addRow(tr("Sync"), syncRow);
     connect(syncNow, &QToolButton::clicked, &learning_, &LearningStore::syncNow);
     connect(&learning_, &LearningStore::syncStatusChanged, sync, &QLabel::setText);
     form->addRow(new QLabel(tr("Collapse Sections")));

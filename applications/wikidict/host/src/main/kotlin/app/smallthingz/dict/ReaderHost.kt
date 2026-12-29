@@ -775,9 +775,9 @@ internal class ReaderHost(
             go(Page.Library)
         }) { go(Page.Library) }, ui.toggle("Online Wiktionary images", s.onlineImages) { v ->
             learning.updateSettings { it.copy(onlineImages = v) }
-        }, ui.row("MySync", if (MySync.installed(activity)) learning.syncStatus.value else "Not installed") {
-            (activity as MainActivity).requestMySync(onDenied = {
-                val reason = if (MySync.installed(activity)) "MySync permission required" else "Install MySync first"
+        }, ui.row("Sync", if (SyncProvider.installed(activity)) learning.syncStatus.value else "Not installed") {
+            (activity as MainActivity).requestSyncAccess(onDenied = {
+                val reason = if (SyncProvider.installed(activity)) "Sync permission required" else "Install the sync provider first"
                 android.widget.Toast.makeText(activity, reason, android.widget.Toast.LENGTH_SHORT).show()
             }) { learning.requestSync() }
         }), gap)
