@@ -5,6 +5,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.ViewCompat
@@ -77,6 +78,33 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
         setSingleLine(true)
         setHint(hint)
         contentDescription = hint
+    }
+
+    fun searchField(label: String, value: String) = field(label).apply {
+        applyPalette(colors.pageControls.copy(raised = colors.surfaceContainerHighest))
+        applyStyle(NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false,
+            filled = true, endPaddingDp = 48f))
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        val icon = MaterialRoundedIconDrawable(MaterialRoundedIcon.Search, density, colors.muted)
+        icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
+        hint = android.text.SpannableString("   $label").apply {
+            setSpan(android.text.style.ImageSpan(icon, android.text.style.DynamicDrawableSpan.ALIGN_CENTER),
+                0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        setText(value)
+        setSelection(value.length)
+    }
+
+    fun clearableSearch(input: NativeTextField, close: () -> Unit) = FrameLayout(activity).apply {
+        addView(input, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
+        val clear = action(MaterialRoundedIcon.Close, "Clear search") {
+            if (input.length() == 0) close() else input.setText("")
+        }
+        fun label() = clear.setDescription(if (input.length() == 0) "Close search" else "Clear search")
+        label()
+        input.doAfterTextChanged { label() }
+        addView(clear, FrameLayout.LayoutParams((48 * density).toInt(), -1, Gravity.END))
     }
 
     fun button(label: String, filled: Boolean = false, enabled: Boolean = true, click: () -> Unit): NativeMaterialButtonView {

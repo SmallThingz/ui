@@ -39,6 +39,16 @@ internal object MaterialRoundedPaths {
             moveTo(8f, 6f); lineTo(9.5f, 4.5f); lineTo(17f, 12f)
             lineTo(9.5f, 19.5f); lineTo(8f, 18f); lineTo(14f, 12f); close()
         })
+        MaterialRoundedIcon.Shuffle -> NativePathIconMask(Path().apply {
+            moveTo(3f, 5f); lineTo(4.5f, 3.5f); lineTo(10.5f, 9.5f)
+            lineTo(9f, 11f); close()
+            moveTo(3f, 19f); lineTo(16.5f, 5.5f); lineTo(14f, 3f)
+            lineTo(21f, 3f); lineTo(21f, 10f); lineTo(18f, 7f)
+            lineTo(4.5f, 20.5f); close()
+            moveTo(13f, 15f); lineTo(14.5f, 13.5f); lineTo(18f, 17f)
+            lineTo(21f, 14f); lineTo(21f, 21f); lineTo(14f, 21f)
+            lineTo(16.5f, 18.5f); close()
+        })
         MaterialRoundedIcon.Search -> NativePathIconMask(Path().apply {
             addCircle(10f, 10f, 7.5f, Path.Direction.CW)
             addCircle(10f, 10f, 5.5f, Path.Direction.CCW)

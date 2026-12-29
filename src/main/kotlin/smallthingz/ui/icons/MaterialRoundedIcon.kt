@@ -34,6 +34,7 @@ enum class MaterialRoundedIcon(val autoMirrored: Boolean = false) {
     AudioFile,
     VolumeUp,
     GraphicEq,
+    Shuffle,
     Loop,
     RestartAlt,
     Folder,

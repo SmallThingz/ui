@@ -5,7 +5,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -459,9 +458,9 @@ internal class ReaderHost(
             }
         }
         if (filtering) {
-            val input = searchField("Find a language or pair", filter)
+            val input = ui.searchField("Find a language or pair", filter)
             input.doAfterTextChanged { filter = it.toString(); show() }
-            body.line(input, gap)
+            body.line(ui.clearableSearch(input) { filtering = false; draw(true) }, gap)
             input.post {
                 if (input.isAttachedToWindow && idle) {
                     input.requestFocus()
@@ -471,18 +470,6 @@ internal class ReaderHost(
             }
         }
         show()
-    }
-
-    private fun searchField(hint: String, value: String) = ui.field(hint).apply {
-        applyPalette(ui.colors.pageControls.copy(raised = ui.colors.surfaceContainerHighest))
-        applyStyle(NativeTextFieldStyle(radiusDp = 24f, verticalPaddingDp = 8f, outlined = false, filled = true))
-        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        val glyph = smallthingz.ui.icons.MaterialRoundedIconDrawable(Icon.Search, ui.theme.textDensity.density, ui.colors.muted)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
-        compoundDrawablePadding = gap
-        imeOptions = EditorInfo.IME_ACTION_SEARCH
-        setText(value)
-        setSelection(value.length)
     }
 
     private fun search(actions: LinearLayout?) {
@@ -523,11 +510,11 @@ internal class ReaderHost(
         screen.onNearEnd(20, ::load)
         refresh()
         if (actions == null) return
-        val input = searchField("Search words", query)
+        val input = ui.searchField("Search words", query)
         actions.apply {
             setPadding(gap, 0, gap / 2, 0)
-            flex(input)
-            addView(ui.action(Icon.Loop, "Random word") { open { library.random() } })
+            flex(ui.clearableSearch(input, ::navigateBack))
+            addView(ui.action(Icon.Shuffle, "Random word") { open { library.random() } })
             alpha = 0f
             scaleX = .8f
             animate().alpha(1f).scaleX(1f).setDuration(160).start()
