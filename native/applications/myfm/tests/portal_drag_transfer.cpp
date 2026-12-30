@@ -196,5 +196,41 @@ int main(int argc,char**argv){
     need(bus.unregisterService(MyfmPortalDrag::service),"retire synthetic service");
     start({urls.first()});
     need(wait([&]{return calls==unknownCalls+1;})&&!lease&&allowed&&service.starts==7,"explicit NoOwner permits ordinary URI only, never a fake key");
+    // A fresh original press must not be rejected merely because an
+    // earlier canceled StartTransfer is still returning. This is an actual
+    // asynchronous D-Bus client contract, with a deliberately delayed
+    // private synthetic portal; not a real desktop portal or pointer proof.
+    need(bus.registerService(MyfmPortalDrag::service),"independent overlap service restored");
+    service.delayStart=true;service.adds=0;service.files=0;
+    bool firstAdmitted=true,secondAdmitted=true,secondAllowed=false;
+    int firstCalls=0,secondCalls=0;QString secondError;MyfmPortalDrag::Lease secondLease;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return firstAdmitted;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++firstCalls;});
+    need(wait([&]{return service.starts==8;}),"first overlap StartTransfer pending");
+    firstAdmitted=false;MyfmPortalDrag::Preparation::cancel(&route);
+    // No wait on retirement between these two genuine admission receipts:
+    // the second remains held while the original delayed Start settles.
+    need(service.retired==7&&service.adds==0&&firstCalls==0,"original canceled but still pending");
+    service.delayStart=false;
+    MyfmPortalDrag::Preparation::start(&route,{urls.last()},[&]{return secondAdmitted;},
+        [&](MyfmPortalDrag::Lease got,QString detail,bool ok){
+            ++secondCalls;secondLease=std::move(got);secondError=std::move(detail);secondAllowed=ok;
+        });
+    need(wait([&]{return service.retired>=8;}),"cancelled original sender retired");
+    need(wait([&]{return secondCalls==1;}),"new held gesture terminal callback");
+    fprintf(stderr,"MYFM_PORTAL_OVERLAP_RECEIPT first_callbacks=%d second_callbacks=%d allowed=%d starts=%d adds=%d retired=%d error=%s\n",
+        firstCalls,secondCalls,int(secondAllowed),service.starts,service.adds,service.retired,qPrintable(secondError));
+    need(firstCalls==0&&secondCalls==1&&secondAllowed&&secondLease&&secondError.isEmpty()&&
+         service.starts==9&&service.adds==1&&service.files==1&&service.retired==8&&
+         service.registeredPaths==QStringList{urls.last().toLocalFile()},
+         "fresh held gesture waits for canceled original without extra worker, replay or partial registration");
+    auto*secondMime=new QMimeData;secondMime->setUrls({urls.last()});
+    MyfmPortalDrag::attach(secondMime,std::move(secondLease));
+    need(secondMime->data(MyfmPortalDrag::mime)=="synthetic-9"&&
+         secondMime->urls()==QList<QUrl>{urls.last()},"second exclusive exact token and selection");
+    delete secondMime;secondAdmitted=false;
+    need(wait([&]{return service.retired==9;})&&service.sender.isEmpty()&&service.key.isEmpty(),
+         "second exact sender and token retired");
+    fprintf(stderr,"MYFM_PORTAL_CANCELED_ORIGINAL_NEW_HELD_GESTURE_PASS\n");
     fprintf(stderr,"MYFM_SYNTHETIC_PORTAL_CLIENT_CONTRACT_PASS\n");
 }
