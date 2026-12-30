@@ -281,23 +281,50 @@ int main(int argc,char**argv){
     MyfmPortalDrag::Preparation::start(&other,{urls.last()},[&]{return otherHeld;},
         [&](MyfmPortalDrag::Lease,QString,bool){++otherCalls;});
     otherHeld=false;MyfmPortalDrag::Preparation::cancel(&other);
+    need(wait([&]{return service.retired==12;})&&service.starts==12&&service.adds==0&&
+         originalCalls==0&&otherCalls==0,"explicit last queued cancellation never opens a sender");
+
+    originalHeld=true;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return originalHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++originalCalls;});
+    need(wait([&]{return service.starts==13;}),"third abandoned pending original");
+    originalHeld=false;MyfmPortalDrag::Preparation::cancel(&route);
     auto*lastDestroyed=new QObject;
     MyfmPortalDrag::Preparation::start(lastDestroyed,{urls[3]},[]{return true;},
         [&](MyfmPortalDrag::Lease,QString,bool){++destroyedCalls;});
     delete lastDestroyed;
-    need(wait([&]{return service.retired==12;})&&service.starts==12&&service.adds==0&&
-         originalCalls==0&&otherCalls==0&&destroyedCalls==0,"canceled or destroyed last queued request never opens a sender");
-    // A fresh ordinary request after the old retirement still works and
-    // exact selector/lease semantics remain intact.
-    service.delayStart=false;latestHeld=true;latestCalls=0;
+    need(wait([&]{return service.retired==13;})&&service.starts==13&&service.adds==0&&
+         originalCalls==0&&otherCalls==0&&destroyedCalls==0,"destroyed last queued request never opens a sender");
+
+    originalHeld=true;staleHeld=true;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return originalHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++originalCalls;});
+    need(wait([&]{return service.starts==14;}),"fourth abandoned pending original");
+    originalHeld=false;MyfmPortalDrag::Preparation::cancel(&route);
+    MyfmPortalDrag::Preparation::start(&other,{urls[2]},[&]{return staleHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++staleCalls;});
+    staleHeld=false;
+    need(wait([&]{return service.retired==14;})&&service.starts==14&&service.adds==0&&
+         originalCalls==0&&staleCalls==0,"unheld last queued request never opens a sender");
+
+    // A fresh ordinary request can proceed; a superseded request which
+    // remains nominally admitted cannot steal its newer exact selection.
+    originalHeld=true;otherHeld=true;latestHeld=true;latestCalls=0;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return originalHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++originalCalls;});
+    need(wait([&]{return service.starts==15;}),"fifth abandoned pending original");
+    originalHeld=false;MyfmPortalDrag::Preparation::cancel(&route);
+    MyfmPortalDrag::Preparation::start(&other,{urls[4]},[&]{return otherHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++otherCalls;});
+    service.delayStart=false;
     MyfmPortalDrag::Lease finalLease;
     MyfmPortalDrag::Preparation::start(&latest,{urls[5]},[&]{return latestHeld;},
         [&](MyfmPortalDrag::Lease got,QString detail,bool ok){++latestCalls;latestAllowed=ok;latestError=std::move(detail);finalLease=std::move(got);});
     need(wait([&]{return latestCalls==1;})&&latestAllowed&&latestError.isEmpty()&&finalLease&&
-         service.starts==13&&service.adds==1&&service.files==1&&service.registeredPaths==QStringList{urls[5].toLocalFile()}&&
-         originalCalls==0&&otherCalls==0&&destroyedCalls==0,"ordinary successful exact selection after last queued cancellation");
+         service.starts==16&&service.adds==1&&service.files==1&&service.registeredPaths==QStringList{urls[5].toLocalFile()}&&
+         originalCalls==0&&otherCalls==0&&staleCalls==0&&destroyedCalls==0,"latest exact selection supersedes an older nominally admitted request");
     finalLease.reset();
-    need(wait([&]{return service.retired==13;})&&service.sender.isEmpty(),"all exact senders retired");
+    need(wait([&]{return service.retired==16;})&&service.sender.isEmpty(),"all exact senders retired");
     fprintf(stderr,"MYFM_PORTAL_OVERLAP_SUPERSEDE_CANCEL_FAILURE_PASS\n");
     fprintf(stderr,"MYFM_SYNTHETIC_PORTAL_CLIENT_CONTRACT_PASS\n");
 }
