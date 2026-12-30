@@ -27,6 +27,7 @@
 // rather than Qt's selection state, which may stay idle over empty space.
 class FileGrid final : public QListView {
     QPersistentModelIndex anchor, clickIndex, renameCandidate, previousClick;
+    MyfmPrimaryPointer::ReleaseActivation doubleActivation;
     QItemSelection previous;
     MyfmDragAppearance::Item admittedDragItem;
     QPoint origin, clickOrigin;
@@ -52,7 +53,7 @@ class FileGrid final : public QListView {
         const auto selection=selectionModel()->selection();
         return selection.size()==1&&selection.first().top()==selection.first().bottom();
     }
-    void forgetClick(){previousClick=QPersistentModelIndex();renameCandidate=QPersistentModelIndex();clickIndex=QPersistentModelIndex();clickAge.invalidate();}
+    void forgetClick(){doubleActivation.cancel();previousClick=QPersistentModelIndex();renameCandidate=QPersistentModelIndex();clickIndex=QPersistentModelIndex();clickAge.invalidate();}
 public:
     std::function<void()> beginFileDrag, cancelPreparation, beginInlineRename;
     std::function<QPixmap(const QModelIndex&)> dragThumbnail;
@@ -109,6 +110,7 @@ public:
     }
 protected:
     void mousePressEvent(QMouseEvent *event) override {
+        doubleActivation.cancel();
         if(event->button()==Qt::LeftButton){
             advanceDragGesture();clearBand();
             if(cancelPreparation)cancelPreparation();
@@ -141,9 +143,16 @@ protected:
     }
     void mouseDoubleClickEvent(QMouseEvent*event)override{
         if(MyfmPrimaryPointer::suppress(event)){forgetClick();return;}
-        clearBand();forgetClick();QListView::mouseDoubleClickEvent(event);
+        // Qt normally activates on the double-click press. Let this
+        // original second press enter the existing drag/selection path,
+        // then arm activation only for an ordinary same-index release.
+        const QPersistentModelIndex hit(indexAt(event->position().toPoint()));
+        mousePressEvent(event);forgetClick();
+        if(leftPress&&!revoked&&hit.isValid()&&indexAt(event->position().toPoint())==hit)
+            doubleActivation.arm(hit,*event);
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        doubleActivation.observeMove(*event);
         if((event->buttons()&Qt::LeftButton)&&clickIndex.isValid()&&
            (event->position().toPoint()-clickOrigin).manhattanLength()>=QApplication::startDragDistance())forgetClick();
         if(consumed){
@@ -187,7 +196,7 @@ protected:
         const bool painting=!band.isEmpty();QListView::scrollContentsBy(dx,dy);
         if(bandTracking)updateBand();if(painting)viewport()->update();
     }
-    void reset()override{clearBand();QListView::reset();}
+    void reset()override{doubleActivation.cancel();clearBand();QListView::reset();}
     void mouseReleaseEvent(QMouseEvent *event) override {
         if(event->button()==Qt::LeftButton){
             advanceDragGesture();clearBand();leftPress=false;tracking=false;anchor=QPersistentModelIndex();previous.clear();revoked=false;
@@ -203,6 +212,8 @@ protected:
             const bool rename=ordinary&&renameCandidate==hit&&soleSelected(hit)&&renameLabelHit&&renameLabelHit(hit,point);
             clickIndex=QPersistentModelIndex();renameCandidate=QPersistentModelIndex();
             QListView::mouseReleaseEvent(event);
+            const auto activate=doubleActivation.release(*this,*event);
+            if(activate.isValid()){forgetClick();emit doubleClicked(activate);return;}
             if(rename&&hit.isValid()&&soleSelected(hit)&&beginInlineRename){forgetClick();beginInlineRename();return;}
             if(ordinary&&hit.isValid()&&soleSelected(hit)){previousClick=hit;clickAge.start();}else forgetClick();
             return;

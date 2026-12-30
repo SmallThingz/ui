@@ -13,6 +13,7 @@
 // admitted press and drag threshold, not Qt selection state, own the paint.
 class SelectionBandTree final : public QTreeView {
     QPoint anchor, cursor;
+    MyfmPrimaryPointer::ReleaseActivation doubleActivation;
     QRect band;
     bool tracking=false, moved=false, bandCancelled=false;
     // An empty horizontal gutter is not an item, but its Y coordinate still
@@ -98,6 +99,7 @@ class SelectionBandTree final : public QTreeView {
     }
 protected:
     void mousePressEvent(QMouseEvent*event)override{
+        doubleActivation.cancel();
         if(event->button()==Qt::LeftButton){
             clearBand();bandCancelled=false;tracking=selectionMode()==ExtendedSelection||selectionMode()==MultiSelection||selectionMode()==ContiguousSelection;cursor=event->position().toPoint();anchor=cursor+contentOffset();
             if(beginFileDrag){
@@ -121,10 +123,17 @@ protected:
         QTreeView::mousePressEvent(event);
     }
     void mouseDoubleClickEvent(QMouseEvent*event)override{
-        if(MyfmPrimaryPointer::suppress(event))return;
-        QTreeView::mouseDoubleClickEvent(event);
+        if(MyfmPrimaryPointer::suppress(event)){doubleActivation.cancel();return;}
+        // Only the file/Trash tree has this drag gesture. Usage and other
+        // SelectionBandTree users keep their original native activation.
+        if(!beginFileDrag){QTreeView::mouseDoubleClickEvent(event);return;}
+        const QPersistentModelIndex hit(indexAt(event->position().toPoint()));
+        mousePressEvent(event);
+        if(dragPressed&&!dragRevoked&&hit.isValid()&&indexAt(event->position().toPoint())==hit)
+            doubleActivation.arm(hit,*event);
     }
     void mouseMoveEvent(QMouseEvent*event)override{
+        doubleActivation.observeMove(*event);
         if(bandCancelled){
             if(event->buttons().testFlag(Qt::LeftButton)){event->accept();return;}
             bandCancelled=false;
@@ -167,11 +176,13 @@ protected:
         if(event->button()==Qt::LeftButton){
             const bool gutter=std::exchange(gutterTracking,false);const auto endpoint=gutterTarget;clearBand();const bool cancelled=std::exchange(bandCancelled,false);if(beginFileDrag){
                 advanceDragGesture();dragPressed=dragRevoked=false;clearDragTracking();
-                if(dragConsumed){dragConsumed=false;stopAutoScroll();setState(QAbstractItemView::NoState);event->accept();return;}
+                if(dragConsumed){doubleActivation.cancel();dragConsumed=false;stopAutoScroll();setState(QAbstractItemView::NoState);event->accept();return;}
             }
-            if(cancelled||gutter){stopAutoScroll();setState(QAbstractItemView::NoState);if(gutter&&!cancelled&&endpoint.isValid()&&selectionModel())selectionModel()->setCurrentIndex(endpoint,QItemSelectionModel::NoUpdate);event->accept();return;}
+            if(cancelled||gutter){doubleActivation.cancel();stopAutoScroll();setState(QAbstractItemView::NoState);if(gutter&&!cancelled&&endpoint.isValid()&&selectionModel())selectionModel()->setCurrentIndex(endpoint,QItemSelectionModel::NoUpdate);event->accept();return;}
         }
         QTreeView::mouseReleaseEvent(event);
+        const auto activate=doubleActivation.release(*this,*event);
+        if(activate.isValid()){emit doubleClicked(activate);return;}
     }
     void timerEvent(QTimerEvent*event)override{
         if(gutterScrollTimer.isActive()&&event->timerId()==gutterScrollTimer.timerId()){
@@ -203,14 +214,15 @@ protected:
         return QTreeView::viewportEvent(event);
     }
     void focusOutEvent(QFocusEvent*event)override{cancelBand();if(beginFileDrag&&!dragConsumed)cancelDragGesture();QTreeView::focusOutEvent(event);}
-    void keyPressEvent(QKeyEvent*event)override{if(event->key()==Qt::Key_Escape&&(tracking||(beginFileDrag&&dragConsumed))){cancelDragGesture();event->accept();return;}QTreeView::keyPressEvent(event);}
+    void wheelEvent(QWheelEvent*event)override{doubleActivation.cancel();QTreeView::wheelEvent(event);}
+    void keyPressEvent(QKeyEvent*event)override{doubleActivation.cancel();if(event->key()==Qt::Key_Escape&&(tracking||(beginFileDrag&&dragConsumed))){cancelDragGesture();event->accept();return;}QTreeView::keyPressEvent(event);}
 public:
     explicit SelectionBandTree(QWidget*parent=nullptr):QTreeView(parent){}
     std::function<void()> beginFileDrag;
     std::function<QPixmap(const QModelIndex&)> dragThumbnail;
     quint64 dragGesture()const{return dragGesture_;}
     bool heldDrag(quint64 expected)const{return expected==dragGesture_&&dragPressed&&dragConsumed&&!dragRevoked&&(QApplication::mouseButtons()&Qt::LeftButton);}
-    void cancelDragGesture(){cancelBand();advanceDragGesture();clearDragTracking();dragRevoked=true;dragConsumed=dragPressed||dragConsumed;setState(QAbstractItemView::NoState);}
+    void cancelDragGesture(){doubleActivation.cancel();cancelBand();advanceDragGesture();clearDragTracking();dragRevoked=true;dragConsumed=dragPressed||dragConsumed;setState(QAbstractItemView::NoState);}
     Qt::DropAction exportVirtualItems(const char*type,const QByteArray&payload,qsizetype itemCount,const QList<QUrl>&urls={}){
         if(payload.isEmpty()||!heldDrag(dragGesture_))return Qt::IgnoreAction;
         auto*drag=new QDrag(this);auto*mime=new QMimeData;mime->setData(type,payload);if(!urls.isEmpty())mime->setUrls(urls);drag->setMimeData(mime);

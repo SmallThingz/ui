@@ -1,6 +1,9 @@
 #pragma once
 #include <QAbstractItemView>
 #include <QMouseEvent>
+#include <QApplication>
+#include <QPersistentModelIndex>
+#include <utility>
 
 namespace MyfmPrimaryPointer {
 // QAbstractItemView::doubleClicked carries only an index and Qt emits it
@@ -11,6 +14,36 @@ inline bool suppress(QMouseEvent*event){
  if(event->button()==Qt::LeftButton)return false;
  event->accept();return true;
 }
+// Only the actual second primary press arms activation. Release on the
+// same current index within Qt's existing drag threshold admits it once.
+// Movement, another press or cancellation retires this original receipt;
+// no timer, synthetic pointer event or invented native drag serial.
+class ReleaseActivation final {
+    QPersistentModelIndex index;
+    QPoint origin;
+public:
+    void cancel(){index=QPersistentModelIndex();}
+    void arm(const QPersistentModelIndex&hit,const QMouseEvent&event){
+        cancel();
+        if(hit.isValid()&&event.button()==Qt::LeftButton&&
+           event.buttons()==Qt::LeftButton&&event.modifiers()==Qt::NoModifier){
+            index=hit;origin=event.position().toPoint();
+        }
+    }
+    void observeMove(const QMouseEvent&event){
+        if(index.isValid()&&(event.buttons()!=Qt::LeftButton||
+           event.modifiers()!=Qt::NoModifier||
+           (event.position().toPoint()-origin).manhattanLength()>=QApplication::startDragDistance()))cancel();
+    }
+    QModelIndex release(const QAbstractItemView&view,const QMouseEvent&event){
+        const auto hit=std::exchange(index,QPersistentModelIndex());
+        if(!hit.isValid()||hit.model()!=view.model()||event.button()!=Qt::LeftButton||
+           event.buttons()!=Qt::NoButton||event.modifiers()!=Qt::NoModifier||
+           (event.position().toPoint()-origin).manhattanLength()>=QApplication::startDragDistance()||
+           view.indexAt(event.position().toPoint())!=hit)return {};
+        return hit;
+    }
+};
 // Plain item views (search, app chooser, Places) use the same protection
 // at the actual viewport event route, before Qt can emit an activation.
 class Filter final:public QObject {
