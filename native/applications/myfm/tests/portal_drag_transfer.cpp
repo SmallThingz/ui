@@ -232,5 +232,72 @@ int main(int argc,char**argv){
     need(wait([&]{return service.retired==9;})&&service.sender.isEmpty()&&service.key.isEmpty(),
          "second exact sender and token retired");
     fprintf(stderr,"MYFM_PORTAL_CANCELED_ORIGINAL_NEW_HELD_GESTURE_PASS\n");
+    // A still-admitted ordinary operation is not superseded by an unrelated
+    // concurrent route. After explicit abandonment, only the newest held
+    // request survives; cancelled, stale and destroyed owners get no callback.
+    service.delayStart=true;service.adds=0;service.files=0;
+    QObject other,latest;bool originalHeld=true,otherHeld=true,latestHeld=true;
+    int originalCalls=0,otherCalls=0,staleCalls=0,latestCalls=0,deniedCalls=0;
+    bool latestAllowed=true;QString latestError;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return originalHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++originalCalls;});
+    need(wait([&]{return service.starts==10;}),"ordinary operation held pending");
+    MyfmPortalDrag::Preparation::start(&other,{urls.last()},[&]{return otherHeld;},
+        [&](MyfmPortalDrag::Lease got,QString detail,bool ok){
+            ++deniedCalls;need(!got&&!ok&&detail=="File sharing preparation is still busy","unrelated held operation retains ordinary busy error");
+        });
+    need(deniedCalls==1&&service.starts==10,"no queue behind nonabandoned operation");
+    originalHeld=false;MyfmPortalDrag::Preparation::cancel(&route);
+    MyfmPortalDrag::Preparation::start(&other,{urls[1]},[&]{return otherHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++otherCalls;});
+    otherHeld=false;MyfmPortalDrag::Preparation::cancel(&other);
+    bool staleHeld=true;
+    MyfmPortalDrag::Preparation::start(&route,{urls[2]},[&]{return staleHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++staleCalls;});
+    staleHeld=false;
+    auto*destroyed=new QObject;
+    int destroyedCalls=0;
+    MyfmPortalDrag::Preparation::start(destroyed,{urls[3]},[]{return true;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++destroyedCalls;});
+    delete destroyed;
+    service.delayStart=false;service.denyStart=true;
+    MyfmPortalDrag::Preparation::start(&latest,{urls[4]},[&]{return latestHeld;},
+        [&](MyfmPortalDrag::Lease got,QString detail,bool ok){
+            ++latestCalls;latestError=std::move(detail);latestAllowed=ok;need(!got,"actual newest failure no lease");
+        });
+    need(wait([&]{return latestCalls==1;})&&!latestAllowed&&
+         latestError=="File sharing could not start a transfer (StartTransfer, 0/1 acknowledged): Invalid transfer [org.freedesktop.DBus.Error.InvalidArgs]"&&
+         originalCalls==0&&otherCalls==0&&staleCalls==0&&destroyedCalls==0&&
+         service.starts==11&&service.adds==0&&service.files==0,"newest held exact failure, other queued identities never admitted");
+    need(wait([&]{return service.retired==11;})&&service.sender.isEmpty(),"all failed/cancelled senders retired exactly");
+    // An explicitly canceled last queued gesture must not be launched at
+    // all; an owner destroyed while waiting likewise invalidates admission.
+    service.denyStart=false;service.delayStart=true;
+    originalHeld=true;otherHeld=true;
+    MyfmPortalDrag::Preparation::start(&route,{urls.first()},[&]{return originalHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++originalCalls;});
+    need(wait([&]{return service.starts==12;}),"second abandoned pending original");
+    originalHeld=false;MyfmPortalDrag::Preparation::cancel(&route);
+    MyfmPortalDrag::Preparation::start(&other,{urls.last()},[&]{return otherHeld;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++otherCalls;});
+    otherHeld=false;MyfmPortalDrag::Preparation::cancel(&other);
+    auto*lastDestroyed=new QObject;
+    MyfmPortalDrag::Preparation::start(lastDestroyed,{urls[3]},[]{return true;},
+        [&](MyfmPortalDrag::Lease,QString,bool){++destroyedCalls;});
+    delete lastDestroyed;
+    need(wait([&]{return service.retired==12;})&&service.starts==12&&service.adds==0&&
+         originalCalls==0&&otherCalls==0&&destroyedCalls==0,"canceled or destroyed last queued request never opens a sender");
+    // A fresh ordinary request after the old retirement still works and
+    // exact selector/lease semantics remain intact.
+    service.delayStart=false;latestHeld=true;latestCalls=0;
+    MyfmPortalDrag::Lease finalLease;
+    MyfmPortalDrag::Preparation::start(&latest,{urls[5]},[&]{return latestHeld;},
+        [&](MyfmPortalDrag::Lease got,QString detail,bool ok){++latestCalls;latestAllowed=ok;latestError=std::move(detail);finalLease=std::move(got);});
+    need(wait([&]{return latestCalls==1;})&&latestAllowed&&latestError.isEmpty()&&finalLease&&
+         service.starts==13&&service.adds==1&&service.files==1&&service.registeredPaths==QStringList{urls[5].toLocalFile()}&&
+         originalCalls==0&&otherCalls==0&&destroyedCalls==0,"ordinary successful exact selection after last queued cancellation");
+    finalLease.reset();
+    need(wait([&]{return service.retired==13;})&&service.sender.isEmpty(),"all exact senders retired");
+    fprintf(stderr,"MYFM_PORTAL_OVERLAP_SUPERSEDE_CANCEL_FAILURE_PASS\n");
     fprintf(stderr,"MYFM_SYNTHETIC_PORTAL_CLIENT_CONTRACT_PASS\n");
 }

@@ -19,6 +19,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -192,7 +193,14 @@ inline bool currentFiles(const QList<QUrl>&urls,const QList<QDBusUnixFileDescrip
 class Preparation final:public QObject {
     using Admitted=std::function<bool()>;
     using Ready=std::function<void(Lease,QString,bool)>;
+    struct Queued {
+        QPointer<QObject> route;
+        QList<QUrl> urls;
+        Admitted admitted;
+        Ready ready;
+    };
     static inline QPointer<Preparation> active;
+    static inline std::optional<Queued> queued;
     QPointer<QObject> route;
     Admitted admitted;
     Ready ready;
@@ -206,12 +214,22 @@ class Preparation final:public QObject {
     QDBusPendingCallWatcher*pending=nullptr;
     Lease transfer;
     qsizetype added=0;
-    bool completed=false,delivering=false;
+    bool completed=false,delivering=false,abandoned=false;
     bool current()const{return !completed&&route&&admitted&&admitted()&&!budget.hasExpired();}
     void retire(){
         if(completed&&!connecting&&!opening&&!verifying&&!pending&&!delivering){
             transfer.reset();
-            if(active==this)active.clear();
+            if(active==this){
+                active.clear();
+                // The current watcher callback and its deferred deletion may
+                // still own the old connection. Admit the next held gesture
+                // only after this retirement turn has unwound.
+                if(queued)QMetaObject::invokeMethod(qApp,[]{
+                    if(active||!queued)return;
+                    auto next=std::move(*queued);queued.reset();
+                    if(next.route)start(next.route.data(),next.urls,std::move(next.admitted),std::move(next.ready));
+                },Qt::QueuedConnection);
+            }
             deleteLater();
         }
     }
@@ -227,6 +245,13 @@ class Preparation final:public QObject {
         delivering=true;
         if(deliver&&cb){const bool allowed=bool(lease)||directUri;cb(std::move(lease),std::move(error),allowed);}
         delivering=false;retire();
+    }
+    void abandon(){
+        // A successfully delivered lease may still be in the native drag's
+        // nested event loop. Cancellation cannot mark that lease abandoned.
+        if(completed)return;
+        abandoned=true;
+        finish({}, {},false);
     }
     template<typename Fn>void call(QDBusMessage message,Fn callback){
         if(!current()){finish({},"File sharing preparation expired");return;}
@@ -329,17 +354,28 @@ class Preparation final:public QObject {
     Preparation(QObject*owner,Admitted a,Ready cb):QObject(qApp),route(owner),admitted(std::move(a)),ready(std::move(cb)){
         deadline.setSingleShot(true);
         connect(&deadline,&QTimer::timeout,this,[this]{finish({},"File sharing preparation expired");});
-        connect(owner,&QObject::destroyed,this,[this]{finish({}, {},false);});
+        connect(owner,&QObject::destroyed,this,[this]{abandon();});
     }
 public:
     static void cancel(QObject*owner){
-        if(active&&active->route==owner)active->finish({}, {},false);
+        if(queued&&queued->route==owner)queued.reset();
+        if(active&&active->route==owner)active->abandon();
     }
     static void start(QObject*owner,const QList<QUrl>&urls,Admitted admitted,Ready ready){
         if(!owner||!admitted())return;
-        // Do not queue or multiply workers if an abandoned filesystem open
-        // is still returning. A later gesture may try again after retirement.
-        if(active){ready({},"File sharing preparation is still busy",false);return;}
+        if(active){
+            // An explicitly abandoned operation still owns its one worker
+            // or D-Bus sender until retirement. Remember only the newest
+            // genuine held gesture; no second worker, retry or stale callback.
+            if(active->abandoned){
+                queued=Queued{owner,urls,std::move(admitted),std::move(ready)};
+                return;
+            }
+            ready({},"File sharing preparation is still busy",false);return;
+        }
+        // A new press before a posted retirement drain supersedes its
+        // waiting gesture. The posted drain then observes an empty queue.
+        queued.reset();
         qDBusRegisterMetaType<QList<QDBusUnixFileDescriptor>>();
         auto*p=new Preparation(owner,std::move(admitted),std::move(ready));active=p;
         p->urls=urls;
