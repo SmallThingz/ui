@@ -20,6 +20,13 @@ class ColorTransition(initial:IntArray) {
     val isInterpolating:Boolean get()=running&&elapsed>0.0
     fun color(index:Int):Int=displayed[index]
     fun hasTarget(colors:IntArray):Boolean {require(colors.size==size);return target.contentEquals(colors)}
+    fun hasTarget(first:Int):Boolean {require(size==1);return target[0]==first}
+    fun hasTarget(first:Int,second:Int):Boolean {
+        require(size==2);return target[0]==first && target[1]==second
+    }
+    fun hasTarget(first:Int,second:Int,third:Int):Boolean {
+        require(size==3);return target[0]==first && target[1]==second && target[2]==third
+    }
 
     fun retarget(next:IntArray,nowNanos:Long,durationScale:Float=1f):Boolean {
         require(next.size==size)

@@ -35,6 +35,31 @@ class ViewColorTransition(
         if(closed)return
         val unchanged=state.hasTarget(colors)
         if(unchanged&&!state.running)return
+        retargetColors(colors,unchanged)
+    }
+    // Fixed-arity callers can reject the common settled/equal tuple before
+    // allocating a vararg array. A running equal target still samples the same
+    // original timeline, including scale and hidden-owner retirement.
+    fun retarget(first:Int) {
+        if(closed)return
+        val unchanged=state.hasTarget(first)
+        if(unchanged&&!state.running)return
+        retargetColors(intArrayOf(first),unchanged)
+    }
+    fun retarget(first:Int,second:Int) {
+        if(closed)return
+        val unchanged=state.hasTarget(first,second)
+        if(unchanged&&!state.running)return
+        retargetColors(intArrayOf(first,second),unchanged)
+    }
+    fun retarget(first:Int,second:Int,third:Int) {
+        if(closed)return
+        val unchanged=state.hasTarget(first,second,third)
+        if(unchanged&&!state.running)return
+        retargetColors(intArrayOf(first,second,third),unchanged)
+    }
+
+    private fun retargetColors(colors:IntArray,unchanged:Boolean) {
         if(!unchanged)scaleReader.retryOnNewTarget()
         state.retarget(colors,System.nanoTime(),scaleReader.read())
         if(!view.isAttachedToWindow||!view.isShown)state.snapToTarget()
