@@ -1581,7 +1581,7 @@ class Window:public QMainWindow{
   return !work.token.isEmpty()||(!done&&!limited&&!items&&!unknown&&!skipped&&!n);
  }
  void failMtpSummary(const std::shared_ptr<MtpFolderSummary>&work,QString error){
-  for(const auto&dialog:work->observers)if(dialog&&dialog->acceptsUpdates())dialog->virtualContentsUnavailable(error);
+  for(const auto&dialog:work->observers)if(dialog&&dialog->acceptsUpdates())dialog->mtpContentsFailed(work->last,error);
   work->observers.clear();scheduleMtpSummary();
  }
  void retireMtpSummary(const std::shared_ptr<MtpFolderSummary>&work){
@@ -5814,7 +5814,7 @@ public:
   const auto scratch=QDir(qEnvironmentVariable("MYFM_MTP_RW_TEST_DIR")).canonicalPath();
   const auto mode=qEnvironmentVariable("MYFM_MTP_PROPERTIES_MODE");
   if(root.isEmpty()||scratch.isEmpty()||!scratch.startsWith(root+"/")||!CoreWorker::qaWorkerMatches(root,core)||
-     QCoreApplication::arguments().value(1)!="mtp:/99/1"||(mode!="priority"&&mode!="close"))return 610;
+     QCoreApplication::arguments().value(1)!="mtp:/99/1"||(mode!="priority"&&mode!="close"&&mode!="one-close"&&mode!="reject"&&mode!="lost"&&mode!="begin-reject"))return 610;
   auto until=[&](auto predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<8000){QEventLoop wait;QTimer::singleShot(10,&wait,&QEventLoop::quit);wait.exec();}return predicate();};
   auto find=[&](const QString&name){auto rows=model.match(model.index(0,0),Qt::DisplayRole,name,1,Qt::MatchExactly);return rows.isEmpty()?QModelIndex():rows.first();};
   auto at=[&](const QString&uri){return path==uri&&stableRows()&&mtpListed();};
@@ -5824,21 +5824,57 @@ public:
   activate(find("Owned"));if(!until([&]{return at(folder)&&find("RemoteTree").isValid();}))return 613;
   const auto token=mtp->token();showVirtualProperties(find("RemoteTree"));
   const auto ready=QDir(scratch).filePath("properties-ready"),release=QDir(scratch).filePath("properties-release");
+  if(mode=="begin-reject"){
+   if(!until([&]{return mtpSummaries.isEmpty();})||mtp->token()!=token)return 620;
+   const auto dialogs=findChildren<QDialog*>("filePropertiesDialog");if(dialogs.size()!=1)return 621;
+   QPointer<QDialog> d=dialogs.first();if(!d)return 621;
+   if(d->property("contentsState").toString()!="error"||d->property("contentsApparent").isValid()||
+      d->property("contentsItems").isValid()||d->findChild<QLabel*>("property_size")->text()!="Unavailable"||
+      !d->findChild<QLabel*>("property_contentsStatus")->text().contains("Synthetic begin rejection"))return 622;
+   d->close();fprintf(stderr,"MTP_PROPERTIES_UI_PASS %s\n",qPrintable(mode));return 0;
+  }
   if(!until([&]{return QFileInfo::exists(ready)&&mtpSummaries.size()==1&&mtpSummaries.first()->inFlight;})||
      !at(folder)||mtpBusy||operationTasks.active())return 614;
   showVirtualProperties(find("RemoteTree"));
-  auto dialogs=findChildren<QDialog*>("filePropertiesDialog");
-  if(dialogs.size()!=2||mtpSummaries.size()!=1||mtpSummaries.first()->observers.size()!=2)return 615;
-  if(mode=="close")for(auto*d:dialogs)d->close();
+  const auto actualDialogs=findChildren<QDialog*>("filePropertiesDialog");
+  if(actualDialogs.size()!=2||mtpSummaries.size()!=1||mtpSummaries.first()->observers.size()!=2)return 615;
+  const auto work=mtpSummaries.first();const auto original=work->token;
+  const auto dialogs=work->observers; // QPointers in registration order, captured before any close.
+  if(original.isEmpty()||work->session!=token||!dialogs.first()||!dialogs.last()||
+     dialogs.first()==dialogs.last()||!actualDialogs.contains(dialogs.first().data())||!actualDialogs.contains(dialogs.last().data()))return 615;
+  const auto survivor=dialogs.last();
+  if(mode=="close")for(const auto&d:dialogs){if(!d)return 615;d->close();}
+  if(mode=="one-close"){
+   dialogs.first()->close();
+   if(mtpSummaries.size()!=1||mtpSummaries.first()!=work||work->token!=original||
+      work->session!=token||work->observers.size()!=1||work->observers.first()!=survivor||
+      !survivor||!survivor->isVisible()||mtp->token()!=token)return 623;
+  }
   // The selected foreground folder is still admitted while an incidental
   // read-only properties step is held. Its queued navigation must win
   // over the next metadata step, even if the dialog stays open.
   navigate(storage,true,true);
   if(path!=storage||stableRows()||mtp->token()!=token)return 616;
   QFile unblock(release);if(!unblock.open(QIODevice::WriteOnly|QIODevice::NewOnly))return 617;unblock.close();
-  if(!until([&]{return at(storage)&&mtpSummaries.isEmpty();})||mtp->token()!=token||operationTasks.active())return 618;
-  if(mode=="priority"){
-   for(auto*d:dialogs){
+  if(mode=="lost"){
+   if(!until([&]{return mtpSummaries.isEmpty()&&mtp->token().isEmpty();})||operationTasks.active())return 624;
+  }else if(!until([&]{return at(storage)&&mtpSummaries.isEmpty();})||mtp->token()!=token||operationTasks.active())return 618;
+  if(mode=="reject"||mode=="lost"){
+   for(const auto&d:dialogs){
+    if(!d)return 625;
+    const auto status=d->findChild<QLabel*>("property_contentsStatus")->text();
+    if(d->property("contentsState").toString()!="error"||d->property("contentsApparent").toString()!="3"||
+       d->property("contentsItems").toInt()!=3||!d->findChild<QLabel*>("property_size")->text().startsWith("Known before failure:")||
+       d->findChild<QLabel*>("property_allocated")->text()!="Unavailable"||
+       !status.contains("3 items")||!status.contains("1 unknown sizes")||!status.contains("1 skipped or unreadable")||
+       !status.contains(mode=="lost"?"Synthetic device lost":"Synthetic step rejection")||status.contains("calculating"))return 625;
+    d->close();
+   }
+  }
+  if(mode=="priority"||mode=="one-close"){
+   const QList<QPointer<FilePropertiesDialog>> completed=mode=="one-close"?QList<QPointer<FilePropertiesDialog>>{survivor}:dialogs;
+   for(const auto&d:completed){
+    if(!d)return 626;
     if(d->property("contentsState").toString()!="complete"||d->property("contentsApparent").toString()!="13"||
        d->property("contentsItems").toInt()!=4||d->findChild<QLabel*>("property_allocated")->text()!="Unavailable")return 619;
     d->close();

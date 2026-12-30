@@ -224,6 +224,25 @@ public:
         setField("contentsStatus",text);setProperty("contentsState",!done?"scanning":complete?"complete":"incomplete");
         setProperty("contentsApparent",bytes);setProperty("contentsItems",items);
     }
+    void mtpContentsFailed(const QJsonObject&last,const QString&message){
+        if(closed||!virtualItem()||!folderItem())return;
+        // Only a previously validated, nonempty observation is retained.
+        // It is historical metadata, not a current or completed tree scan.
+        const auto items=last["items"].toInteger(),unknown=last["unknown"].toInteger(),skipped=last["skipped"].toInteger();
+        if(last.isEmpty()||(!items&&!unknown&&!skipped&&!last["limited"].toBool())){
+            contentsUnavailable(message);return;
+        }
+        const auto bytes=last["apparent"].toString();
+        setField("size",QStringLiteral("Known before failure: %1").arg(sizeText(bytes)));
+        setField("allocated","Unavailable");
+        auto text=QStringLiteral("%1 items").arg(QLocale().toString(items));
+        if(unknown)text+=QStringLiteral(" · %1 unknown sizes").arg(QLocale().toString(unknown));
+        if(skipped)text+=QStringLiteral(" · %1 skipped or unreadable").arg(QLocale().toString(skipped));
+        if(last["limited"].toBool())text+=QStringLiteral(" · scan limit reached");
+        text+=QStringLiteral(" · ")+(message.isEmpty()?QStringLiteral("Device contents calculation failed"):message);
+        setField("contentsStatus",text);setProperty("contentsState","error");
+        setProperty("contentsApparent",bytes);setProperty("contentsAllocated",QVariant());setProperty("contentsItems",items);
+    }
     void virtualContentsUnavailable(const QString&message){
         if(!closed&&virtualItem()&&folderItem())contentsUnavailable(message);
     }
