@@ -3065,7 +3065,18 @@ class Window:public QMainWindow{
      const auto full=entry["path"].toString();const QFileInfo file(full);const bool dir=entry["dir"].toBool();auto*i=new SearchResultItem(full,results);i->setData(Qt::UserRole,dir);auto parent=QDir(base).relativeFilePath(file.absolutePath());i->setData(Qt::UserRole+1,parent=="."?QStringLiteral("Current folder"):parent);i->setData(Qt::UserRole+2,file.fileName());i->setToolTip(full);
     }
     results->setUpdatesEnabled(true);if(results->count())results->setCurrentRow(0);
-    label->setText(QString("%1 results · %2 entries searched%3%4").arg(results->count()).arg(o["scanned"].toInteger()).arg(o["truncated"].toBool()?" (limit reached)":"").arg(o["errors"].toInt()?QString(" · %1 skipped").arg(o["errors"].toInt()):QString()));
+    if(o["query_limited"].toBool()){label->setText("Query exceeds 128 characters");continue;}
+    const auto matched=o["matched"].toInteger();
+    const bool incomplete=o["incomplete"].toBool();
+    const auto count=QString("%1%2").arg(incomplete?QStringLiteral("≥"):QString()).arg(matched);
+    QString status=o["results_limited"].toBool()?QString("Showing %1 of %2 matches").arg(results->count()).arg(count)
+      :QString("%1 matches").arg(count);
+    status+=QString(" · %1 entries searched").arg(o["scanned"].toInteger());
+    if(const auto depth=o["depth_skipped"].toInteger())status+=QString(" · %1 depth-limited folders").arg(depth);
+    if(o["ranking_limited"].toBool())status+=" · ranking budget reached";
+    if(const auto errors=o["read_errors"].toInteger())status+=QString(" · %1 read errors").arg(errors);
+    if(const auto names=o["name_errors"].toInteger())status+=QString(" · %1 non-UTF-8 paths").arg(names);
+    label->setText(status);
    }
   });
   connect(p,&QProcess::errorOccurred,d,[=](QProcess::ProcessError e){
@@ -8056,9 +8067,15 @@ if(app.arguments().contains("--search-delivery-test"))QTimer::singleShot(600,&w,
     *phase=2;q->setText("unlikely-never-match");delay->stop();
    }else if(*phase==2){
     if(results->count()||label->text()!=QStringLiteral("Searching…")){app.exit(87);return;}
-    *phase=3;
+    *phase=3;q->setText("capmatch-*.log");
+   }else if(*phase==3){
+    // Normal debounce and the actual bounded core session deliver the 501
+    // match query. Ignore its empty-query cancellation receipt as before.
+    if(label->text()==QStringLiteral("Searching…"))return;
+    if(results->count()!=500||!label->text().startsWith("Showing 500 of 501 matches · ")){app.exit(89);return;}
+    *phase=4;
     QPointer<QProcess> worker=p;
-    QObject::connect(p,&QObject::destroyed,&w,[&]{fprintf(stderr,"SEARCH_DELIVERY ignored cancel receipts, displayed real results, asynchronously reaped worker\n");app.exit(0);});
+    QObject::connect(p,&QObject::destroyed,&w,[&]{fprintf(stderr,"SEARCH_DELIVERY ignored cancel receipts, displayed real results and exact top-500 limit, asynchronously reaped worker\n");app.exit(0);});
     d->close();
     // The native process object must survive dialog close and remain
     // Window-owned until its asynchronous terminal callback.
