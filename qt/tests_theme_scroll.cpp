@@ -96,6 +96,76 @@ static void verifyEffectiveThemeRevision(QApplication& app,const QTemporaryDir& 
  settle(250);CHECK(seen.size()==count); // No queued delivery to a destroyed controller.
  qInfo("SMALLTHINGZ_QT_EFFECTIVE_THEME_REVISION_PASS");
 }
+// Late subscribers use the same effective revision without an initial callback
+// or a second watcher. Deletion/replacement during dispatch must be safe.
+static void verifyLateRevisionObservers(QApplication& app) {
+ const auto originalPalette=app.palette();const auto originalFont=app.font();
+ const auto originalName=QIcon::themeName();
+ smallthingz::DesktopThemeOptions options;options.stylePolicy=smallthingz::DesktopStylePolicy::Native;
+ auto ui=std::make_unique<smallthingz::DesktopUi>(app,options);
+ auto setColor=[&](QColor c){auto p=app.palette();p.setColor(QPalette::Window,c);app.setPalette(p);};
+ setColor(QColor(43,56,69));settle(250);CHECK(ui->themeRevision()==0);
+ QObject ownerA,ownerB,ownerLater;
+ QPointer<QObject> ownerC=new QObject,retiredBefore=new QObject;
+ QList<smallthingz::EffectiveThemeRevision> a,b;
+ int oldB=0,c=0,retired=0;
+ bool replace=true;
+ ui->observeRevision(ownerA,[&](auto change){
+  a.append(change);
+  if(replace){
+   replace=false;
+   // Old B was in the revision's snapshot but is no longer current.
+   ui->observeRevision(ownerB,[&](auto revision){b.append(revision);});
+   delete ownerC.data();
+  }
+ });
+ ui->observeRevision(ownerB,[&](auto){++oldB;});
+ ui->observeRevision(*ownerC,[&](auto){++c;});
+ ui->observeRevision(*retiredBefore,[&](auto){++retired;});
+ settle(250);CHECK(a.isEmpty()&&oldB==0&&c==0&&retired==0&&ui->themeRevision()==0);
+ setColor(QColor(74,86,98));setColor(QColor(75,87,99));
+ delete retiredBefore.data();
+ waitRevision(a,1);
+ CHECK(a.last().revision==1&&a.last().paletteChanged&&!a.last().fontChanged&&!a.last().iconsChanged);
+ CHECK(b.isEmpty()&&oldB==0&&c==0&&retired==0&&ownerC.isNull()&&retiredBefore.isNull());
+ app.setPalette(app.palette());settle(250);CHECK(a.size()==1&&b.isEmpty());
+ setColor(QColor(100,111,122));waitRevision(a,2);
+ CHECK(b.size()==1&&b.last().revision==a.last().revision&&b.last().paletteChanged);
+ auto font=originalFont;font.setPointSizeF(qMax(8.0,font.pointSizeF())+1.0);
+ app.setFont(font);waitRevision(a,3);
+ CHECK(b.size()==2&&b.last().revision==a.last().revision&&b.last().fontChanged);
+ QIcon::setThemeName(QStringLiteral("smallthingz-late-observer-fixture"));
+ ui->observeIconThemeChange();ui->observeIconThemeChange();waitRevision(a,4);
+ CHECK(b.size()==3&&b.last().revision==a.last().revision&&b.last().iconsChanged);
+ // Last observer removed: no tracking or notification from idle changes.
+ ui->observeRevision(ownerA,{});ui->observeRevision(ownerB,{});
+ const auto last=ui->themeRevision();
+ setColor(QColor(121,132,143));app.setFont(originalFont);
+ ui->observeIconThemeChange();settle(350);
+ CHECK(a.size()==4&&b.size()==3&&ui->themeRevision()==last);
+ bool delivered=false;int later=0;
+ ui->observeRevision(ownerLater,[&](auto change){
+  CHECK(change.revision==last+1&&change.paletteChanged);delivered=true;
+  ui.reset(); // queued dispatch must not access the destroyed controller
+ });
+ ui->observeRevision(ownerB,[&](auto){++later;});
+ settle(250);CHECK(!delivered&&later==0);
+ setColor(QColor(144,155,166));settle(400);
+ CHECK(delivered&&!ui&&later==0);
+ // Construction-time policy callback precedes late observers and may retire
+ // one itself. Existing option callback semantics remain zero-initial.
+ int legacy=0,late=0;QPointer<QObject> legacyVictim=new QObject;
+ options.onRevision=[&](auto){++legacy;if(legacyVictim)delete legacyVictim.data();};
+ ui=std::make_unique<smallthingz::DesktopUi>(app,options);
+ ui->observeRevision(*legacyVictim,[&](auto){++late;});
+ settle(250);CHECK(legacy==0&&late==0);
+ setColor(QColor(167,178,189));settle(400);
+ CHECK(legacy==1&&late==0&&legacyVictim.isNull());
+ ui.reset();
+ app.setPalette(originalPalette);app.setFont(originalFont);QIcon::setThemeName(originalName);
+ settle(250);CHECK(legacy==1&&late==0);
+ qInfo("SMALLTHINGZ_QT_LATE_THEME_OBSERVERS_PASS");
+}
 // A forced app appearance must keep configured Breeze icons readable even
 // when the native platform (rather than the KDE fallback) owns System colors.
 static void verifyExplicitModeIconContrast(QApplication& app,const QTemporaryDir& fixture){
@@ -264,9 +334,11 @@ int main(int argc,char **argv) {
  QApplication app(argc,argv);
  app.setStyle("Fusion");
  if(app.arguments().contains("--explicit-mode-icons-only")){verifyExplicitModeIconContrast(app,fixture);return 0;}
+ if(app.arguments().contains("--late-theme-observers-only")){verifyLateRevisionObservers(app);return 0;}
  verifyTooltipProvider(app);
  if(app.arguments().contains("--tooltip-provider-only"))return 0;
  verifyEffectiveThemeRevision(app,fixture);
+ verifyLateRevisionObservers(app);
  verifyExplicitModeIconContrast(app,fixture);
  smallthingz::DesktopThemeOptions options;
  options.refreshedPopupNames={QStringLiteral("frostPopup")};

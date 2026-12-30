@@ -66,6 +66,15 @@ the UI thread; keep it lightweight and avoid a second palette or filesystem
 watcher. The controller cancels queued notifications on destruction. Without an
 observer, no revision history is needed and the existing behavior is unchanged.
 
+Widgets constructed after DesktopUi can use
+`ui.observeRevision(owner, callback)` for the same coalesced effective state.
+Registration is UI-thread only, has no initial delivery, and replaces the one
+callback for that owner. Passing an empty callback unregisters it; destroying
+the owner automatically retires it. If a callback replaces another subscription
+during dispatch, that replacement starts with the next revision. Late
+observation starts lazily and stops when the last late owner leaves (unless
+the construction-time option is active); no new watcher or polling timer.
+
 System configuration changes and Qt platform theme/palette/font events are
 observed automatically. A direct static `QIcon::setThemeName`, `setThemeSearchPaths`
 or fallback setter does not promise a platform ThemeChange notification. After

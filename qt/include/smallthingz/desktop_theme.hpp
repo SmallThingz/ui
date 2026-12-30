@@ -84,18 +84,63 @@ class DesktopTheme final : public QObject {
  std::optional<EffectiveTheme> observedTheme;
  quint64 revision=0;
  bool revisionQueued=false;
+ struct RevisionObserver {
+  QObject* owner;
+  QPointer<QObject> lifetime;
+  quint64 serial;
+  std::function<void(EffectiveThemeRevision)> callback;
+  QMetaObject::Connection retirement;
+ };
+ QList<RevisionObserver> observers;
+ quint64 observerSerial=0;
+ QMetaObject::Connection revisionFontConnection;
+ void startRevisionObservation(){
+  if(observedTheme)return;
+  observedTheme=EffectiveTheme::current();
+  revisionFontConnection=QObject::connect(qApp,&QGuiApplication::fontChanged,this,[this]{
+   if(!styleRefreshing)debounce->start(100);
+  });
+ }
+ auto findObserver(QObject* owner){
+  return std::find_if(observers.begin(),observers.end(),[owner](const auto& entry){return entry.owner==owner;});
+ }
+ void removeObserver(QObject* owner){
+  auto entry=findObserver(owner);
+  if(entry==observers.end())return;
+  // Retire storage before destroying a closure that may own other QObjects.
+  auto retired=std::move(entry->callback);
+  QObject::disconnect(entry->retirement);
+  observers.erase(entry);
+  if(observers.isEmpty()&&!options.onRevision){
+   QObject::disconnect(revisionFontConnection);revisionFontConnection={};
+   observedTheme.reset();
+  }
+ }
  void scheduleRevision(){
   if(!observedTheme||revisionQueued)return;
   revisionQueued=true;
   QTimer::singleShot(0,this,[this]{
    revisionQueued=false;
+   if(!observedTheme)return; // The last late owner may have retired.
    const auto current=EffectiveTheme::current();
    EffectiveThemeRevision change{revision+1,current.palette!=observedTheme->palette,
     !current.sameIcons(*observedTheme),current.font!=observedTheme->font};
    if(!change.paletteChanged&&!change.iconsChanged&&!change.fontChanged)return;
    observedTheme=current;revision=change.revision;
-   // Copy before dispatch: consumer code may synchronously destroy its owner.
-   auto callback=options.onRevision;callback(change);
+   // Snapshot identities before dispatch. Each callback can destroy itself,
+   // another owner, replace another subscription, or destroy DesktopUi.
+   QList<QPair<QObject*,quint64>> targets;
+   for(const auto& entry:std::as_const(observers))targets.append({entry.owner,entry.serial});
+   const QPointer<DesktopTheme> live(this);
+   auto callback=options.onRevision;
+   if(callback)callback(change);
+   if(!live)return;
+   for(const auto& target:std::as_const(targets)){
+    const auto entry=findObserver(target.first);
+    if(entry==observers.end()||entry->serial!=target.second||!entry->lifetime)continue;
+    auto callback=entry->callback;callback(change);
+    if(!live)return;
+   }
   });
  }
  bool applying=false,ownedPalette=false,styleTracked=false,styleQueued=false,styleRefreshing=false,paletteFallback=false,iconOverride=false,applyingIcons=false;
@@ -262,6 +307,23 @@ public:
  }
  ThemeMode themeMode()const{return mode;}
  quint64 themeRevision()const{return revision;}
+ // Late widget owners share the existing coalesced effective revision.
+ // One callback per owner, empty callback unregisters, no initial delivery.
+ // UI-thread only; a replacement during dispatch starts with the next revision.
+ void observeRevision(QObject& owner,std::function<void(EffectiveThemeRevision)> callback){
+  Q_ASSERT(owner.thread()==thread());
+  if(!callback){removeObserver(&owner);return;}
+  startRevisionObservation();
+  auto entry=findObserver(&owner);
+  if(entry!=observers.end()){
+   auto retired=std::move(entry->callback);
+   entry->serial=++observerSerial;
+   entry->callback=std::move(callback);
+   return;
+  }
+  const auto retirement=QObject::connect(&owner,&QObject::destroyed,this,[this,key=&owner]{removeObserver(key);});
+  observers.append({&owner,QPointer<QObject>(&owner),++observerSerial,std::move(callback),retirement});
+ }
  void refreshTooltips(){
   if(!kdeFallbackOnly()){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);return;}
   if(effectiveKdeFallback){
@@ -302,12 +364,13 @@ public:
 #endif
   qApp->installEventFilter(this);
   apply();
-  if(options.onRevision){
-   observedTheme=EffectiveTheme::current();
-   QObject::connect(qApp,&QGuiApplication::fontChanged,this,[this]{
-    if(!styleRefreshing)debounce->start(100);
-   });
-  }
+  if(options.onRevision)startRevisionObservation();
+ }
+ ~DesktopTheme()override{
+  // Observer closure destruction may retire other owners. Disconnect before
+  // member teardown, rather than relying on QObject's later base destructor.
+  for(const auto& entry:std::as_const(observers))QObject::disconnect(entry.retirement);
+  QObject::disconnect(revisionFontConnection);
  }
 };
 

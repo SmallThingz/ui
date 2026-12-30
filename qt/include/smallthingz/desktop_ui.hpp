@@ -25,6 +25,10 @@ public:
  void setThemeMode(ThemeMode mode){theme_->setThemeMode(mode);}
  ThemeMode themeMode()const{return theme_->themeMode();}
  quint64 themeRevision()const{return theme_->themeRevision();}
+ // Owner-scoped late registration; same effective revision as options.onRevision.
+ void observeRevision(QObject& owner,std::function<void(EffectiveThemeRevision)> callback){
+  theme_->observeRevision(owner,std::move(callback));
+ }
  void observeIconThemeChange(){theme_->observeIconThemeChange();}
  // After intentionally installing an application stylesheet, refresh the
  // same stored resolver once. Live palette/font changes are managed here.
