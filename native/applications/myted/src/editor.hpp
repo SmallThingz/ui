@@ -1413,6 +1413,9 @@ public:
             return count;
         auto &result = response.output;
         result.replace(QChar::LineSeparator, '\n').replace(QChar::ParagraphSeparator, '\n');
+        // An identical normalized result is not an edit: preserve the
+        // document, all carets, history and modified state.
+        if(result==text)return count;
         clearCursors();
         auto c = textCursor();
         int pos = c.position();

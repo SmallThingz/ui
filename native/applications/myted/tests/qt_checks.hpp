@@ -200,6 +200,72 @@ public:
         return true;
     }
 
+    bool replaceAllIdenticalSmoke(){
+        QTemporaryDir directory;
+        if(!directory.isValid())return false;
+        resize(800,500);show();QApplication::processEvents();
+        for(const int rows:{2,5000}){
+            const QString original=(QString("cat ")+QString("f").repeated(rows==2?4:64)+"\n").repeated(rows);
+            const auto path=directory.filePath(QString("identity-%1.txt").arg(rows));
+            // Actual CRLF backing input, normalized by the normal open path.
+            QByteArray backing=original.toUtf8();backing.replace("\n","\r\n");
+            {QFile f(path);if(!f.open(QIODevice::WriteOnly)||f.write(backing)!=backing.size())return false;}
+            if(!openPath(path))return false;
+            auto *editor=current().editor;editor->highlight->overrideLanguage="Plain Text";
+            if(editor->toPlainText()!=original||editor->document()->isModified())return false;
+            int modified=0,changed=0,selected=0;
+            auto a=connect(editor,&QPlainTextEdit::modificationChanged,this,[&](bool){++modified;});
+            auto b=connect(editor,&QPlainTextEdit::textChanged,this,[&]{++changed;});
+            auto c=connect(editor,&QPlainTextEdit::selectionChanged,this,[&]{++selected;});
+            auto disconnect=qScopeGuard([&]{QObject::disconnect(a);QObject::disconnect(b);QObject::disconnect(c);});
+            const auto identities=[&](bool dirty){
+                editor->selectMatches({{0,3},{4,5}});
+                auto *doc=editor->document();
+                const auto before=editor->toPlainText();
+                const auto history=editor->historyJson();
+                const auto title=windowTitle();const auto tab=tabs->tabText(stack->currentIndex());
+                const auto extras=editor->extra;
+                if(extras.size()!=1)return false;
+                const auto caret=editor->textCursor();
+                modified=changed=selected=0;
+                const auto check=[&](Search search,const QString &replacement,bool captures,const char *step){
+                    const int n=editor->replaceAll(search,replacement,captures);
+                    const auto now=editor->textCursor();
+                    const bool ok=n==rows&&editor->document()==doc&&editor->toPlainText()==before&&
+                        editor->historyJson()==history&&editor->document()->isModified()==dirty&&
+                        windowTitle()==title&&tabs->tabText(stack->currentIndex())==tab&&
+                        now.anchor()==caret.anchor()&&now.position()==caret.position()&&
+                        editor->extra.size()==extras.size()&&editor->extra.first().anchor==extras.first().anchor&&
+                        editor->extra.first().pos==extras.first().pos&&!modified&&!changed&&!selected;
+                    if(!ok)fprintf(stderr,"REPLACE_ALL_IDENTITY FAIL rows=%d dirty=%d step=%s count=%d pointer_same=%d dirty_now=%d modified=%d changed=%d selected=%d\n",
+                        rows,dirty,step,n,editor->document()==doc,editor->document()->isModified(),modified,changed,selected);
+                    return ok;
+                };
+                return check(Search("cat",false),"cat",false,"literal")&&
+                    check(Search("(cat)"),"$1",true,"capture")&&
+                    check(Search("(?=cat)"),QString(),true,"zero width")&&
+                    check(Search("\n",false),QString(QChar(QChar::ParagraphSeparator)),false,"normalized CRLF backing newline");
+            };
+            if(!identities(false))return false;
+            editor->selectMatches({{int(original.size()),int(original.size())}});
+            editor->insertAll("!");
+            const QString dirtyOriginal=original+"!";
+            if(editor->toPlainText()!=dirtyOriginal||!editor->document()->isModified()||!identities(true))return false;
+            modified=changed=selected=0;
+            QString expected=dirtyOriginal;expected.replace("cat","fox");
+            if(editor->replaceAll(Search("cat",false),"fox",false)!=rows||editor->toPlainText()!=expected||
+                !editor->document()->isModified()||!changed)return false;
+            editor->undo();
+            if(editor->toPlainText()!=dirtyOriginal||!editor->document()->isModified())return false;
+            editor->redo();
+            if(editor->toPlainText()!=expected||!editor->document()->isModified()||!save())return false;
+            QByteArray expectedBytes=expected.toUtf8();expectedBytes.replace("\n","\r\n");
+            QFile saved(path);if(!saved.open(QIODevice::ReadOnly)||saved.readAll()!=expectedBytes||editor->document()->isModified())return false;
+        }
+        fprintf(stderr,"REPLACE_ALL_IDENTITY PASS small/large clean/dirty literal/capture/zero-width/normalized CRLF, unchanged document/carets/history/signals and actual edit undo/redo/save\n");
+        return true;
+    }
+
     bool wholeDocumentModifiedSignalSmoke(){
         QTemporaryDir directory;
         if(!directory.isValid())return false;
@@ -4021,6 +4087,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         return 0;
     }
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_TEXT_PAYLOAD_SMOKE"))return QtChecks().nativeTextPayloadSmoke()?0:168;
+    if(qEnvironmentVariableIsSet("MYTED_REPLACE_ALL_IDENTITY_SMOKE"))return QtChecks().replaceAllIdenticalSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_DOCUMENT_SWAP_MODIFIED_SMOKE"))return QtChecks().wholeDocumentModifiedSignalSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PHYSICAL_DELETE_SMOKE"))return QtChecks().physicalDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_DELETE_SMOKE"))return QtChecks().nativeDeleteSmoke()?0:168;
