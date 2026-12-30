@@ -102,6 +102,34 @@ constexpr int maxRows = 256;
 constexpr int maxPasteBytes = 64 * 1024;
 constexpr QRgb background = 0xff000000;
 
+// These strings are private scratch, never returned or retained by the
+// painter. QString::clear() releases its storage; resetting the size of
+// the unique buffer keeps the preceding run's capacity for the next run.
+#ifdef MYTERM_QA_FIXTURES
+struct PaintScratchProbe {
+    bool referenceClear=false;
+    size_t resets=0,retained=0,released=0,changed=0;
+};
+PaintScratchProbe *paintScratchProbe=nullptr;
+#endif
+void resetPaintScratch(QString &text) {
+#ifdef MYTERM_QA_FIXTURES
+    if(auto *probe=paintScratchProbe) {
+        const auto capacity=text.capacity();
+        const auto pointer=reinterpret_cast<quintptr>(text.constData());
+        if(probe->referenceClear)text.clear();else text.resize(0);
+        ++probe->resets;
+        if(capacity>0) {
+            if(!text.capacity())++probe->released;
+            else if(text.capacity()==capacity&&reinterpret_cast<quintptr>(text.constData())==pointer)++probe->retained;
+            else ++probe->changed;
+        }
+        return;
+    }
+#endif
+    text.resize(0);
+}
+
 
 std::array<uint64_t,2> clipboardSerial{};
 void setClipboardText(QClipboard::Mode mode,QString text,uint64_t serial){
@@ -415,6 +443,7 @@ public:
         snapshotDirty_=false;
         graphemes_.reset();livePreview_=false;
         std::vector<MytermCell>().swap(cells_);fontSet_.reset();
+        run_.clear();glyph_.clear();
         attachmentStore_.close();
         if(contextMenu_)contextMenu_->close();
     }
@@ -514,6 +543,7 @@ public:
             finishMouseGesture();selectionScrollTimer_.stop();hideScrollThumb();
             // Keep logical selection and PTY state. Only release GUI data.
             std::vector<MytermCell>().swap(cells_);graphemes_.reset();fontSet_.reset();
+            run_.clear();glyph_.clear();
             pruneFontSets();imageRevision_=0;snapshotDirty_=true;
             if(session_)requestRenderRelease();
         }else if(isVisible()){
@@ -647,7 +677,7 @@ public:
                 if(drawCellGlyph(painter,glyphGrid,cell,x,int(row)*ch,span*cw,ch,rgb(fg))){++col;continue;}
                 painter.setPen(rgb(fg));
                 painter.setFont(font->styles[(style&MYTERM_BOLD?1:0)|(style&MYTERM_ITALIC?2:0)]);
-                text.clear();
+                resetPaintScratch(text);
                 if(asciiCell(cell)){
                     do{appendCell(text,cells[col]);++col;}while(col<meta.cols&&asciiCell(cells[col])&&cells[col].fg==fg&&(cells[col].flags&(MYTERM_BOLD|MYTERM_ITALIC))==style);
                 }else{
@@ -1459,6 +1489,86 @@ public:
         fprintf(stderr,"MyTerm stationary OSC12/112 explicit color, black, reset and local paint parity PASS\n");
         return true;
     }
+    bool verifyTextScratchReuse(){
+        if(!fontSet_||!ready()||!isVisible())return false;
+        const auto savedMeta=meta_;
+        auto savedCells=std::move(cells_);
+        const auto savedSelection=selection_;
+        meta_={};meta_.cols=48;meta_.rows=8;meta_.cursor_shape=MYTERM_CURSOR_BLOCK;meta_.cursor_col=20;meta_.cursor_row=3;
+        cells_.assign(size_t(meta_.cols)*meta_.rows,MytermCell{0,0xd5d5d5,0,MYTERM_DEFAULT_BG,{}});
+        // Mixed ASCII runs, ligature candidates, colored styles, spaces,
+        // BMP + supplementary characters and a combining cluster, wide
+        // tails, selected text and an actual block cursor.
+        const QString ascii=QStringLiteral("ffi => != test  ");
+        for(uint32_t row=0;row<meta_.rows;++row){
+            for(uint32_t col=0;col<48;++col){
+                const uint32_t style=col<18?0:col<32?MYTERM_BOLD|MYTERM_ITALIC:MYTERM_UNDERLINE|MYTERM_STRIKE;
+                cells_[size_t(row)*meta_.cols+col]={ascii.at(col%ascii.size()).unicode(),col<18?0x80d090u:0xeedd99u,0,
+                    style|MYTERM_DEFAULT_BG,{}};
+            }
+        }
+        const auto put=[&](uint32_t row,uint32_t col,MytermCell cell){cells_[size_t(row)*meta_.cols+col]=cell;};
+        put(1,13,{0x754c,0xfafafa,0x112233,MYTERM_WIDE,{}});
+        put(1,14,{0,0xfafafa,0x112233,MYTERM_SPACER,{}});
+        put(3,20,{0x1f642,0xfafafa,0,MYTERM_WIDE|MYTERM_DEFAULT_BG,{}});
+        put(3,21,{0,0xfafafa,0,MYTERM_SPACER|MYTERM_DEFAULT_BG,{}});
+        put(4,11,{uint32_t('e'),0xfafafa,0,MYTERM_DEFAULT_BG,{0x301,0x327}});
+        MytermSelection selection{};selection.active=1;selection.anchor=9;selection.end=48+15;
+        setSelectionFixture(selection);
+        const QRect grid(0,0,int(meta_.cols)*cellWidth_,int(meta_.rows)*cellHeight_);
+        const auto cellRect=[&](int col,int row){return QRect(col*cellWidth_,row*cellHeight_,cellWidth_,cellHeight_);};
+        QRegion dirty(cellRect(6,0));dirty+=cellRect(14,1);dirty+=cellRect(20,3);dirty+=cellRect(11,4);
+        const QRect tile(0,0,std::max(1,grid.width()*3/4),std::max(1,grid.height()*3/4));
+        QImage oldFull(grid.size(),QImage::Format_ARGB32_Premultiplied),oldPartial(grid.size(),QImage::Format_ARGB32_Premultiplied),
+            oldPreview(tile.size(),QImage::Format_ARGB32_Premultiplied);
+        QImage full(grid.size(),QImage::Format_ARGB32_Premultiplied),partial(grid.size(),QImage::Format_ARGB32_Premultiplied),
+            preview(tile.size(),QImage::Format_ARGB32_Premultiplied);
+        QString previewText;
+        GraphemeViewport previewStore;
+        const auto paint=[&](QImage &all,QImage &part,QImage &mini){
+            all.fill(Qt::black);
+            {QPainter p(&all);paintContents(p,QRegion(grid));}
+            part=all.copy();
+            {QPainter p(&part);p.setClipRegion(dirty);p.fillRect(grid,QColor(250,0,255));paintContents(p,dirty);}
+            mini.fill(Qt::black);
+            QPainter p(&mini);
+            return paintPreviewCells(p,tile,meta_,cells_,previewStore,previewText,fontSet_,false);
+        };
+        PaintScratchProbe old{true};
+        bool ok=true;
+        run_.clear();glyph_.clear();previewText.clear();
+        {
+            QScopedValueRollback<PaintScratchProbe*> probe(paintScratchProbe,&old);
+            ok=paint(oldFull,oldPartial,oldPreview);
+            old={true};
+            for(int i=0;i<8&&ok;++i)ok=paint(full,partial,preview)&&full==oldFull&&partial==oldPartial&&preview==oldPreview;
+        }
+        PaintScratchProbe reused{};
+        run_.clear();glyph_.clear();previewText.clear();
+        {
+            QScopedValueRollback<PaintScratchProbe*> probe(paintScratchProbe,&reused);
+            ok=ok&&paint(full,partial,preview);
+            reused={};
+            for(int i=0;i<8&&ok;++i)ok=paint(full,partial,preview)&&full==oldFull&&partial==oldPartial&&preview==oldPreview;
+        }
+        ok=ok&&old.resets>0&&old.released==old.resets&&!old.retained&&!old.changed
+            &&reused.resets==old.resets&&reused.retained==reused.resets&&!reused.released&&!reused.changed
+            &&run_.capacity()>0&&glyph_.capacity()>0&&previewText.capacity()>0;
+        meta_=savedMeta;cells_=std::move(savedCells);setSelectionFixture(savedSelection);
+        // Reclaim the new bounded scratch when its existing visual owner
+        // is hidden, suspended or retired. This is the final fixture.
+        run_.append(u'x');glyph_.append(u'x');setVisualSuspended(true);
+        ok=ok&&!run_.capacity()&&!glyph_.capacity();
+        setVisualSuspended(false);
+        run_.append(u'x');glyph_.append(u'x');hide();
+        ok=ok&&!run_.capacity()&&!glyph_.capacity();
+        show();
+        run_.append(u'x');glyph_.append(u'x');retire();
+        ok=ok&&!run_.capacity()&&!glyph_.capacity();
+        fprintf(stderr,"MYTERM_TEXT_SCRATCH_REUSE old=%zu released=%zu retained=%zu new=%zu released=%zu retained=%zu pixel_unicode_cursor_damage_preview_and_release=%d\n",
+            old.resets,old.released,old.retained,reused.resets,reused.released,reused.retained,int(ok));
+        return ok;
+    }
     bool verifyDamagePainting() {
         const auto savedMeta=meta_;
         auto savedCells=std::move(cells_);
@@ -2072,7 +2182,7 @@ protected:
                 painter.setFont(fontSet_->styles[(style & MYTERM_BOLD ? 1 : 0) | (style & MYTERM_ITALIC ? 2 : 0)]);
                 if (asciiCell(cell)) {
                     const uint32_t start = col;
-                    run_.clear();
+                    resetPaintScratch(run_);
                     do {
                         run_.append(QChar(static_cast<ushort>(cells_[rowStart + col].ch)));
                         ++col;
@@ -2086,7 +2196,7 @@ protected:
                     drawDecorations(painter, style, color, x, y,
                                     static_cast<int>(col - start) * cellWidth_);
                 } else {
-                    glyph_.clear();
+                    resetPaintScratch(glyph_);
                     appendCell(glyph_, cell,graphemes_.store,index);
                     painter.save();
                     painter.setClipRect(QRect(x, y, span * cellWidth_, cellHeight_), Qt::IntersectClip);
@@ -2166,6 +2276,7 @@ protected:
         if(session_)myterm_set_render_interest(session_.get(),!retired_&&!visualSuspended_&&livePreview_);
         // Hidden tabs retain only the Rust model, not a duplicate visual grid.
         std::vector<MytermCell>().swap(cells_);
+        run_.clear();glyph_.clear();
         graphemes_.reset();
         meta_ = {};exitFooterRetry_.clear();
         if(!retired_&&!visualSuspended_)clearSelection();
@@ -5631,6 +5742,7 @@ int main(int argc, char **argv) {
     }
     if(damageTesting) {
         auto *view=window.activeView();if(!view||!view->ready())return 1;
+        if(qEnvironmentVariable("MYTERM_TEST_TEXT_SCRATCH_ONLY")=="1")return view->verifyTextScratchReuse()?0:1;
         if(qEnvironmentVariable("MYTERM_TEST_CURSOR_COLOR_ONLY")=="1")return view->verifyCursorColor()?0:1;
         return view->verifyBrailleGrid()&&view->verifyBlockGrid()&&view->verifyBlockPreview()&&view->verifyDamagePainting()&&view->verifyGraphemeOverflow()&&view->verifyStaticImageDamage()&&view->verifyCursorColor()?0:1;
     }
