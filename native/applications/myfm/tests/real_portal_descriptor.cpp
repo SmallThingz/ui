@@ -61,7 +61,9 @@ int main(int argc,char**argv){
     for(int round=0;round<2;++round){
         start(urls);
         if(baseline){
-            need(!allowed&&!lease&&error=="File sharing could not register the complete selection","actual baseline registration rejection");
+            need(!allowed&&!lease&&error.startsWith("File sharing could not register the complete selection (AddFiles, 0/17 acknowledged): ")&&
+                 error.contains(" [org.freedesktop."),"actual baseline registration rejection with observed stage and portal error name");
+            fprintf(stderr,"BASELINE_REAL_PORTAL_ERROR %s\n",qPrintable(error));
             printf("BASELINE_REAL_PORTAL_REJECTED round=%d\n",round+1);fflush(stdout);continue;
         }
         need(allowed&&lease&&!lease->key.isEmpty()&&lease->bus.baseService()!=target.baseService(),"complete first/repeat actual admission");

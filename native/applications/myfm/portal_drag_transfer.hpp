@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QDeadlineTimer>
 #include <QDBusConnection>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -31,6 +32,60 @@ inline constexpr qsizetype maxFiles=256;
 inline constexpr qsizetype batchSize=16;
 inline constexpr int budgetMs=900;
 inline constexpr int callMs=250;
+
+// A D-Bus error name is protocol metadata. Never expose arbitrary
+// service messages: they may include a private path or transfer key.
+// Keep only a bounded protocol name and exact known path-free reasons.
+inline QString portalErrorName(const QDBusError&error){
+    const auto name=error.name();
+    // Qt's standard D-Bus names and the document portal's exact
+    // public error namespace. Unknown names can contain arbitrary data.
+    if(error.type()!=QDBusError::Other&&error.type()!=QDBusError::NoError&&
+       name==QDBusError::errorString(error.type()))return name;
+    for(const auto safe:{"org.freedesktop.DBus.Error.NameHasNoOwner",
+                         "org.freedesktop.portal.Error.Cancelled","org.freedesktop.portal.Error.Exists",
+                         "org.freedesktop.portal.Error.Failed","org.freedesktop.portal.Error.InvalidArgument",
+                         "org.freedesktop.portal.Error.NotAllowed","org.freedesktop.portal.Error.NotFound",
+                         "org.freedesktop.portal.Error.WindowDestroyed"})
+        if(name==QLatin1StringView(safe))return name;
+    return QStringLiteral("unrecognized D-Bus error");
+}
+inline QString portalErrorReason(const QDBusError&error){
+    // These exact service diagnostics are static, path-free strings.
+    const auto message=error.message();
+    for(const auto safe:{"Invalid fd passed","Invalid file descriptor","Invalid transfer",
+                         "Not allowed in sandbox","Invalid flags","Invalid filename passed","Invalid parent directory"})
+        if(message==QLatin1StringView(safe))return QString::fromLatin1(safe);
+    const auto name=portalErrorName(error);
+    if(name=="org.freedesktop.portal.Error.NotAllowed")return QStringLiteral("Access denied");
+    if(name=="org.freedesktop.portal.Error.InvalidArgument")return QStringLiteral("Request arguments rejected");
+    if(name=="org.freedesktop.portal.Error.Cancelled")return QStringLiteral("Service cancelled the request");
+    if(name=="org.freedesktop.portal.Error.NotFound")return QStringLiteral("Requested object not found");
+    if(name=="org.freedesktop.portal.Error.Exists")return QStringLiteral("Requested object already exists");
+    if(name=="org.freedesktop.portal.Error.WindowDestroyed")return QStringLiteral("Original window was destroyed");
+    if(name=="org.freedesktop.DBus.Error.NameHasNoOwner")return QStringLiteral("Service no longer has an owner");
+    switch(error.type()){
+        case QDBusError::AccessDenied:return QStringLiteral("Access denied");
+        case QDBusError::NoReply:
+        case QDBusError::Timeout:
+        case QDBusError::TimedOut:return QStringLiteral("No response before the request deadline");
+        case QDBusError::InvalidArgs:
+        case QDBusError::InvalidSignature:return QStringLiteral("Request arguments rejected");
+        case QDBusError::LimitsExceeded:return QStringLiteral("Service limit exceeded");
+        case QDBusError::ServiceUnknown:
+        case QDBusError::NoServer:return QStringLiteral("Service unavailable");
+        case QDBusError::Disconnected:return QStringLiteral("Connection closed");
+        case QDBusError::UnknownMethod:
+        case QDBusError::UnknownInterface:
+        case QDBusError::NotSupported:return QStringLiteral("Operation unsupported by service");
+        default:return QStringLiteral("Service returned an error");
+    }
+}
+inline QString portalFailure(const QString&summary,const QString&stage,
+                             qsizetype acknowledged,qsizetype total,const QDBusError&error){
+    return QStringLiteral("%1 (%2, %3/%4 acknowledged): %5 [%6]")
+        .arg(summary,stage).arg(acknowledged).arg(total).arg(portalErrorReason(error),portalErrorName(error));
+}
 
 // One named connection per admitted preparation. It is never reused by a
 // replacement gesture or a different portal owner. Portal 1.22 removes a
@@ -192,7 +247,8 @@ class Preparation final:public QObject {
         m.setArguments({QString::fromLatin1(service)});
         call(std::move(m),[this](QDBusPendingCallWatcher*w){
             QDBusPendingReply<QString> r=*w;
-            if(r.isError()||r.value()!=transfer->owner){finish({},"File sharing service changed; drag again");return;}
+            if(r.isError()){finish({},portalFailure("File sharing service changed; drag again","GetNameOwner",added,urls.size(),r.error()));return;}
+            if(r.value()!=transfer->owner){finish({},QStringLiteral("File sharing service owner changed (GetNameOwner, %1/%2 acknowledged); drag again").arg(added).arg(urls.size()));return;}
             if(!current()){finish({},"File sharing preparation expired");return;}
             transfer->files.clear();
             auto prepared=transfer;finish(std::move(prepared),{});
@@ -222,7 +278,7 @@ class Preparation final:public QObject {
         m.setArguments({transfer->key,QVariant::fromValue(batch),QVariantMap{}});
         call(std::move(m),[this,count](QDBusPendingCallWatcher*w){
             QDBusPendingReply<> r=*w;
-            if(r.isError()){finish({},"File sharing could not register the complete selection");return;}
+            if(r.isError()){finish({},portalFailure("File sharing could not register the complete selection","AddFiles",added,urls.size(),r.error()));return;}
             added+=count;nextBatch();
         });
     }
@@ -231,8 +287,9 @@ class Preparation final:public QObject {
         start.setArguments({QVariantMap{{"writable",false},{"autostop",false}}});
         call(std::move(start),[this](QDBusPendingCallWatcher*answer){
             QDBusPendingReply<QString> key=*answer;
-            if(key.isError()||key.value().isEmpty()||key.value().size()>4096||key.value().contains(QChar(0))){
-                finish({},"File sharing could not start a transfer");return;
+            if(key.isError()){finish({},portalFailure("File sharing could not start a transfer","StartTransfer",added,urls.size(),key.error()));return;}
+            if(key.value().isEmpty()||key.value().size()>4096||key.value().contains(QChar(0))){
+                finish({},QStringLiteral("File sharing returned an invalid transfer receipt (StartTransfer, %1/%2 acknowledged)").arg(added).arg(urls.size()));return;
             }
             transfer->key=key.value();nextBatch();
         });
@@ -261,7 +318,9 @@ class Preparation final:public QObject {
                 // absence. Qt may still independently request/activate
                 // portal integration if a raw URI drag is admitted.
                 const bool absent=r.isError()&&r.error().name()=="org.freedesktop.DBus.Error.NameHasNoOwner";
-                finish({},"File sharing service unavailable",true,absent);return;
+                const auto reason=r.isError()&&!absent?portalFailure("File sharing service unavailable","GetNameOwner",added,urls.size(),r.error())
+                    :QStringLiteral("File sharing service unavailable");
+                finish({},reason,true,absent);return;
             }
             transfer->owner=r.value();prepareDescriptors();
         });
