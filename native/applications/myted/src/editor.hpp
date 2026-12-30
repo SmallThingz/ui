@@ -245,6 +245,10 @@ class Editor : public QPlainTextEdit {
         fresh->setDocumentMargin(old->documentMargin());
         fresh->setUndoRedoEnabled(false);
         fresh->setPlainText(text);
+        // setPlainText marks a detached document modified. Attach it in
+        // the old document's state so the real subsequent clean→dirty
+        // transition reaches the editor's modificationChanged signal.
+        fresh->setModified(old->isModified());
         wordDrag.clear();
         highlight->setDocument(nullptr);
         setDocument(fresh);

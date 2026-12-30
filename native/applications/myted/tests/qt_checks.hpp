@@ -200,6 +200,96 @@ public:
         return true;
     }
 
+    bool wholeDocumentModifiedSignalSmoke(){
+        QTemporaryDir directory;
+        if(!directory.isValid())return false;
+        auto write=[](const QString &path,const QString &text){
+            QFile f(path);const auto bytes=text.toUtf8();
+            return f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size();
+        };
+        auto read=[](const QString &path){
+            QFile f(path);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+        };
+        auto check=[&](Editor *editor,const QString &text,bool dirty,const QList<bool> &events,
+                       const QList<bool> &expected,const char *step){
+            const auto index=stack->currentIndex();
+            const auto name=current().name;
+            const bool ok=current().editor==editor&&editor->toPlainText()==text&&
+                editor->document()->isModified()==dirty&&events==expected&&
+                windowTitle()==name+(dirty?" *":"")+" - MyTed"&&
+                tabs->tabText(index)==name+(dirty?"  *":"");
+            if(!ok)fprintf(stderr,"WHOLE_DOCUMENT_MODIFIED FAIL %s actual_dirty=%d expected_dirty=%d signals=%lld expected=%lld title=%s tab=%s\n",
+                step,editor->document()->isModified(),dirty,(long long)events.size(),
+                (long long)expected.size(),windowTitle().toUtf8().constData(),tabs->tabText(index).toUtf8().constData());
+            return ok;
+        };
+        resize(800,500);show();QApplication::processEvents();
+        const auto path=directory.filePath("combined-title.txt");
+        const QString original=QString("prefix\n")+
+            (QString("TGT ")+QString("f").repeated(2048)+"\n").repeated(160)+"suffix\n";
+        QString first=original;first.replace("TGT","z");
+        QString second=first;second.replace("z","y");
+        if(original.size()<=262144||!write(path,original)||!openPath(path))return false;
+        auto *editor=current().editor;editor->highlight->overrideLanguage="Plain Text";
+        QList<bool> events;
+        auto connection=connect(editor,&QPlainTextEdit::modificationChanged,this,[&](bool dirty){events.append(dirty);});
+        auto disconnectFirst=qScopeGuard([&]{QObject::disconnect(connection);});
+        auto select=[&](const QString &text,const QString &marker){
+            QList<Selection> ranges;
+            qsizetype at=0;
+            while((at=text.indexOf(marker,at))>=0){
+                ranges.append({int(at),int(at+marker.size())});
+                at+=marker.size();
+            }
+            if(ranges.size()!=160||ranges.last().pos-ranges.first().anchor<=262144)return false;
+            editor->selectMatches(std::move(ranges));return true;
+        };
+        if(!check(editor,original,false,events,{},"initial clean")||!select(original,"TGT"))return false;
+        editor->insertAll("z");
+        if(!check(editor,first,true,events,{true},"combined clean to dirty")||!select(first,"z"))return false;
+        events.clear();editor->insertAll("y");
+        if(!check(editor,second,true,events,{},"combined dirty to dirty"))return false;
+        editor->undo();
+        if(!check(editor,first,true,events,{},"undo dirty branch"))return false;
+        editor->undo();
+        if(!check(editor,original,false,events,{false},"undo saved original"))return false;
+        events.clear();editor->redo();
+        if(!check(editor,first,true,events,{true},"redo dirty branch"))return false;
+        events.clear();editor->redo();
+        if(!check(editor,second,true,events,{},"redo second dirty branch"))return false;
+        events.clear();
+        if(!save()||read(path)!=second.toUtf8()||!check(editor,second,false,events,{false},"save combined"))return false;
+        QObject::disconnect(connection);
+        disconnectFirst.dismiss();
+
+        // The ordinary Search Replace All optimization uses the same
+        // fresh-document branch (>4096 hits and >262144 UTF-16 units).
+        const auto replacePath=directory.filePath("replace-title.txt");
+        const QString replaceOriginal=(QString("cat ")+QString("f").repeated(64)+"\n").repeated(5000);
+        QString replaceEdited=replaceOriginal;replaceEdited.replace("cat","X");
+        if(replaceOriginal.size()<=262144||!write(replacePath,replaceOriginal)||!openPath(replacePath))return false;
+        editor=current().editor;editor->highlight->overrideLanguage="Plain Text";
+        events.clear();
+        connection=connect(editor,&QPlainTextEdit::modificationChanged,this,[&](bool dirty){events.append(dirty);});
+        auto disconnectSecond=qScopeGuard([&]{QObject::disconnect(connection);});
+        if(!check(editor,replaceOriginal,false,events,{},"Replace All initial clean")||
+           editor->replaceAll(Search("cat",false),"X",false)!=5000||
+           !check(editor,replaceEdited,true,events,{true},"Replace All clean to dirty"))return false;
+        events.clear();
+        if(editor->replaceAll(Search("X",false),"cat",false)!=5000||
+           !check(editor,replaceOriginal,true,events,{},"Replace All dirty to dirty"))return false;
+        editor->undo();
+        if(!check(editor,replaceEdited,true,events,{},"Replace All undo dirty"))return false;
+        editor->undo();
+        if(!check(editor,replaceOriginal,false,events,{false},"Replace All undo saved"))return false;
+        events.clear();editor->redo();
+        if(!check(editor,replaceEdited,true,events,{true},"Replace All redo dirty"))return false;
+        events.clear();
+        if(!save()||read(replacePath)!=replaceEdited.toUtf8()||
+           !check(editor,replaceEdited,false,events,{false},"Replace All saved"))return false;
+        fprintf(stderr,"WHOLE_DOCUMENT_MODIFIED PASS combined and Replace All real dirty title/tab, exact one transition, no duplicate, undo/redo/save bytes\n");
+        return true;
+    }
     bool physicalDeleteSmoke(){
         Editor e;e.resize(600,240);e.highlight->overrideLanguage="Plain Text";e.show();QApplication::processEvents();
         auto reset=[&](const QString &s,QList<Selection> cursors){e.setPlainText(s);e.selectMatches(std::move(cursors));};
@@ -3931,6 +4021,7 @@ static std::optional<int> runWindowChecks(QApplication &app) {
         return 0;
     }
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_TEXT_PAYLOAD_SMOKE"))return QtChecks().nativeTextPayloadSmoke()?0:168;
+    if(qEnvironmentVariableIsSet("MYTED_DOCUMENT_SWAP_MODIFIED_SMOKE"))return QtChecks().wholeDocumentModifiedSignalSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PHYSICAL_DELETE_SMOKE"))return QtChecks().physicalDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_NATIVE_DELETE_SMOKE"))return QtChecks().nativeDeleteSmoke()?0:168;
     if(qEnvironmentVariableIsSet("MYTED_PAIRED_DELIMITER_SMOKE"))return QtChecks().pairedDelimiterSmoke()?0:165;
