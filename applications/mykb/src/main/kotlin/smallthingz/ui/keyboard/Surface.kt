@@ -372,14 +372,14 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     private fun point(x:Float,y:Float,time:Long) {
         if(trace.size>=320) return
         val row=points.minByOrNull {abs((it.parent as View).top+it.height*.5f-y)}?.parent as? View ?: return
-        val keys=points.filter {it.parent==row}
-        val index=keys.indexOfFirst {x<row.left+it.left+it.width*.5}.let {if(it<0)keys.lastIndex else it.coerceAtLeast(1)}
         fun mid(k:Face)=row.left+k.left+k.width*.5
-        val a=mid(keys[index-1])
-        val xx=(10-keys.size)*.5+index-1+(x-a)/(mid(keys[index])-a).coerceAtLeast(1.0)
-        val top=points.first().parent as View
-        times.add(time)
-        trace.add(xx to ((y-top.top)/top.height.toDouble()-.5))
+        withAdjacentKeys(points,{it.parent==row},::mid,x.toDouble()){left,right,index,count->
+            val a=mid(left)
+            val xx=(10-count)*.5+index-1+(x-a)/(mid(right)-a).coerceAtLeast(1.0)
+            val top=points.first().parent as View
+            times.add(time)
+            trace.add(xx to ((y-top.top)/top.height.toDouble()-.5))
+        }
     }
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) {
