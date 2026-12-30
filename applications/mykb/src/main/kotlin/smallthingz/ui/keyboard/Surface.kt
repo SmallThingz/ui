@@ -62,6 +62,9 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
     var upper=false
     var symbol=label
     val letter=label.length==1 && label[0] in 'a'..'z'
+    private var retainedCase=false
+    private var retainedShiftBackground:android.graphics.drawable.Drawable?=null
+    private var capitalLabel:String?=null
     init {
         setWillNotDraw(false)
         contentDescription=label
@@ -73,6 +76,10 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
         bind(label,strong)
     }
     fun bind(name:String,active:Boolean) {
+        // The general bind is deliberately a full reset, even for the same
+        // name/state. Only the explicit retained bindings below can skip work.
+        retainedCase=false
+        retainedShiftBackground=null
         symbol=name
         contentDescription=name
         text=when {icon!=null || name in lines -> ""; else -> name}
@@ -84,6 +91,36 @@ class Face(val ui:Ui, val label:String, val hints:String="", val strong:Boolean=
             addState(intArrayOf(),ui.shape(normal,radius))
         }
         background=InsetDrawable(states,context.dp(2),context.dp(2),context.dp(2),if(bottomRow) 0 else context.dp(2))
+    }
+    /** Bind case on the same retained keyboard key. A new/detached or reset
+     * owner receives the original full binding; unchanged state retains pixels.
+     */
+    fun bindCase(up:Boolean,caps:Boolean=false) {
+        if(label=="Shift"){
+            val name=if(caps) "Caps lock" else "Shift"
+            if(retainedCase && upper==up && symbol==name && text is String && text.isEmpty() &&
+                contentDescription is String && contentDescription==name && background===retainedShiftBackground)return
+            upper=up
+            bind(name,up)
+            retainedShiftBackground=background
+        }else{
+            require(letter)
+            val value=if(up) capitalLabel ?: label.uppercase().also{capitalLabel=it} else label
+            if(retainedCase && upper==up && text is String && text==value)return
+            upper=up
+            text=value
+        }
+        retainedCase=true
+    }
+    /** Update immutable suggestion text and its accessible label together. */
+    fun bindSuggestion(value:String) {
+        if(text !is String || text!=value)text=value
+        if(contentDescription !is String || contentDescription!=value)contentDescription=value
+    }
+    override fun onDetachedFromWindow() {
+        retainedCase=false
+        retainedShiftBackground=null
+        super.onDetachedFromWindow()
     }
     private var waveform:FloatArray?=null
     private var processing=false
