@@ -59,6 +59,13 @@ class NativeCompactStatusSlot(
         updatePresentation()
     }
 
+    /** Center the existing noninteractive status in its caller-owned content frame. */
+    fun attachCentered(host: FrameLayout) {
+        if (parent === host) return
+        check(parent == null) { "Status slot already belongs to another host" }
+        host.addView(this, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }
+
     fun bind(
         next: NativeOperationStatus,
         scheme: NativeColorScheme,

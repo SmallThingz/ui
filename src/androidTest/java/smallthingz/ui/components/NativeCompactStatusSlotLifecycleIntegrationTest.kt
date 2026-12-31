@@ -1,6 +1,7 @@
 package smallthingz.ui.components
 
 import android.content.Intent
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -28,6 +29,45 @@ class NativeCompactStatusSlotLifecycleIntegrationTest {
                 pendingCount++
                 continuation.invokeOnCancellation { pendingCount-- }
             }
+    }
+
+    @Test fun centeredAttachmentRetainsExactGeometryAndOneWindowOwner() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
+            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val scheme = NativeColorScheme.fallback(false)
+        lateinit var root: FrameLayout
+        lateinit var slot: NativeCompactStatusSlot
+        try {
+            onMain {
+                root = FrameLayout(activity)
+                slot = NativeCompactStatusSlot(activity, scheme, PendingFrameClock(), scope, { 0f })
+                slot.bind(NativeOperationStatus.Message("Owned loading status"), scheme)
+                slot.attachCentered(root)
+                slot.attachCentered(root)
+                val other = FrameLayout(activity)
+                assertTrue(runCatching { slot.attachCentered(other) }.exceptionOrNull() is IllegalStateException)
+                assertSame(root, slot.parent)
+                assertEquals(1, root.childCount)
+                assertEquals(0, other.childCount)
+                activity.setContentView(root)
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                assertTrue(slot.isAttachedToWindow && slot.isShown && slot.width > 0 && slot.height > 0)
+                val params = slot.layoutParams as FrameLayout.LayoutParams
+                assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, params.width)
+                assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, params.height)
+                assertEquals(Gravity.CENTER, params.gravity)
+                assertEquals((root.width - slot.width) / 2, slot.left)
+                assertEquals((root.height - slot.height) / 2, slot.top)
+                assertFalse(slot.isClickable)
+                assertFalse(slot.isFocusable)
+                root.removeView(slot)
+                assertNull(slot.parent)
+            }
+        } finally { onMain { scope.cancel(); activity.finish() } }
     }
 
     @Test fun attachedSpinnerStopsForPresentationHierarchyMotionScaleAndDetach() {
