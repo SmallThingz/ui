@@ -14,6 +14,20 @@ import kotlin.math.ceil
 
 private const val SEEK_TRACK_HEIGHT_DP = 14f
 
+/** The autonomous forecast wakes at a physical pixel, independently of the
+ * exact antialiased fractional edge rendered for native/input-driven updates. */
+fun visibleMediaProgressPixels(width: Int, density: Float, fraction: Float): Int {
+    if (width <= 0 || !fraction.isFinite() || fraction <= 0f) return 0
+    if (fraction >= 1f) return width
+    val marker = ceil(density).toInt().coerceIn(1, width)
+    return maxOf(marker, (width * fraction).toInt()).coerceAtMost(maxOf(marker, width - 1))
+}
+
+private fun effectiveFilledWidth(width: Float, density: Float, fraction: Float): Float {
+    if (width <= 0f || !fraction.isFinite() || fraction <= 0f) return 0f
+    return (width * fraction.coerceAtMost(1f)).coerceAtLeast(density).coerceAtMost(width)
+}
+
 /** A scrubber with the shared slider's native range, focus and interaction ownership. */
 class VowMediaSeekBar(context: Context, colors: NativeColorScheme) : NativeSlider(
     context, colors.settingsControls,
@@ -24,9 +38,17 @@ class VowMediaSeekBar(context: Context, colors: NativeColorScheme) : NativeSlide
 ) {
     private val track = MediaProgressTrack(colors, resources.displayMetrics.density)
 
-    override fun onDraw(canvas: Canvas) {
+    private fun fractionAt(progress: Int): Float {
         val range = max.toLong() - min.toLong()
-        val fraction = if (range > 0) ((progress.toLong() - min.toLong()).toDouble() / range).toFloat() else 0f
+        return if (range > 0) ((progress.toLong() - min.toLong()).toDouble() / range).toFloat() else 0f
+    }
+
+    fun visualProgressPixel(progress: Int): Int = visibleMediaProgressPixels(
+        width - paddingLeft - paddingRight, resources.displayMetrics.density, fractionAt(progress),
+    )
+
+    override fun onDraw(canvas: Canvas) {
+        val fraction = fractionAt(progress)
         val trackHeight = SEEK_TRACK_HEIGHT_DP * resources.displayMetrics.density
         val top = paddingTop + (height - paddingTop - paddingBottom - trackHeight) / 2f
         track.draw(canvas, paddingLeft.toFloat(), top, (width - paddingRight).toFloat(), top + trackHeight,
@@ -43,10 +65,18 @@ class VowMediaProgress(context: Context, colors: NativeColorScheme) : View(conte
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    fun visualProgressPixel(fraction: Float): Int =
+        visibleMediaProgressPixels(width, resources.displayMetrics.density, fraction)
+
     fun bind(fraction: Float) {
         if (fill == fraction) return
+        // Same leading marker/filled geometry need not invalidate. Do not quantize
+        // a caller's fractional update: existing antialiasing is part of the visual contract.
+        val density = resources.displayMetrics.density
+        val changed = effectiveFilledWidth(width.toFloat(), density, fill) !=
+            effectiveFilledWidth(width.toFloat(), density, fraction)
         fill = fraction
-        invalidate()
+        if (changed) invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -62,6 +92,9 @@ private class MediaProgressTrack(private val colors: NativeColorScheme, private 
     private val lip = RectF()
     private val capsule = Path()
     private val fillPath = Path()
+    private var cachedFillWidth = -1f
+    private var cachedRtl = false
+    private var cachedFillValid = false
     private var radius = 0f
     private val stroke = ceil((colors.surfacePreset?.borderWidthDp
         ?: NativeDefaultColorScheme.THIN_OUTLINE_WIDTH_DP) * density)
@@ -71,10 +104,11 @@ private class MediaProgressTrack(private val colors: NativeColorScheme, private 
             bounds.set(left, top, right, bottom)
             radius = minOf(bounds.width(), bounds.height()) / 2f
             capsule.rewind()
+            cachedFillWidth = -1f
             if (!bounds.isEmpty) capsule.addRoundRect(bounds, radius, radius, Path.Direction.CW)
         }
         if (bounds.isEmpty) return
-        val progress = fraction.coerceIn(0f, 1f)
+        val progress = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
         paint.style = Paint.Style.FILL
         if (progress < 1f) {
             paint.color = colors.background
@@ -94,7 +128,7 @@ private class MediaProgressTrack(private val colors: NativeColorScheme, private 
 
         // Even a genuine nonzero position on a long track may occupy less than one pixel.
         // Keep that start visible without painting progress for an exact zero or unknown value.
-        val filledWidth = (bounds.width() * progress).coerceAtLeast(density).coerceAtMost(bounds.width())
+        val filledWidth = effectiveFilledWidth(bounds.width(), density, progress)
         val save = canvas.save()
         try {
             canvas.clipRect(bounds)
@@ -104,11 +138,16 @@ private class MediaProgressTrack(private val colors: NativeColorScheme, private 
                 canvas.drawRoundRect(bounds, radius, radius, paint)
             } else {
                 // Draw the intersection so the moving edge receives the paint's antialiasing.
-                val fillLeft = if (rtl) right - filledWidth else left
-                val fillRight = if (rtl) right else left + filledWidth
-                fillPath.rewind()
-                fillPath.addRect(fillLeft, top, fillRight, bottom, Path.Direction.CW)
-                if (fillPath.op(capsule, Path.Op.INTERSECT)) canvas.drawPath(fillPath, paint)
+                if (cachedFillWidth != filledWidth || cachedRtl != rtl) {
+                    cachedFillWidth = filledWidth
+                    cachedRtl = rtl
+                    val fillLeft = if (rtl) right - filledWidth else left
+                    val fillRight = if (rtl) right else left + filledWidth
+                    fillPath.rewind()
+                    fillPath.addRect(fillLeft, top, fillRight, bottom, Path.Direction.CW)
+                    cachedFillValid = fillPath.op(capsule, Path.Op.INTERSECT)
+                }
+                if (cachedFillValid) canvas.drawPath(fillPath, paint)
             }
         } finally {
             canvas.restoreToCount(save)
