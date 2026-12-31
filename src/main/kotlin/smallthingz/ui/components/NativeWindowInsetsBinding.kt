@@ -87,3 +87,69 @@ class NativeWindowInsetsBinding(
         saved = null
     }
 }
+
+/**
+ * A single native screen's safe-content padding. Set the screen's own padding
+ * before binding; later inset dispatches add to that immutable baseline rather
+ * than replacing it or stacking on the previous insets. Relative padding
+ * remains relative when the window direction changes.
+ *
+ * The underlying binding owns system-inset delivery and IME animation. Keep
+ * this handle for the screen lifetime; close it before installing a replacement.
+ * No padding or layout request is repeated for an identical inset sample.
+ */
+class NativeContentInsetsPadding(
+    private val root: View,
+    private val types: Int = WindowInsetsCompat.Type.systemBars() or
+        WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+    consume: Boolean = false,
+) : AutoCloseable {
+    private val relative = root.isPaddingRelative
+    private fun currentStart() = if (relative) root.paddingStart else root.paddingLeft
+    private fun currentEnd() = if (relative) root.paddingEnd else root.paddingRight
+    private val baselineStart = currentStart()
+    private val baselineTop = root.paddingTop
+    private val baselineEnd = currentEnd()
+    private val baselineBottom = root.paddingBottom
+    private var lastStart = baselineStart
+    private var lastTop = baselineTop
+    private var lastEnd = baselineEnd
+    private var lastBottom = baselineBottom
+    private var closed = false
+
+    private fun matches(start: Int, top: Int, end: Int, bottom: Int) =
+        currentStart() == start && root.paddingTop == top &&
+            currentEnd() == end && root.paddingBottom == bottom
+
+    private fun apply(start: Int, top: Int, end: Int, bottom: Int) {
+        if (!matches(start, top, end, bottom)) {
+            if (relative) root.setPaddingRelative(start, top, end, bottom)
+            else root.setPadding(start, top, end, bottom)
+        }
+        lastStart = start
+        lastTop = top
+        lastEnd = end
+        lastBottom = bottom
+    }
+
+    private val binding = NativeWindowInsetsBinding(root, consume) { insets ->
+        val edges = insets.getInsets(types)
+        val rtl = relative && root.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        apply(
+            baselineStart + if (rtl) edges.right else edges.left,
+            baselineTop + edges.top,
+            baselineEnd + if (rtl) edges.left else edges.right,
+            baselineBottom + edges.bottom,
+        )
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        binding.close()
+        // Another owner may have deliberately changed the padding during
+        // this lifetime. Never overwrite that newer state on retirement.
+        if (matches(lastStart, lastTop, lastEnd, lastBottom))
+            apply(baselineStart, baselineTop, baselineEnd, baselineBottom)
+    }
+}

@@ -60,6 +60,16 @@ data class NativeSettingsRowStyle(
         require(endPaddingDp == null || endPaddingDp.isFinite() && endPaddingDp >= 0f)
         require(trailingGapDp == null || trailingGapDp.isFinite() && trailingGapDp >= 0f)
     }
+
+    companion object {
+        /** Retains native typography and a full touch target; trims decorative padding only. */
+        val Compact = NativeSettingsRowStyle(
+            minHeightDp = NativeCompactDensity.MINIMUM_TARGET_DP.toFloat(),
+            horizontalPaddingDp = NativeCompactDensity.SCREEN_HORIZONTAL_DP.toFloat(),
+            verticalPaddingDp = NativeCompactDensity.ROW_VERTICAL_PADDING_DP.toFloat(),
+            gapDp = NativeCompactDensity.ICON_GAP_DP.toFloat(),
+        )
+    }
 }
 
 /** Apply the sampled color directly to a transparent accessory, without starting another tween. */

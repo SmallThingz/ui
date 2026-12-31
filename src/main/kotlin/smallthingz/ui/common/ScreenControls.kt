@@ -7,9 +7,7 @@ import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import androidx.core.widget.doAfterTextChanged
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.ViewCompat
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.view.Choreographer
@@ -37,19 +35,22 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
     private fun <T : AutoCloseable> own(control: T) = control.also { resources.addFirst(it) }
     private val content get() = activity.findViewById<FrameLayout>(android.R.id.content)
 
+    private var rootInsets: NativeContentInsetsPadding? = null
+    private var insetRoot: View? = null
+
     fun install(root: View) {
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val edges = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
-            view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
-            insets
+        val retained = insetRoot === root && root.parent === content
+        if (insetRoot !== root) {
+            rootInsets?.close()
+            rootInsets = NativeContentInsetsPadding(root)
+            insetRoot = root
         }
-        activity.setNativeContentView(root, colors, appearance)
+        if (!retained) activity.setNativeContentView(root, colors, appearance)
         val light = !mode.isDark(activity.resources.configuration)
         WindowCompat.getInsetsController(activity.window, root).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
-        root.requestApplyInsets()
     }
 
     fun text(label: String, role: NativeTypographyRole = NativeTypographyRole.BODY_LARGE,
@@ -225,6 +226,9 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
     }
 
     override fun close() {
+        rootInsets?.close()
+        rootInsets = null
+        insetRoot = null
         popup?.close()
         popup = null
         while (resources.isNotEmpty()) resources.removeFirst().close()

@@ -26,6 +26,8 @@ data class NativeToolbarStyle(
     val leadingTitleGapDp: Float = 8f,
     val leadingTitleGlyphDp: Float = 24f,
     val leadingTitleRole: NativeTypographyRole = NativeTypographyRole.TITLE_LARGE,
+    /** Opt in to natural typography expansion for compact title bars. */
+    val growTitleForFont: Boolean = false,
 ) {
     fun compactHeightPx(density: Float): Int = (compactHeightDp * density).roundToInt()
 
@@ -54,6 +56,18 @@ data class NativeToolbarStyle(
 
     companion object {
         val Default = NativeToolbarStyle()
+        /** Full-size actions and conventional title alignment, without a tall decorative strip. */
+        val Compact = NativeToolbarStyle(
+            compactHeightDp = NativeCompactDensity.TOOLBAR_HEIGHT_DP.toFloat(),
+            compactEdgeInsetDp = NativeCompactDensity.TOOLBAR_EDGE_DP.toFloat(),
+            selectionEdgeInsetDp = NativeCompactDensity.TOOLBAR_EDGE_DP.toFloat(),
+            selectionTitleGapDp = NativeCompactDensity.ICON_GAP_DP.toFloat(),
+            centeredHeightDp = NativeCompactDensity.TOOLBAR_HEIGHT_DP.toFloat(),
+            centeredPaddingDp = 4f,
+            centeredTitleStartDp = NativeCompactDensity.ICON_GAP_DP.toFloat(),
+            action = NativeToolbarActionStyle.Default.copy(sizeDp = NativeCompactDensity.MINIMUM_TARGET_DP.toFloat()),
+            growTitleForFont = true,
+        )
     }
 }
 

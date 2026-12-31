@@ -43,13 +43,26 @@ open class NativeLeadingTitleTopBarLayout(
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val actionSize = MeasureSpec.makeMeasureSpec(metrics.actionSize, MeasureSpec.EXACTLY)
         action.measure(actionSize, actionSize)
-        title.measure(MeasureSpec.makeMeasureSpec(metrics.titleWidth(width, insets), MeasureSpec.AT_MOST),
-            MeasureSpec.makeMeasureSpec(metrics.height, MeasureSpec.AT_MOST))
-        setMeasuredDimension(width, resolveSize(metrics.height + insets.top + insets.bottom, heightMeasureSpec))
+        val titleWidth = MeasureSpec.makeMeasureSpec(metrics.titleWidth(width, insets), MeasureSpec.AT_MOST)
+        var contentHeight = metrics.height
+        if (style.growTitleForFont) {
+            val naturalHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED)
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            else MeasureSpec.makeMeasureSpec((MeasureSpec.getSize(heightMeasureSpec) - insets.top - insets.bottom)
+                .coerceAtLeast(0), MeasureSpec.AT_MOST)
+            title.measure(titleWidth, naturalHeight)
+            contentHeight = maxOf(contentHeight, metrics.minimumTarget, title.measuredHeight)
+            contentHeight = (resolveSize(contentHeight + insets.top + insets.bottom, heightMeasureSpec) -
+                insets.top - insets.bottom).coerceAtLeast(0)
+        }
+        title.measure(titleWidth, MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.AT_MOST))
+        setMeasuredDimension(width, resolveSize(contentHeight + insets.top + insets.bottom, heightMeasureSpec))
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        metrics.place(width, insets, layoutDirection == LAYOUT_DIRECTION_RTL,
+        val placement = if (style.growTitleForFont)
+            metrics.copy(height = (height - insets.top - insets.bottom).coerceAtLeast(0)) else metrics
+        placement.place(width, insets, layoutDirection == LAYOUT_DIRECTION_RTL,
             action.measuredWidth, action.measuredHeight, title.measuredWidth, title.measuredHeight) { ax, ay, tx, ty ->
             action.layout(ax, ay, ax + action.measuredWidth, ay + action.measuredHeight)
             title.layout(tx, ty, tx + title.measuredWidth, ty + title.measuredHeight)

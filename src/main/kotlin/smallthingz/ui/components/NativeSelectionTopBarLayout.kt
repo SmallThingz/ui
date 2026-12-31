@@ -38,12 +38,27 @@ open class NativeSelectionTopBarLayout(
         val hasEnd = end.visibility != GONE
         val endWidth = if (hasEnd) size * endSlots else 0
         val available = titleAllocationForWidth(width)
-        val contentHeight = toolbarStyle.compactHeightPx(touchDensity)
+        var contentHeight = toolbarStyle.compactHeightPx(touchDensity)
         val actionSpec = exact(size)
         start.measure(actionSpec, actionSpec)
         if (hasEnd) end.measure(exact(endWidth), actionSpec)
+        // Measure natural title height before committing a compact slot. A larger font
+        // grows the bar when its parent permits, rather than clipping current selection.
+        if (!toolbarStyle.growTitleForFont) {
+            // Existing non-compact recipes retain their exact measurement behavior.
+            title.measure(exact(available), MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.AT_MOST))
+            setMeasuredDimension(width, resolveSize(contentHeight, heightMeasureSpec))
+            return
+        } else {
+            val naturalTitleHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED)
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            else MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(heightMeasureSpec), MeasureSpec.AT_MOST)
+            title.measure(exact(available), naturalTitleHeight)
+            contentHeight = maxOf(contentHeight, size, title.measuredHeight)
+        }
+        contentHeight = resolveSize(contentHeight, heightMeasureSpec)
         title.measure(exact(available), MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.AT_MOST))
-        setMeasuredDimension(width, resolveSize(contentHeight, heightMeasureSpec))
+        setMeasuredDimension(width, contentHeight)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

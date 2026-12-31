@@ -55,6 +55,11 @@ class ControlTheme internal constructor(
         else ControlTheme(appearance, colors, density, fontResolver)
 
     companion object {
+        /** Adapt an already resolved window environment without resolving colors or fonts again. */
+        fun fromResolved(appearance: NativeUiAppearance, colors: NativeColorScheme,
+                         density: Density, fontResolver: FontFamily.Resolver): ControlTheme =
+            ControlTheme(appearance, colors, density, fontResolver)
+
         /** Resolve system or explicit appearance without duplicating night-mode policies. */
         fun resolve(context: Context, mode: NativeThemeMode = NativeThemeMode.SYSTEM,
                     appearance: NativeUiAppearance = NativeUiAppearance.Default): ControlTheme =

@@ -78,6 +78,16 @@ sets the window and page backgrounds, and owns controls and dropdowns.
 Use the theme selector for System, Light and Dark. It adapts to the available
 width. Avoid building another mode switch or supplying separate text colors.
 
+Set any intentional content padding before installing the screen. ScreenControls
+owns the safe-area and IME padding stream on that root; it adds the insets to
+the screen's existing padding, skips unchanged samples, and releases the
+binding on close. For an independently hosted preview or custom screen use
+NativeContentInsetsPadding(root) and retain/close it with that screen. Pass
+WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+as its type mask if the screen deliberately excludes keyboard insets. For a
+custom layout that distributes safe edges across several views, use the shared
+NativeWindowInsetsBinding once rather than layering duplicate padding listeners.
+
 ```kotlin
 private var controls: ScreenControls? = null
 
@@ -106,3 +116,38 @@ override fun onDestroy() {
 Read and save `NativeThemeMode` synchronously. Use `text` for labels, `field`
 for input, `row` for lists, `action` for toolbar icons, `button` for commands
 and `segments` for other choices. For articles pass `singleLine = false`.
+
+## Shared Android layout standards
+
+Use one ScreenControls/ControlTheme or shared design host with the shared
+window/page/panel palette. Keep Android grain and theme recipes in the library;
+do not copy a color table or widget styling into each app. Use shared screen
+spacing, typography and toolbar action roles, not ad hoc pixels or a second
+top bar. Selection mode replaces the existing toolbar while selection persists
+with its actual screen/pane; context actions anchor to the triggering view and
+act on the accepted selection. Pull-to-refresh belongs on scrollable screens
+rather than a redundant Android refresh menu. Keep toolbar icons accessible
+with a localized action name; use concise state text only when the icon or
+motion cannot explain the state.
+
+Use ScreenList and ScreenPullRefresh for list ownership, ToggleRow and
+SegmentedSelector for choices, NativeActionSheet/NativeFloatingDialog for
+overlays and the existing grouped controls for settings. Let native rows,
+insets and keyboard animation retain their geometry and focus. Retain attached
+views and bind only changed presentation state. A repeated identical
+ScreenControls.install on the owned root does not reset its padding or
+detach content.
+
+Use the attached/visible motion helpers for changing pixels only. Stop frame
+callbacks when a view is hidden, detached, settled or has no changing values;
+avoid continuous idle redraw or polling. Prefer typed state snapshots and
+callbacks to copied app-specific UI implementations, and do not persist
+transient presentation state on every bind.
+
+Keep app-specific Android presentation in applications/<app> under this
+library; its app host owns persistent settings, business actions and transport
+callbacks. Select only the corresponding adapter in a consumer build
+(-PuiApplications=<app>) and use -PuiApplications=all for shared tests.
+Extend or consolidate the real shared primitive as needed instead of adding
+another theming/layout layer. Coordinate active consumer pin updates; do not
+retain unused legacy migration/shim code or discard app data.
