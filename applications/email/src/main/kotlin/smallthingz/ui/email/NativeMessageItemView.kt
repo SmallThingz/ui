@@ -228,7 +228,11 @@ class NativeMessageItemView(
             visibility = if (showStar) VISIBLE else GONE
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
+        // The separate star touch target spans the row. Keep its glyph
+        // within the subject line height so it cannot push the preview down.
+        secondLine.addView(favourite, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            marginEnd = dp(2)
+        })
         if (previewLinesEnabled) content.addView(label("", null).apply {
             id = R.id.message_list_preview
             maxLines = previewLines

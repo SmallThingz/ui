@@ -48,7 +48,6 @@ import smallthingz.ui.common.CredentialFieldSpec
 import smallthingz.ui.common.CredentialFieldState
 import smallthingz.ui.common.CredentialKeyboard
 import smallthingz.ui.components.NativeThemeMode
-import smallthingz.ui.components.NativeFloatingActionRecipe
 import smallthingz.ui.components.NativeIndeterminateLinearProgress
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeText
@@ -90,6 +89,41 @@ class MainActivity : AppCompatActivity() {
         accountAvatar = { label, compact -> accountAvatarView(label, compact) }
         accountAlias = { label -> this@MainActivity.accountAlias(label) }
     } }
+    private var openingPanel: View? = null
+
+    private fun showOpening(row: PendingMailRead?) {
+        openingPanel?.let { root.removeView(it) }
+        openingPanel = null
+        if (!inPage && editor == null) back.isEnabled = row != null || model.reading || rows.selection.isNotEmpty() ||
+            model.searching || drafts.localOnly === model.page.value
+        if (row == null || inPage || editor != null || model.reading) return
+        val lines = column()
+        fun line(value: String, style: NativeTextStyle) {
+            if (value.isBlank()) return
+            lines.addView(NativeText(this, palette.pageControls, style).apply {
+                text = value
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, -1, -2)
+        }
+        val subject = row.subject.ifBlank { "(No subject)" }
+        line(subject, NativeTextStyle(16f, 22f, weight = 600))
+        line(row.sender, NativeTextStyle(14f, 20f))
+        line(row.preview.takeUnless { it == subject }.orEmpty(), NativeTextStyle(14f, 20f))
+        val panel = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(16), dp(6), dp(16), dp(6))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(smallthingz.ui.components.nativeActionSpinner(this@MainActivity, palette.primary).apply {
+                contentDescription = "Loading message"
+            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(12) })
+        }
+        openingPanel = panel
+        // Dock beneath the list so an incoming preview never moves the tapped row.
+        root.addView(panel, root.indexOfChild(content) + 1, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private val progressSlot by lazy { FrameLayout(this) }
     // The retained search menu item is only transferable to an exact
     // refresh successor of its mailbox page. No previous payload is kept
@@ -154,8 +188,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun composeAnchor(): View = compose
     private val compose by lazy {
-        val buttons = appearance.buttons
-        val recipe = buttons.tonal.copy(surface = buttons.largeRaisedIcon.surface)
+        val tonal = appearance.buttons.tonal
+        val recipe = tonal.copy(surface = tonal.surface.copy(minimumHeightDp = 48))
         NativeMaterialButtonView(this, recipe, windowTheme.textDensity, windowTheme.sharedFontResolver) {
             if (model.page.value.optBoolean("unified")) {
                 val labels = model.accounts.value.toList()
@@ -200,6 +234,7 @@ class MainActivity : AppCompatActivity() {
     private fun navigateBack() {
         motion.reset()
         pageBack?.let { it(); return }
+        model.openingRow.value?.let { if (model.cancelOpening(it.generation)) return }
         if (drafts.localOnly === model.page.value && !model.searching && !model.reading) {
             drafts.localOnly = null
             render()
@@ -352,9 +387,11 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.addAccessibilityAction(list, "Refresh messages") { _, _ ->
             if (canRefreshMailbox()) { refresh(); true } else false
         }
-        content.addView(compose, NativeFloatingActionRecipe.Default.layoutParams(this))
-        list.setPadding(0, 0, 0, dp(96))
-        list.clipToPadding = false
+        // Keep the action outside the scrolling viewport, including during
+        // refresh and when the final row is taller than the available space.
+        root.addView(compose, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(12), dp(4), dp(12), dp(4))
+        })
         list.adapter = rows
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
@@ -394,6 +431,7 @@ class MainActivity : AppCompatActivity() {
                             !list.isPressed && !mailboxGesture.touchActive && canRefreshMailbox()) model.refreshIfDue()
                     }
                 }
+                launch { model.openingRow.collect { showOpening(it) } }
                 launch { model.hidden.collect { if (!inPage) render() } }
                 launch { model.page.collect {
                     // Projection owns exact-page replay and refresh identity checks.
@@ -456,9 +494,7 @@ class MainActivity : AppCompatActivity() {
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val host = UndoNoticeView(this@MainActivity, palette)
             try {
-                val placement = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-                    bottomMargin = if (compose.isVisible) dp(88) else 0
-                }
+                val placement = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
                 if (notices.parent == null) content.addView(notices, placement)
                 else notices.layoutParams = placement
                 notices.bringToFront()
@@ -582,6 +618,14 @@ class MainActivity : AppCompatActivity() {
         if (mailbox) updateMailboxEmptyState(reading)
     }
 
+    private var mailboxEmptyAction: NativeMaterialButtonView? = null
+
+    private fun resetEmptyState() {
+        mailboxEmptyAction?.close()
+        mailboxEmptyAction = null
+        empty.removeAllViews()
+    }
+
     private fun updateMailboxEmptyState(reading: Boolean) {
         if (motion.revealing(empty)) return
         val message = rows.projection.emptyMessage(model.filter)
@@ -590,20 +634,39 @@ class MainActivity : AppCompatActivity() {
             return
         }
         empty.isVisible = true
-        val existing = empty.getChildAt(0) as? NativeText
-        if (empty.childCount == 1 && existing != null) {
-            if (existing.text.toString() != message) existing.text = message
-            return
+        val filtered = model.filter.isNotBlank()
+        val label = when {
+            filtered -> "Clear search"
+            canRefreshMailbox() -> "Refresh"
+            else -> null
         }
-        empty.removeAllViews()
-        empty.addView(NativeText(this, palette.pageControls).apply {
+        val existing = empty.getChildAt(1) as? NativeText
+        if (existing?.text?.toString() == message && mailboxEmptyAction?.contentDescription == label) return
+        resetEmptyState()
+        empty.addView(ImageView(this).apply {
+            setImageResource(if (filtered) R.drawable.ic_search else R.drawable.ic_email)
+            imageTintList = android.content.res.ColorStateList.valueOf(palette.onSurfaceVariant)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        empty.addView(NativeText(this, palette.pageControls, NativeTextStyle(18f, 24f)).apply {
             text = message
             gravity = Gravity.CENTER
-            // The empty-state label can own TalkBack focus instead of the list.
-            ViewCompat.addAccessibilityAction(this, "Refresh messages") { _, _ ->
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            if (!filtered) ViewCompat.addAccessibilityAction(this, "Refresh messages") { _, _ ->
                 if (canRefreshMailbox()) { refresh(); true } else false
             }
-        })
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        if (label != null) {
+            val style = appearance.buttons.text
+            val recipe = style.copy(surface = style.surface.copy(minimumHeightDp = 48))
+            val action = NativeMaterialButtonView(this, recipe, windowTheme.textDensity, windowTheme.sharedFontResolver) {
+                if (filtered) search.setQuery("", false) else refresh()
+            }
+            action.bind(label, true, palette.buttonPalette)
+            mailboxEmptyAction = action
+            action.contentDescription = label
+            empty.addView(action, LinearLayout.LayoutParams(-2, -2))
+        }
     }
 
     private var pageBack: (() -> Unit)? = null
@@ -763,13 +826,14 @@ class MainActivity : AppCompatActivity() {
         val mailbox = unified || folder != null || drafts.localOnly === page
         val row = page.optJSONArray("rows")?.optJSONObject(page.optInt("selected",-1))
         val reading = model.reading && row != null
+        if (reading && openingPanel != null) showOpening(null)
         // Cache and live replies can replace the page during a Back gesture.
         // Resolve once per render, never in the per-frame progress callback.
         readerBackOwner = if (reading) CachedMailNavigation.reader(page, page.getInt("selected"))
             ?.let { Triple(it.owner, it.folder, it.key) } ?: page else null
         if (!reading || rows.selection.isNotEmpty() || rows.cursor != null) refreshListProjection()
         val selecting = !reading && rows.selection.isNotEmpty()
-        back.isEnabled = reading || selecting || model.searching || drafts.localOnly === page
+        back.isEnabled = model.openingRow.value != null || reading || selecting || model.searching || drafts.localOnly === page
         if (reading || !mailbox) toolbar.setMailboxActions()
         val previousSearchPage = searchMenuPage?.get()
         val previousSearchItem = toolbar.menu.findItem(99)
@@ -1028,7 +1092,7 @@ class MainActivity : AppCompatActivity() {
         else {
             empty.isVisible = !restoring && !reading
             if (empty.isVisible) {
-                empty.removeAllViews()
+                resetEmptyState()
                 empty.addView(ImageView(this).apply { setImageResource(R.drawable.ic_email_launcher_foreground)
                     setBackgroundResource(R.drawable.email_launcher_plate) }, dp(84), dp(84))
                 if (!authorizing) {
@@ -1334,6 +1398,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         motion.clear()
         clearPage()
+        mailboxEmptyAction?.close()
         compose.close()
         connect.close()
         cancelSignIn?.close()

@@ -165,7 +165,9 @@ internal fun MainActivity.storageSettings(
                 val visible = categories.filter { snapshot.totals.getValue(it) > 0 }
                 val totals = visible.map { snapshot.totals.getValue(it) }
                 val total = size(totals.fold(0L) { sum, bytes -> sum + bytes.coerceAtMost(Long.MAX_VALUE - sum) })
-                val chart = EmailStorageChart(body.context, 176).apply {
+                // Leave room for the category rows in shorter windows.
+                val diameter = (resources.configuration.screenHeightDp / 4).coerceIn(128, 176)
+                val chart = EmailStorageChart(body.context, diameter).apply {
                     bind(totals, colors, visible.map { EmailStorageChart.categoryColor(it.ordinal, colors) })
                 }
                 val label = NativeText(this, colors.pageControls, NativeTextStyle(22f, weight = 600)).apply {
@@ -177,8 +179,8 @@ internal fun MainActivity.storageSettings(
                 }
                 body.addView(FrameLayout(this).apply {
                     addView(chart, -1, -1)
-                    addView(label, FrameLayout.LayoutParams(dp(112), dp(48), Gravity.CENTER))
-                }, -1, dp(200))
+                    addView(label, FrameLayout.LayoutParams(dp(diameter * 5 / 8), dp(48), Gravity.CENTER))
+                }, -1, dp(diameter + 2 * spacing.stackedGapDp))
                 val legend = group()
                 for (entry in visible) {
                     val count = snapshot.entries(entry).size
