@@ -49,6 +49,7 @@ import smallthingz.ui.common.CredentialFieldState
 import smallthingz.ui.common.CredentialKeyboard
 import smallthingz.ui.components.NativeThemeMode
 import smallthingz.ui.components.NativeIndeterminateLinearProgress
+import smallthingz.ui.components.NativeFloatingActionRecipe
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.dsl.UndoNoticeView
@@ -186,10 +187,25 @@ class MainActivity : AppCompatActivity() {
             model.composeFrom(index) { editor = Composer(this, it) }
     }
 
+    private val composePlacement = NativeFloatingActionRecipe.Default
     private fun composeAnchor(): View = compose
+    private fun composeClearance() = dp(appearance.buttons.largeRaisedIcon.surface.minimumHeightDp +
+        composePlacement.edgeMarginDp + composePlacement.contentGapDp)
+
+    private fun setComposeVisible(visible: Boolean) {
+        compose.isVisible = visible
+        val clearance = if (visible) composeClearance() else 0
+        if (list.paddingBottom != clearance) list.setPadding(0, 0, 0, clearance)
+        (notices.layoutParams as? FrameLayout.LayoutParams)?.let { placement ->
+            if (placement.bottomMargin != clearance) {
+                placement.bottomMargin = clearance
+                notices.layoutParams = placement
+            }
+        }
+    }
     private val compose by lazy {
         val tonal = appearance.buttons.tonal
-        val recipe = tonal.copy(surface = tonal.surface.copy(minimumHeightDp = 48))
+        val recipe = tonal.copy(surface = appearance.buttons.largeRaisedIcon.surface)
         NativeMaterialButtonView(this, recipe, windowTheme.textDensity, windowTheme.sharedFontResolver) {
             if (model.page.value.optBoolean("unified")) {
                 val labels = model.accounts.value.toList()
@@ -206,6 +222,7 @@ class MainActivity : AppCompatActivity() {
         }.apply {
             setLeadingIcon(glyph(Glyph.Edit, palette.onPrimaryContainer))
             contentDescription = "Compose"
+            tooltipText = contentDescription
         }
     }
     private val drafts = DraftFolder(this) { if (!inPage) render() }
@@ -387,11 +404,9 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.addAccessibilityAction(list, "Refresh messages") { _, _ ->
             if (canRefreshMailbox()) { refresh(); true } else false
         }
-        // Keep the action outside the scrolling viewport, including during
-        // refresh and when the final row is taller than the available space.
-        root.addView(compose, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(dp(12), dp(4), dp(12), dp(4))
-        })
+        content.addView(compose, composePlacement.layoutParams(this))
+        list.clipToPadding = false
+        setComposeVisible(false)
         list.adapter = rows
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
@@ -450,7 +465,7 @@ class MainActivity : AppCompatActivity() {
                     progressSlot.setBackgroundColor(if (busy && editor == null) palette.primary else android.graphics.Color.TRANSPARENT)
                     // Mailbox scrolling, local selection and settings do not
                     // need to become inert during a backend operation.
-                    compose.bind("Compose", true, palette.buttonPalette)
+                    compose.bind("", true, palette.buttonPalette)
                     if (!busy) { authorizing = false; editor?.enable() }
                     if (!busy || !model.page.value.has("folders")) render()
                 } }
@@ -494,7 +509,9 @@ class MainActivity : AppCompatActivity() {
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val host = UndoNoticeView(this@MainActivity, palette)
             try {
-                val placement = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+                val placement = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                    bottomMargin = if (compose.isVisible) composeClearance() else 0
+                }
                 if (notices.parent == null) content.addView(notices, placement)
                 else notices.layoutParams = placement
                 notices.bringToFront()
@@ -719,7 +736,7 @@ class MainActivity : AppCompatActivity() {
         mailboxGesture.cancelPull()
         list.isVisible = false
         empty.isVisible = false
-        compose.isVisible = false
+        setComposeVisible(false)
         web?.isVisible = false
         val spacing = appearance.settingsSelectors.retentionSection
         val inset = dp(spacing.sideInsetDp)
@@ -982,7 +999,7 @@ class MainActivity : AppCompatActivity() {
                             if (inPage || toolbar.menu.findItem(99) !== item) return false
                             back.isEnabled = true
                             model.searching = true
-                            compose.isVisible = false
+                            setComposeVisible(false)
                             return true
                         }
                         override fun onMenuItemActionCollapse(item: android.view.MenuItem): Boolean {
@@ -990,7 +1007,7 @@ class MainActivity : AppCompatActivity() {
                             if (!inPage) {
                                 back.isEnabled = model.reading || rows.selection.isNotEmpty() || drafts.localOnly === model.page.value
                                 if (searchMenuPage?.get() === model.page.value && !model.reading &&
-                                    rows.selection.isEmpty() && editor == null) compose.isVisible = !authorizing
+                                    rows.selection.isEmpty() && editor == null) setComposeVisible(!authorizing)
                             }
                             return true
                         }
@@ -1087,7 +1104,7 @@ class MainActivity : AppCompatActivity() {
         if (model.searching && !selecting && !reading)
             toolbar.menu.findItem(99)?.takeUnless { it.isActionViewExpanded }?.expandActionView()
         val restoring = !mailbox && model.busy.value && !authorizing
-        compose.isVisible = mailbox && !authorizing && !reading && !selecting && !model.searching
+        setComposeVisible(mailbox && !authorizing && !reading && !selecting && !model.searching)
         if (mailbox) updateMailboxEmptyState(reading)
         else {
             empty.isVisible = !restoring && !reading
