@@ -28,7 +28,8 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         fun applyPreferences(settings: Preferences)
         fun openSource(): Boolean
         fun version(): String
-        fun begin(link: String, lanes: Int, limit: Int, unpack: Boolean)
+        fun begin(link: String, lanes: Int, filename: String?)
+        fun fetchName(link: String, callback: java.util.function.Consumer<String>)
         fun handleBack(enabled: Boolean)
         fun folder()
         fun torrent()
@@ -41,7 +42,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
 
     data class Job(val id: String, val title: String, val source: String, val canCopy: Boolean, val state: String,
         val detail: String, val action: Action, val canOpen: Boolean,
-        val connections: Int, val limit: Int, val extract: Boolean, val path: String,
+        val connections: Int, val extract: Boolean, val path: String,
         val run: Runnable, val discard: Runnable) {
         val category get() = when (action) {
             Action.Pause, Action.Wait -> "Active"
@@ -292,9 +293,9 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         if (searchField.isVisible) search(false)
         render()
         val callbacks = object : Actions by actions {
-            override fun begin(link: String, lanes: Int, limit: Int, unpack: Boolean) {
+            override fun begin(link: String, lanes: Int, filename: String?) {
                 category = "All"
-                actions.begin(link, lanes, limit, unpack)
+                actions.begin(link, lanes, filename)
                 scroll.smoothScrollTo(0, 0)
             }
         }
@@ -307,7 +308,15 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     }
 
     fun link(value: String) {
-        if (isAttachedToWindow) compose(value) else post { compose(value) }
+        if (prefs.defaults.ask || downloadUri(value, host) == null) {
+            if (isAttachedToWindow) compose(value) else post { compose(value) }
+            return
+        }
+        composer?.dismiss()
+        category = "All"
+        if (searchField.isVisible) search(false)
+        actions.begin(value, prefs.defaults.lanes, null)
+        scroll.smoothScrollTo(0, 0)
     }
 
     fun save(out: Bundle) {
@@ -588,7 +597,6 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
             settings.isVisible = job.action != Action.Clear && job.action != Action.Retry
             settings.text = listOfNotNull(
                 if (job.connections == 1) "1 connection" else "${job.connections} connections",
-                if (job.limit == 0) "Unlimited" else "${job.limit} KiB/s limit",
                 if (job.extract) "Auto-extract" else null
             ).joinToString(" · ")
             copy.isVisible = job.canCopy

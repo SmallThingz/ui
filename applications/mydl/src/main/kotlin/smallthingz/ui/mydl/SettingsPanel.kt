@@ -12,12 +12,12 @@ import smallthingz.ui.components.NativeFloatingDialogContent
 import smallthingz.ui.reverb.*
 import kotlin.math.roundToInt
 
-data class DownloadDefaults(val lanes: Int = 4, val limit: Int = 0, val extract: Boolean = false)
+data class DownloadDefaults(val lanes: Int = 4, val ask: Boolean = false, val extract: Boolean = false)
 
 data class Preferences(val defaults: DownloadDefaults, val appearance: String, val activeFirst: Boolean) {
     internal fun bundle() = Bundle().apply {
         putInt("lanes", defaults.lanes)
-        putInt("limit", defaults.limit)
+        putBoolean("ask", defaults.ask)
         putBoolean("extract", defaults.extract)
         putString("appearance", appearance)
         putBoolean("activeFirst", activeFirst)
@@ -25,7 +25,7 @@ data class Preferences(val defaults: DownloadDefaults, val appearance: String, v
 
     companion object {
         internal fun from(saved: Bundle) = Preferences(
-            DownloadDefaults(saved.getInt("lanes", 4), saved.getInt("limit"), saved.getBoolean("extract")),
+            DownloadDefaults(saved.getInt("lanes", 4), saved.getBoolean("ask"), saved.getBoolean("extract")),
             saved.getString("appearance", "System"), saved.getBoolean("activeFirst")
         )
     }
@@ -42,7 +42,9 @@ internal class SettingsPanel(
     private val ui = ReverbApplicationWidgets(host, theme)
     private var mode = initial.appearance
     private var prioritize = initial.activeFirst
-    private val options = DownloadOptions(host, theme, initial.defaults)
+    private val options = Threads(host, theme, initial.defaults.lanes)
+    private var ask = initial.defaults.ask
+    private var extract = initial.defaults.extract
     private var accepted = false
     private val dialog = NativeFloatingDialog(anchor, scale, ::dismiss, NativeDialogEdge.TOP) { context, _, close ->
         val body = ReverbColumn(context)
@@ -72,13 +74,24 @@ internal class SettingsPanel(
         content.addView(ui.sectionLabel("New downloads", false).apply { setTextColor(theme.palette.primary) },
             LayoutParams(-1, -2).apply { topMargin = dp(16) })
         content.addView(options, LayoutParams(-1, -2))
+        fun toggle(label: String, initialValue: Boolean, change: (Boolean) -> Unit) {
+            lateinit var row: smallthingz.ui.components.NativeToggleRow
+            row = ui.toggle(label) { change(it); ui.bindToggle(row, it) }
+            ui.bindToggle(row, initialValue)
+            content.addView(row, LayoutParams(-1, -2).apply {
+                marginStart = -dp(14)
+                marginEnd = -dp(14)
+            })
+        }
+        toggle("Ask before downloading", ask) { ask = it }
+        toggle("Extract while downloading", extract) { extract = it }
         val surface = ui.floatingPanel(body)
         NativeFloatingDialogContent.forPanel(surface, {
             ViewCompat.setAccessibilityPaneTitle(body, "Settings")
         }, {})
     }
 
-    fun values() = Preferences(options.values(), mode, prioritize)
+    fun values() = Preferences(DownloadDefaults(options.lanes, ask, extract), mode, prioritize)
     fun show() = dialog.show()
     fun dismiss() {
         val commit = accepted

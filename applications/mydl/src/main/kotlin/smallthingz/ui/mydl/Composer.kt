@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -16,7 +15,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat.Type
 import androidx.core.view.isVisible
@@ -64,69 +62,32 @@ private class EditorRow(context: Context, theme: ReverbTheme, prompt: String) : 
     }
 }
 
-/** Both the persistent defaults and an individual transfer use the same editors. */
-internal class DownloadOptions(host: Activity, theme: ReverbTheme, defaults: DownloadDefaults) : ReverbColumn(host) {
-    private val ui = ReverbApplicationWidgets(host, theme)
-    private val choices = listOf("1", "2", "4", "8", "16").map { NativeChoice(it, it) }
-    private val threads = ui.settingsSegments { isShown && hasWindowFocus() }
-    private var lanes = defaults.lanes
-    private var forJob = false
-    private val laneRow = ui.selectorRow("Connections", threads)
-    private val streaming = ui.text("Streaming extraction uses one connection", secondary = true)
-        .apply { isVisible = false }
-    private var unpack = defaults.extract
-    private val extract = ui.toggle("Extract while downloading") {
-        unpack = it
-        bindExtraction()
-    }
-    private val speed = EditorRow(host, theme, "Unlimited")
+internal class Threads(host: Activity, theme: ReverbTheme, initial: Int) : ReverbColumn(host) {
+    var lanes = initial
+        private set
 
     init {
-        fun bindThreads() = threads.bind(choices, lanes.toString(), theme.palette.settingsControls,
+        val ui = ReverbApplicationWidgets(host, theme)
+        val choices = listOf("1", "2", "4", "8", "16").map { NativeChoice(it, it) }
+        val threads = ui.settingsSegments { isShown && hasWindowFocus() }
+        fun bind() = threads.bind(choices, lanes.toString(), theme.palette.settingsControls,
             theme.density.density)
-        threads.onSelectionRequest = { lanes = it.toInt(); bindThreads(); true }
-        bindThreads()
-        addView(laneRow, LayoutParams(-1, -2))
-        addView(streaming, LayoutParams(-1, -2))
-        speed.editor.apply {
-            id = View.generateViewId()
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(8))
-            if (defaults.limit > 0) setText(defaults.limit.toString())
-        }
-        speed.addView(ui.text("KiB/s", secondary = true).apply {
-            setPaddingRelative(0, 0, px(10), 0)
-        })
-        val speedLabel = ui.text("Speed limit", role = NativeTypographyRole.TITLE_MEDIUM)
-            .apply { labelFor = speed.editor.id }
-        val stacked = resources.configuration.let { it.screenWidthDp < 355 || it.fontScale > 1.15f }
-        addView(LinearLayout(host).apply {
-            orientation = if (stacked) VERTICAL else HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(speedLabel, if (stacked) LayoutParams(-1, -2) else LayoutParams(0, -2, 1f))
-            addView(speed, LayoutParams(if (stacked) -1 else px(190), -2).apply {
-                if (stacked) topMargin = px(6)
-            })
-        }, LayoutParams(-1, -2).apply { topMargin = px(14) })
-        addView(extract, LayoutParams(-1, -2).apply {
-            topMargin = px(6)
-            marginStart = -px(14)
-            marginEnd = -px(14)
-        })
-        bindExtraction()
+        threads.onSelectionRequest = { lanes = it.toInt(); bind(); true }
+        bind()
+        addView(ui.selectorRow("Threads", threads), LayoutParams(-1, -2))
     }
+}
 
-    private fun bindExtraction() {
-        ui.bindToggle(extract, unpack)
-        streaming.isVisible = forJob && extract.isVisible && unpack
-        laneRow.isVisible = !streaming.isVisible
+internal fun downloadUri(value: String, host: Activity): Uri? {
+    if (value.length !in 1..16384 || value.any { it.isWhitespace() || it.isISOControl() }) return null
+    val uri = Uri.parse(value)
+    return when (uri.scheme) {
+        "http", "https", "dav", "davs", "ftp" -> uri.takeUnless { it.host.isNullOrBlank() }
+        "magnet" -> uri.takeIf { value.startsWith("magnet:?") &&
+            !Uri.parse(value.removePrefix("magnet:")).getQueryParameter("xt").isNullOrBlank() }
+        "content" -> uri.takeIf { value == host.intent.dataString }
+        else -> null
     }
-    fun allowExtraction(allowed: Boolean) {
-        forJob = true
-        extract.isVisible = allowed
-        bindExtraction()
-    }
-    fun values() = DownloadDefaults(lanes, speed.editor.text.toString().toIntOrNull() ?: 0, unpack)
 }
 
 /** Route Android's native editor gestures through the sheet's scroll and drag arbitration. */
@@ -212,35 +173,12 @@ internal class Composer(
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         isVisible = false
     }
-    private val artwork = FrameLayout(host)
-    private val name = ui.text(role = NativeTypographyRole.TITLE_MEDIUM).apply {
-        setSingleLine()
-        ellipsize = TextUtils.TruncateAt.MIDDLE
-    }
-    private val source = ui.text(secondary = true).apply {
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
-    private val preview = Reveal(host, LinearLayout(host).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setPaddingRelative(px(4), px(14), px(4), px(4))
-        addView(artwork, LayoutParams(px(40), px(40)))
-        addView(ReverbColumn(host).apply {
-            addView(name)
-            addView(source)
-        }, LayoutParams(0, -2, 1f).apply { marginStart = px(12) })
-    })
-    private val options = DownloadOptions(host, theme, restored?.let {
-        DownloadDefaults(it.getInt("lanes"), it.getInt("limit"), it.getBoolean("unpack"))
-    } ?: defaults)
-    private val settings = Reveal(host, options, restored?.getBoolean("options") == true)
-    private val disclosure = ui.button("Options", ReverbApplicationAction.ACCENT, ::toggleOptions).apply {
-        setLeadingIcon(ReverbIconDrawable(ReverbIcon.Settings, scale, colors.ink))
-    }
-    private val summary = ui.text(secondary = true).apply {
-        gravity = Gravity.END
-        setPaddingRelative(px(4), 0, px(4), 0)
-    }
+    private val filename = EditorRow(host, theme, "File name")
+    private val preview = Reveal(host, filename)
+    private val options = Threads(host, theme, restored?.getInt("lanes") ?: defaults.lanes)
+    private var revision = 0
+    private var lookup: Runnable? = null
+    private var restoredName = restored?.getString("filename")
     private val start = ui.button("Download", true, ::startDownload).apply {
         setLeadingIcon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Download, scale, colors.ink))
     }
@@ -248,7 +186,6 @@ internal class Composer(
         setLeadingIcon(ReverbIconDrawable(ReverbIcon.Folder, scale, colors.ink))
     }
     private var closed = false
-    private var canExtract = true
 
     init {
         address.apply {
@@ -261,18 +198,22 @@ internal class Composer(
             }
             doAfterTextChanged { updateLink() }
         }
+        filename.editor.apply {
+            contentDescription = "File name"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(InputFilter.LengthFilter(255))
+            setOnEditorActionListener { _, id, _ ->
+                (id == EditorInfo.IME_ACTION_DONE).also { if (it) startDownload() }
+            }
+            doAfterTextChanged { this@Composer.error.isVisible = false }
+        }
         field.addView(paste)
         field.addView(clear)
         body.apply {
             addView(field, LayoutParams(-1, -2))
             addView(error, LayoutParams(-1, -2).apply { topMargin = px(8) })
-            addView(preview, LayoutParams(-1, -2))
-            addView(LinearLayout(host).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(disclosure, LayoutParams(-2, -2))
-                addView(summary, LayoutParams(0, -2, 1f))
-            }, LayoutParams(-1, -2).apply { topMargin = px(4) })
-            addView(settings, LayoutParams(-1, -2))
+            addView(preview, LayoutParams(-1, -2).apply { topMargin = px(8) })
+            addView(options, LayoutParams(-1, -2).apply { topMargin = px(8) })
         }
         footer.addView(LinearLayout(host).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -286,9 +227,8 @@ internal class Composer(
         sheet.setOnDismissListener {
             body.input.close()
             footer.input.close()
-            listOf(paste, clear, start, torrent, disclosure).forEach { it.close() }
+            listOf(paste, clear, start, torrent).forEach { it.close() }
         }
-        bindDisclosure()
         address.setText(restored?.getString("draft") ?: initial)
         address.setSelection((restored?.getInt("cursor") ?: 0).coerceIn(0, address.length()))
     }
@@ -298,6 +238,7 @@ internal class Composer(
     fun dismiss() {
         if (closed) return
         closed = true
+        lookup?.let { address.removeCallbacks(it) }
         sheet.dismiss()
         onClose()
     }
@@ -305,40 +246,14 @@ internal class Composer(
     fun save() = Bundle().apply {
         putString("draft", address.text.toString())
         putInt("cursor", address.selectionStart)
-        putBoolean("options", settings.expanded)
-        val values = options.values()
-        putInt("lanes", values.lanes)
-        putInt("limit", values.limit)
-        putBoolean("unpack", values.extract)
+        putInt("lanes", options.lanes)
+        if (preview.expanded) putString("filename", filename.editor.text.toString())
     }
 
     private fun keyboard(show: Boolean) {
         val window = sheet.window ?: return
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         if (show) controller.show(Type.ime()) else controller.hide(Type.ime())
-    }
-
-    private fun toggleOptions() {
-        keyboard(false)
-        sheet.currentFocus?.clearFocus()
-        settings.expand(!settings.expanded)
-        bindDisclosure()
-    }
-
-    private fun updateSummary() {
-        summary.isVisible = !settings.expanded
-        val values = options.values()
-        summary.text = listOfNotNull(
-            if (values.lanes == 1 || (values.extract && canExtract)) "1 connection" else "${values.lanes} connections",
-            if (values.limit == 0) "Unlimited" else "${values.limit} KiB/s",
-            if (values.extract && canExtract) "Extract" else null
-        ).joinToString(" · ")
-    }
-
-    private fun bindDisclosure() {
-        updateSummary()
-        ui.bindButton(disclosure, true, label = if (settings.expanded) "Hide options" else "Options")
-        ViewCompat.setStateDescription(disclosure, if (settings.expanded) "Expanded" else "Collapsed")
     }
 
     private fun pasteLink() {
@@ -349,7 +264,7 @@ internal class Composer(
         }
         address.setText(link)
         address.setSelection(0)
-        if (preview.expanded) keyboard(false) else report("Enter a valid link or magnet")
+        if (link() != null) keyboard(false) else report("Enter a valid link or magnet")
     }
 
     fun torrentUnavailable() = report("No file picker available")
@@ -359,21 +274,7 @@ internal class Composer(
         error.isVisible = true
     }
 
-    // Android treats magnet URIs as opaque. Parse just their query as a relative URI.
-    private fun Uri.magnetQuery() = Uri.parse(toString().removePrefix("magnet:"))
-
-    private fun link(): Uri? {
-        val value = address.text.toString().trim()
-        if (value.length !in 1..16384 || value.any { it.isWhitespace() }) return null
-        val uri = Uri.parse(value)
-        return when (uri.scheme) {
-            "http", "https", "dav", "davs", "ftp" -> uri.takeUnless { it.host.isNullOrBlank() }
-            "magnet" -> uri.takeIf { value.startsWith("magnet:?") &&
-                !it.magnetQuery().getQueryParameter("xt").isNullOrBlank() }
-            "content" -> uri.takeIf { value == host.intent.dataString }
-            else -> null
-        }
-    }
+    private fun link() = downloadUri(address.text.toString().trim(), host)
 
     private fun updateLink() {
         error.isVisible = false
@@ -381,47 +282,42 @@ internal class Composer(
         clear.isVisible = !paste.isVisible
         val uri = link()
         ui.bindButton(start, uri != null, primary = true)
-        preview.expand(uri != null)
-        val file = when (uri?.scheme) {
-            "magnet" -> uri.magnetQuery().getQueryParameter("dn").orEmpty().ifBlank { "Magnet link" }
-            "content" -> "Torrent file"
-            else -> uri?.lastPathSegment.orEmpty().ifBlank { "Download" }
-        }
-        val extension = file.substringAfterLast('.', "").lowercase()
-        canExtract = uri != null && uri.scheme != "magnet" && uri.scheme != "content" &&
-            uri.encodedPath.orEmpty().substringAfterLast('.', "").lowercase() in archives
-        options.allowExtraction(canExtract)
         torrent.isVisible = uri == null
-        updateSummary()
-        if (uri == null) return
-        if (name.text.toString().substringAfterLast('.', "").lowercase() != extension || artwork.childCount == 0) {
-            artwork.removeAllViews()
-            artwork.addView(MydlMarks.file(host, file, colors))
+        val request = ++revision
+        lookup?.let { address.removeCallbacks(it) }
+        val saved = restoredName
+        restoredName = null
+        preview.expand(saved != null)
+        if (saved != null) {
+            filename.editor.setText(saved)
+            return
         }
-        name.text = file
-        source.text = when (uri.scheme) {
-            "magnet" -> "BitTorrent"
-            "content" -> "On this device"
-            else -> uri.host
-        }
+        if (uri == null || uri.scheme == "magnet" || uri.scheme == "content" ||
+            uri.lastPathSegment.orEmpty().endsWith(".torrent", true)) return
+        lookup = Runnable {
+            actions.fetchName(uri.toString()) { result ->
+                if (!closed && request == revision) {
+                    filename.editor.setText(result)
+                    filename.editor.setSelection(0)
+                    preview.expand(true)
+                }
+            }
+        }.also { address.postDelayed(it, 350) }
     }
 
     private fun startDownload() {
         if (closed || !sheet.acceptsContentActions) return
         val link = link() ?: return report("Enter a valid link or magnet")
-        val values = options.values()
-        val unpack = values.extract && canExtract
+        val output = if (preview.expanded) filename.editor.text.toString().trim() else null
+        if (output != null && (output.isBlank() || output == "." || output == ".." ||
+            output.any { it in "/\\:*?\"<>|" || it.isISOControl() || it.category == CharCategory.FORMAT } ||
+            output.toByteArray().size > 240)) return report("Choose a valid file name")
         keyboard(false)
         sheet.requestAnimatedDismiss(onHidden = {
             dismiss()
             if (!host.isFinishing && !host.isDestroyed) {
-                actions.begin(link.toString(), if (unpack) 1 else values.lanes, values.limit, unpack)
+                actions.begin(link.toString(), options.lanes, output)
             }
         }, onInterrupted = {})
-    }
-
-    private companion object {
-        // Keep aligned with the archive suffixes recognized by the streaming reader.
-        val archives = setOf("zip", "tar", "gz", "xz", "bz2", "zst", "tgz", "txz", "tbz2", "tzst")
     }
 }

@@ -153,7 +153,7 @@ class Deck final : public QWidget {
          *selection = new QLabel, *art = new QLabel;
   QWidget *welcome = new QWidget, *sidebar = new QWidget, *tools = new QWidget,
           *toolbar = new QWidget;
-  Dialog *composer, *preferences, *overrides;
+  Dialog *composer, *preferences;
   QStackedLayout *feedback = new QStackedLayout;
   QAction *searchIcon, *addressIcon, *pasteAction;
   Button *settings = new Button("Settings", Settings);
@@ -320,7 +320,7 @@ class Deck final : public QWidget {
                 "{background:none;}")
             .arg(c.canvas.name(), mix(c.canvas, c.accent, .32).name(),
                  c.accent.name()));
-    for (auto e : {address, find}) {
+    for (auto e : {address, find, filename}) {
       e->setStyleSheet(QString("QLineEdit {background:%1;color:%2;border:1px "
                                "solid transparent;border-radius:9px;padding:0 "
                                "9px;} QLineEdit:focus {border-color:%3;}")
@@ -339,8 +339,6 @@ class Deck final : public QWidget {
           "} QComboBox::drop-down {border:none;width:22px;} "
           "QComboBox::down-arrow "
           "{width:14px;height:14px;image:url(:/chevron.svg);}");
-    for (auto spin : {limit, jobLimit})
-      spin->setStyleSheet("QSpinBox {" + style + "}");
     speed->setStyleSheet("color:" + c.accent.name());
     notice->setStyleSheet("color:" + c.red.name());
     for (auto l : findChildren<QLabel *>())
@@ -349,11 +347,8 @@ class Deck final : public QWidget {
             "color:" + (l->property("muted").toBool() ? c.soft : c.ink).name());
   }
   void newDownload() {
-    if (!composer->isVisible()) {
+    if (!composer->isVisible())
       jobLanes->setCurrentIndex(lanes->currentIndex());
-      jobLimit->setValue(limit->value());
-      jobUnpack->setChecked(unpack->isChecked());
-    }
     composer->present(544);
     address->setFocus();
     address->selectAll();
@@ -405,15 +400,25 @@ protected:
 public:
   QLineEdit *address = new QLineEdit;
   QComboBox *lanes = new QComboBox, *appearance = new QComboBox;
-  QSpinBox *limit = new QSpinBox;
-  QCheckBox *unpack = new Switch;
+  QCheckBox *unpack = new Switch, *ask = new Switch;
   QComboBox *jobLanes = new QComboBox;
-  QSpinBox *jobLimit = new QSpinBox;
-  QCheckBox *jobUnpack = new Switch;
+  QLineEdit *filename = new QLineEdit;
+  std::function<void(QUrl)> lookup;
+  std::function<void(QString)> incoming;
   Button *start = new Button("Start", Arrow, true, true);
   Button *downloads = new Button("Open downloads folder", Folder);
-  bool extracting() const {
-    return jobUnpack->isChecked() && jobUnpack->isEnabled();
+  void resolved(QString name) {
+    filename->setPlaceholderText(name.isEmpty() ? "Names from torrent"
+                                                : "File name");
+    filename->setEnabled(!name.isEmpty());
+    filename->setText(name);
+    filename->setCursorPosition(0);
+    start->setEnabled(true);
+  }
+  void reveal(Transfer *item) {
+    resetFilter();
+    tree->setCurrentItem(item);
+    tree->scrollToItem(item);
   }
   void prefill(QString text) {
     if (text.trimmed().contains('\n')) {
@@ -421,8 +426,24 @@ public:
       error("Add one link or torrent at a time.");
       return;
     }
-    address->setText(text.trimmed());
+    text = text.trimmed();
+    if (!composer->isVisible() && !ask->isChecked() && supported(text)) {
+      incoming(text);
+      return;
+    }
     newDownload();
+    address->setText(text);
+  }
+  std::function<bool(QString)> safeName;
+  static bool supported(QString text) {
+    auto url = QUrl(text.trimmed(), QUrl::StrictMode);
+    return text.trimmed().toUtf8().size() <= 16384 && url.isValid() &&
+           ((QStringList{"http", "https", "ftp", "sftp", "dav", "davs"}
+                 .contains(url.scheme()) &&
+             !url.host().isEmpty()) ||
+            (url.scheme() == "magnet" && QUrlQuery(url).hasQueryItem("xt")) ||
+            (url.isLocalFile() &&
+             url.path().endsWith(".torrent", Qt::CaseInsensitive)));
   }
   void submitted() {
     address->clear();
@@ -546,7 +567,13 @@ public:
             [this] { batch(Finished); });
     composer = new Dialog(this, "New download");
     preferences = new Dialog(this, "Settings");
-    overrides = new Dialog(composer, "This download");
+    connect(composer, &QDialog::rejected, address, &QLineEdit::clear);
+    actionsFor (*this)(nullptr, "Paste link", QKeySequence::Paste, [this] {
+      if (find->hasFocus())
+        find->paste();
+      else
+        prefill(QApplication::clipboard()->text());
+    });
     auto showSettings = [this] { preferences->present(430); };
     connect(settings, &QAbstractButton::clicked, this, showSettings);
     address->setPlaceholderText("Paste a URL or magnet link");
@@ -562,53 +589,24 @@ public:
     connect(pasteAction, &QAction::triggered, this,
             [this] { prefill(QApplication::clipboard()->text().trimmed()); });
     composer->body->addWidget(address);
-    auto summary = new QWidget;
-    auto details = new QHBoxLayout(summary);
-    details->setContentsMargins(0, 0, 0, 0);
-    auto description = new QLabel;
-    description->setProperty("muted", true);
-    description->setFont(type(font(), 13));
-    auto options = new Button("Download settings", Settings);
-    connect(options, &QAbstractButton::clicked, this, [this] {
-      overrides->present(430);
-    });
-    details->addWidget(options);
-    details->addWidget(description, 1);
-    auto single = new QLabel("1 (streaming)");
-    auto unavailable = new QLabel("Not an archive");
-    auto describe = [this, description, single, unavailable] {
-      const QUrl url(address->text().trimmed());
-      const auto suffix = url.path(QUrl::FullyEncoded).section('.', -1).toLower();
-      static const QStringList archives = {"zip", "tar", "gz", "xz", "bz2", "zst",
-                                            "tgz", "txz", "tbz2", "tzst"};
-      jobUnpack->setEnabled(url.scheme() != "magnet" && archives.contains(suffix));
-      jobUnpack->setVisible(jobUnpack->isEnabled());
-      unavailable->setVisible(!jobUnpack->isEnabled());
-      jobLanes->setVisible(!extracting());
-      single->setVisible(extracting());
-      auto n = extracting() ? 1 : jobLanes->currentData().toInt();
-      auto detail =
-          QString::number(n) + (n == 1 ? " connection" : " connections");
-      detail += "  ·  " + jobLimit->text();
-      if (extracting())
-        detail += "  ·  Extract archives";
-      description->setText(detail);
-    };
-    feedback->addWidget(summary);
+    filename->setAccessibleName("File name");
+    filename->setPlaceholderText("File name");
+    filename->setFixedHeight(42);
+    filename->setEnabled(false);
+    feedback->addWidget(filename);
     notice->setWordWrap(true);
     notice->setFixedHeight(fontMetrics().height() * 2);
     notice->setFont(type(font(), 13));
     feedback->addWidget(notice);
     composer->body->addLayout(feedback);
     auto row = new QHBoxLayout;
-    composer->body->addLayout(row);
     auto file = new Button("Open torrent", Torrent, true);
     connect(file, &QAbstractButton::clicked, this, &Deck::openTorrent);
     row->addWidget(file);
     row->addStretch();
     row->addWidget(start);
     start->setEnabled(false);
-    auto addOption = [this, single, unavailable](Dialog *window, QString title, QWidget *control) {
+    auto addOption = [](Dialog *window, QString title, QWidget *control) {
       auto line = new QHBoxLayout;
       auto label = new QLabel(title);
       label->setBuddy(control);
@@ -618,28 +616,15 @@ public:
         control->setFixedWidth(146);
       line->addWidget(label, 1);
       line->addWidget(control);
-      if (control == jobLanes || control == jobUnpack) {
-        auto hint = control == jobLanes ? single : unavailable;
-        hint->setFixedHeight(36);
-        hint->setProperty("muted", true);
-        line->addWidget(hint);
-      }
       window->body->addLayout(line);
     };
-    auto transferFields = [&](Dialog *window, QComboBox *connections,
-                              QSpinBox *speedLimit, QCheckBox *extract) {
+    for (auto count : {lanes, jobLanes}) {
       for (int n : {1, 2, 4, 8, 16})
-        connections->addItem(QString::number(n), n);
-      connections->setCurrentIndex(2);
-      speedLimit->setButtonSymbols(QAbstractSpinBox::NoButtons);
-      speedLimit->setRange(0, 9999999);
-      speedLimit->setSuffix(" KiB/s");
-      speedLimit->setSpecialValueText("Unlimited");
-      speedLimit->setToolTip("Speed limit in KiB/s · 0 for unlimited");
-      addOption(window, "Maximum connections", connections);
-      addOption(window, "Speed limit", speedLimit);
-      addOption(window, "Extract archives", extract);
-    };
+        count->addItem(QString::number(n), n);
+      count->setCurrentIndex(2);
+    }
+    addOption(composer, "Threads", jobLanes);
+    composer->body->addLayout(row);
     appearance->addItem("System", int(ThemeMode::System));
     appearance->addItem("Light", int(ThemeMode::Light));
     appearance->addItem("Dark", int(ThemeMode::Dark));
@@ -648,30 +633,42 @@ public:
     defaults->setFont(type(font(), 16, QFont::DemiBold));
     preferences->body->addSpacing(4);
     preferences->body->addWidget(defaults);
-    transferFields(preferences, lanes, limit, unpack);
-    transferFields(overrides, jobLanes, jobLimit, jobUnpack);
-    connect(address, &QLineEdit::textChanged, this, describe);
-    connect(jobLanes, &QComboBox::currentIndexChanged, this, describe);
-    connect(jobLimit, &QSpinBox::valueChanged, this, describe);
-    connect(jobUnpack, &QCheckBox::toggled, this, describe);
-    describe();
+    addOption(preferences, "Threads", lanes);
+    addOption(preferences, "Ask before downloading", ask);
+    addOption(preferences, "Extract archives", unpack);
     connect(address, &QLineEdit::textChanged, this, [this](QString text) {
-      feedback->setCurrentIndex(0);
+      feedback->setCurrentWidget(filename);
+      filename->setEnabled(false);
+      filename->setStyleSheet(address->styleSheet());
+      filename->setToolTip("File name");
+      filename->setPlaceholderText("File name");
+      filename->clear();
+      bool valid = supported(text);
       auto url = QUrl(text.trimmed(), QUrl::StrictMode);
-      bool valid =
-          text.trimmed().toUtf8().size() <= 16384 && url.isValid() &&
-          ((QStringList{"http", "https", "ftp", "sftp", "dav", "davs"}.contains(
-                url.scheme()) &&
-            !url.host().isEmpty()) ||
-           (url.scheme() == "magnet" && QUrlQuery(url).hasQueryItem("xt")) ||
-           (url.isLocalFile() &&
-            url.path().endsWith(".torrent", Qt::CaseInsensitive)));
-      start->setEnabled(valid);
-      if (!valid && !text.trimmed().isEmpty()) {
-        feedback->setCurrentWidget(notice);
-        notice->setText("Enter a supported URL, magnet link or .torrent file.");
-      }
+      start->setEnabled(false);
+      if (valid)
+        filename->setPlaceholderText("Fetching file name…");
+      else if (!text.trimmed().isEmpty())
+        error("Enter a supported URL, magnet link or .torrent file.");
+      if (lookup)
+        lookup(valid ? url : QUrl());
     });
+    connect(filename, &QLineEdit::textChanged, this, [this](QString text) {
+      if (!filename->isEnabled())
+        return;
+      const bool valid = safeName(text);
+      start->setEnabled(valid);
+      filename->setToolTip(valid ? "File name"
+                                 : "Choose a file name without path separators "
+                                   "or special characters.");
+      filename->setStyleSheet(
+          address->styleSheet() +
+          (valid ? QString()
+                 : QString("QLineEdit, QLineEdit:focus {border-color:%1;}")
+                       .arg(Colors(palette()).red.name())));
+    });
+    connect(filename, &QLineEdit::returnPressed, start,
+            &QAbstractButton::click);
     connect(address, &QLineEdit::returnPressed, start, &QAbstractButton::click);
     tree->setHeader(new Header(tree));
     tree->setHeaderLabels({"File", "Status", "Size", "Speed", ""});
@@ -771,9 +768,8 @@ public:
   void error(QString message) {
     feedback->setCurrentWidget(notice);
     notice->setText(message);
-
-    newDownload();
-    address->setFocus();
+    if (!composer->isVisible())
+      newDownload();
   }
   void resetFilter() {
     choose(0);
