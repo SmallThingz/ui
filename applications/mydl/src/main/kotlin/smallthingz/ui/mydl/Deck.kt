@@ -3,8 +3,6 @@ package smallthingz.ui.mydl
 import android.app.Activity
 import android.content.res.Configuration
 import android.os.Bundle
-import android.text.InputFilter
-import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -26,6 +24,10 @@ import kotlin.math.roundToInt
 /** Transfer queue shared by launcher, browser handoffs, and Android's share target. */
 class Deck(private val host: Activity, private val actions: Actions) : ReverbColumn(host) {
     interface Actions {
+        fun preferences(): Preferences
+        fun applyPreferences(settings: Preferences)
+        fun openSource(): Boolean
+        fun version(): String
         fun begin(link: String, lanes: Int, limit: Int, unpack: Boolean)
         fun handleBack(enabled: Boolean)
         fun folder()
@@ -48,25 +50,29 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         }
     }
 
-    private val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-        Configuration.UI_MODE_NIGHT_YES
+    private var prefs = actions.preferences()
+    private val dark = when (prefs.appearance) {
+        "Dark" -> true
+        "Light" -> false
+        else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
     private val theme = ReverbDesign.theme(host, dark)
     private val colors = theme.palette
     private val scale = theme.density.density
     private val ui = ReverbApplicationWidgets(host, theme)
     private val scroll = ReverbFormScroll(host)
-    private val form = ReverbColumn(host)
     private val queue = ReverbColumn(host)
     private val queueMotion = ReverbScreenTransition(queue)
-    private val formMotion = ReverbScreenTransition(scroll.body)
     private val empty = ui.text(secondary = true).apply { gravity = Gravity.CENTER }
     private val rows = mutableMapOf<String, Transfer>()
     private var jobs = emptyList<Job>()
     private var shown = emptyList<String>()
     private var category = "All"
-    private var lanes = 4
-    private var unpack = false
-    private var expanded = false
+    private var composer: Composer? = null
+    private var panel: SettingsPanel? = null
+    private val product = ReverbProductTopBar(host, theme, this)
+    private val contextual = row()
 
     private fun dp(n: Int) = (n * scale).roundToInt()
     private fun icon(name: ReverbIcon) = ReverbIconDrawable(name, scale, colors.ink)
@@ -74,34 +80,8 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private fun LinearLayout.place(child: View, gap: Int = 0) =
         addView(child, LayoutParams(-1, -2).apply { topMargin = dp(gap) })
 
-    private val address = ui.input().apply {
-        setSingleLine()
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        setOnEditorActionListener { _, id, _ ->
-            (id == EditorInfo.IME_ACTION_DONE).also { if (it) startDownload() }
-        }
-    }
-    private val linkField = ui.labeledInput("Download link or magnet", address)
-    private val cap = ui.input().apply {
-        setSingleLine()
-        inputType = InputType.TYPE_CLASS_NUMBER
-        filters = arrayOf(InputFilter.LengthFilter(8))
-        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-    }
-    private val options = ReverbColumn(host)
-    private val optionsMotion = ReverbScreenTransition(options)
-    private val start = ui.button("Start download", true, ::startDownload).apply {
-        setLeadingIcon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Download, scale, colors.ink))
-    }
-    private val extract = ui.toggle("Extract while downloading") {
-        unpack = it
-        bindExtraction()
-    }
-    private fun bindExtraction() { ui.bindToggle(extract, unpack) }
-    private val threads = ui.settingsSegments { isShown && hasWindowFocus() }
     private val filters = ui.settingsSegments { isShown && hasWindowFocus() && selected.isEmpty() }
-    private val add = ui.button("New download", true) { edit(true) }.apply {
+    private val add = ui.button("New download", true) { compose() }.apply {
         setLeadingIcon(icon(ReverbIcon.Add))
     }
     private val welcome = ReverbColumn(host).apply {
@@ -109,14 +89,13 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         addView(MydlMarks.empty(host, colors), LayoutParams(-2, -2))
         addView(ui.text("No downloads yet", heading = true).apply { gravity = Gravity.CENTER },
             LayoutParams(-2, -2).apply { topMargin = dp(16) })
-        addView(ui.button("New download", true) { edit(true) }.apply {
+        addView(ui.button("New download", true) { compose() }.apply {
             setLeadingIcon(icon(ReverbIcon.Add))
         }, LayoutParams(-2, -2).apply { topMargin = dp(24) })
         addView(ui.button("Open torrent", ReverbApplicationAction.ACCENT, actions::torrent)
             .apply { setLeadingIcon(deviceIcon()) },
             LayoutParams(-2, -2).apply { topMargin = dp(6) })
     }
-    private val heading = ui.text("Downloads", heading = true, role = NativeTypographyRole.HEADLINE_LARGE)
     private val search = ui.input().apply {
         setSingleLine()
         imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -128,10 +107,11 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     }
     private val find = ui.icon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Search, scale, colors.ink),
         "Search downloads") { search(true) }
-    private val folder = ui.icon(icon(ReverbIcon.Folder), "Open downloads folder", actions::folder)
     private fun deviceIcon() = icon(ReverbIcon.Library)
-    private val torrent = ui.icon(deviceIcon(), "Open torrent", actions::torrent)
-    private val close = ui.icon(icon(ReverbIcon.Close), "Close new download") { edit(false) }
+    private val filterRow = row().apply {
+        addView(filters, LayoutParams(0, -2, 1f))
+        addView(find, LayoutParams(-2, -2).apply { marginStart = dp(6) })
+    }
 
     private val selected = mutableSetOf<String>()
     private val count = ui.text(role = NativeTypographyRole.TITLE_LARGE)
@@ -184,14 +164,13 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         render()
     }
 
-    private fun updateBack() = actions.handleBack(expanded || selected.isNotEmpty() ||
+    private fun updateBack() = actions.handleBack(selected.isNotEmpty() ||
         searchField.isVisible || rows.values.any { it.open })
 
     fun back(): Boolean {
         when {
             confirming -> { confirming = false; render() }
             selected.isNotEmpty() -> deselect()
-            expanded -> edit(false)
             rows.values.any { it.expand(false) } -> Unit
             searchField.isVisible -> search(false)
             else -> return false
@@ -208,24 +187,20 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
             isAppearanceLightNavigationBars = !dark
         }
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            val bars = insets.getInsets(Type.systemBars() or Type.displayCutout() or Type.ime())
+            val mask = Type.systemBars() or Type.displayCutout()
+            val bars = insets.getInsets(if (searchField.isVisible) mask or Type.ime() else mask)
             setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
         gravity = Gravity.CENTER_HORIZONTAL
-        val header = row().apply {
-            minimumHeight = dp(84)
-            setPaddingRelative(dp(20), dp(8), dp(16), dp(8))
-            addView(heading, LayoutParams(0, -2, 1f))
+        bindHeader()
+        place(product)
+        contextual.apply {
             addView(searchField, LayoutParams(0, -2, 1f))
-            addView(find)
-            addView(folder)
-            addView(torrent)
-            addView(close)
             addView(selection, LayoutParams(-1, -2))
             addView(approval, LayoutParams(-1, -2))
         }
-        place(header)
+        place(contextual)
         scroll.isFillViewport = true
         addView(scroll, LayoutParams(-1, 0, 1f))
         addView(add, LayoutParams(-2, -2).apply {
@@ -235,43 +210,12 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
             bottomMargin = dp(20)
         })
         search.doAfterTextChanged { render() }
-        val paste = ui.button("Paste", ReverbApplicationAction.ACCENT) {
-            val value = actions.clipboardLink()
-            if (value == null) linkField.setError("No download link on the clipboard")
-            else link(value)
-        }
-        val clear = ui.icon(icon(ReverbIcon.Close), "Clear link") { address.setText("") }
-        linkField.setTrailingContent(paste)
-        address.doAfterTextChanged {
-            linkField.setError(null)
-            updateLink()
-            linkField.setTrailingContent(if (it.isNullOrEmpty()) paste else clear)
-        }
-        form.place(linkField)
-        threads.onSelectionRequest = { lanes = it.toInt(); bindThreads(); true }
-        options.place(ui.selectorRow("Connections", threads), 16)
-        options.place(extract, 4)
-        options.place(ui.labeledInput("Speed limit (KiB/s)", cap).apply {
-            setSupportingText("Leave blank for unlimited speed")
-        }, 12)
-        options.isVisible = false
-        optionsMotion.transitionTo(false)
-        form.place(options)
-        form.place(row().apply {
-            addView(ui.button("Options", ReverbApplicationAction.ACCENT) {
-                options.isVisible = !options.isVisible
-                optionsMotion.transitionTo(options.isVisible)
-            }.apply { setLeadingIcon(icon(ReverbIcon.Settings)) })
-            addView(start, LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        }, 12)
-        updateLink()
         filters.onSelectionRequest = { category = it; render(); true }
         scroll.body.apply {
             clipToPadding = false
             setPaddingRelative(dp(16), dp(4), dp(16), dp(24))
             place(welcome)
-            place(form)
-            place(filters, 4)
+            place(filterRow, 8)
             addView(queue, LayoutParams(-1, -2).apply {
                 topMargin = dp(12)
                 marginStart = -dp(10)
@@ -279,27 +223,45 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
             })
             place(empty, 32)
         }
-        bindThreads()
-        bindExtraction()
         render()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
             .coerceIn(0, dp(720))
-        getChildAt(0).layoutParams.width = width
+        contextual.layoutParams.width = width
         scroll.layoutParams.width = width
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun bindThreads() {
-        threads.bind(listOf("1", "2", "4", "8", "16").map { NativeChoice(it, it) },
-            lanes.toString(), colors.settingsControls, scale)
+    private fun bindHeader() {
+        contextual.setPaddingRelative(dp(16), dp(6), dp(16), dp(6))
+        product.bind(
+            theme, ReverbProductIdentity.Launcher(host.applicationInfo.icon),
+            "About mydl", {
+                val details = ReverbAboutDetails("mydl", actions.version(), "Shared UI source",
+                    "SmallThingz/ui", "Unable to open GitHub")
+                product.openAbout(theme, details, "About mydl", actions::openSource)
+            },
+            ReverbHeaderAction("Open downloads folder", actions::folder, icon = ReverbIcon.Folder),
+            ReverbHeaderAction("Settings", { settings() }),
+            circularLauncherOutline = true,
+        )
+    }
+
+    private fun settings(initial: Preferences = prefs) {
+        if (panel != null || composer != null || host.isFinishing || host.isDestroyed) return
+        panel = SettingsPanel(host, product, theme, initial, { new ->
+            prefs = new
+            actions.applyPreferences(new)
+            render()
+        }, { panel = null })
+        panel?.show()
     }
 
     fun torrentUnavailable() {
-        edit(true)
-        linkField.setError("No file picker available")
+        if (composer == null) compose()
+        composer?.torrentUnavailable()
     }
 
     private fun hideKeyboard() {
@@ -320,78 +282,54 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         scroll.smoothScrollTo(0, 0)
     }
 
-    private fun edit(open: Boolean) {
+    private fun compose(initial: String = "", restored: Bundle? = null) {
+        if (host.isFinishing || host.isDestroyed) return
+        panel?.dismiss()
+        panel = null
+        product.closeAbout()
+        composer?.dismiss()
         selected.clear()
-        confirming = false
-        expanded = open
-        if (searchField.isVisible || search.text.isNotEmpty()) search(false)
-        if (!open) hideKeyboard()
+        if (searchField.isVisible) search(false)
         render()
-        scroll.smoothScrollTo(0, 0)
-    }
-
-    private fun valid(value: String): Boolean {
-        if (value.length > 16384 || value.any { it.isWhitespace() }) return false
-        val uri = android.net.Uri.parse(value)
-        return when (uri.scheme) {
-            "http", "https", "dav", "davs", "ftp" -> !uri.host.isNullOrBlank()
-            "magnet" -> value.startsWith("magnet:?") && value.contains("xt=")
-            "content" -> value == host.intent.dataString
-            else -> false
+        val callbacks = object : Actions by actions {
+            override fun begin(link: String, lanes: Int, limit: Int, unpack: Boolean) {
+                category = "All"
+                actions.begin(link, lanes, limit, unpack)
+                scroll.smoothScrollTo(0, 0)
+            }
         }
-    }
-
-    private fun updateLink() {
-        val value = address.text.toString().trim()
-        ui.bindButton(start, valid(value), primary = true)
-        val uri = android.net.Uri.parse(value)
-        val extension = uri.lastPathSegment.orEmpty().substringAfterLast('.', "").lowercase()
-        extract.isVisible = uri.scheme !in listOf("content", "magnet") && extension !in nonArchives
-    }
-
-    private fun startDownload() {
-        val value = address.text.toString().trim()
-        if (!valid(value)) {
-            linkField.setError("Enter a valid link or magnet")
-            address.requestFocus()
-            return
+        lateinit var next: Composer
+        next = Composer(host, theme, callbacks, prefs.defaults, initial, restored) {
+            if (composer === next) composer = null
         }
-        category = "All"
-        actions.begin(value, lanes, cap.text.toString().toIntOrNull() ?: 0, unpack && extract.isVisible)
-        address.setText("")
-        edit(false)
+        composer = next
+        next.show()
     }
 
     fun link(value: String) {
-        address.setText(value)
-        address.setSelection(0)
-        edit(true)
+        if (isAttachedToWindow) compose(value) else post { compose(value) }
     }
 
     fun save(out: Bundle) {
         if (searchField.isVisible || search.text.isNotEmpty()) out.putString("query", search.text.toString())
-        out.putString("draft", address.text.toString())
-        out.putString("limit", cap.text.toString())
-        out.putInt("lanes", lanes)
-        out.putBoolean("unpack", unpack)
-        out.putBoolean("options", options.isVisible)
-        out.putBoolean("expanded", expanded)
         out.putString("filter", category)
+        composer?.let { out.putBundle("composer", it.save()) }
+        panel?.let { out.putBundle("panel", it.values().bundle()) }
     }
 
     fun restore(state: Bundle) {
         searchField.isVisible = state.containsKey("query")
         search.setText(state.getString("query", ""))
-        address.setText(state.getString("draft", ""))
-        cap.setText(state.getString("limit", ""))
-        lanes = state.getInt("lanes", 4)
-        unpack = state.getBoolean("unpack")
-        options.isVisible = state.getBoolean("options")
-        expanded = state.getBoolean("expanded")
         category = state.getString("filter", "All")
-        bindThreads()
-        bindExtraction()
         render()
+        state.getBundle("composer")?.let { post { compose(restored = it) } }
+        state.getBundle("panel")?.let { post { settings(Preferences.from(it)) } }
+    }
+
+    fun dispose() {
+        composer?.dismiss()
+        panel?.dismiss()
+        product.closeAbout()
     }
 
     fun submit(next: List<Job>) {
@@ -416,27 +354,23 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         remove.isVisible = chosen.none { it.category == "Active" }
         if (!selecting && search.text.isNotEmpty() && jobs.isNotEmpty()) searchField.isVisible = true
         val searching = searchField.isVisible
-        welcome.isVisible = jobs.isEmpty() && !expanded
+        welcome.isVisible = jobs.isEmpty()
         scroll.body.gravity = if (welcome.isVisible) Gravity.CENTER else Gravity.TOP
-        heading.isVisible = !searching && !selecting
-        val label = if (expanded) "New download" else "Downloads"
-        if (heading.text != label) heading.text = label
-        find.isVisible = !selecting && !searching && !expanded && jobs.isNotEmpty()
-        folder.isVisible = !selecting && !searching && !expanded
-        torrent.isVisible = expanded
-        add.isVisible = !selecting && !searching && jobs.isNotEmpty() && !expanded
-        close.isVisible = expanded
-        form.isVisible = expanded
-        formMotion.transitionTo(expanded to welcome.isVisible)
-        filters.isVisible = jobs.isNotEmpty() && !expanded
-        if (filters.isVisible) {
-            filters.alpha = if (selecting) 0.5f else 1f
+        product.isVisible = !selecting && !searching
+        contextual.isVisible = !product.isVisible
+        find.isVisible = !searching
+        add.isVisible = !selecting && !searching && jobs.isNotEmpty()
+        filterRow.isVisible = jobs.isNotEmpty()
+        if (filterRow.isVisible) {
+            filterRow.alpha = if (selecting) 0.5f else 1f
+            find.isEnabled = !selecting
             filters.isEnabled = !selecting
             filters.bind(listOf("All", "Active", "Stopped", "Done").map { NativeChoice(it, it) },
                 category, colors.settingsControls, scale)
         }
         val query = search.text.toString().trim()
-        val visible = jobs.filter {
+        val ordered = if (prefs.activeFirst) jobs.sortedBy { it.category != "Active" } else jobs
+        val visible = ordered.filter {
             it.id in selected || (category == "All" || it.category == category) &&
                 (it.title.contains(query, true) || it.source.contains(query, true))
         }
@@ -545,7 +479,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
                 if (selected.isEmpty()) expand(!open) else bound?.let { select(it.id) }
             }
             setOnLongClickListener {
-                if (expanded) false else {
+                if (composer != null) false else {
                     bound?.let { select(it.id) }
                     true
                 }
@@ -662,9 +596,6 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     }
 
     private companion object {
-        val nonArchives = setOf("pdf", "txt", "doc", "docx", "jpg", "jpeg", "png", "webp",
-            "gif", "mp3", "mp4", "ogg", "flac", "m4a", "webm", "mkv", "avi", "wav", "torrent",
-            "apk", "exe", "msi", "iso")
         val percentage = Regex("\\(?(\\d+)%\\)?")
         val sizeUnit = Regex("(\\d)([KMGTPE]?i?B)")
         val timeUnit = Regex("([hm])(?=\\d)")

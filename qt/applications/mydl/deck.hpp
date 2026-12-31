@@ -1,7 +1,8 @@
 #pragma once
-#include "visuals.hpp"
+#include "dialog.hpp"
 #include <QtWidgets>
 #include <smallthingz/chrome.hpp>
+#include <smallthingz/desktop_theme.hpp>
 #include <smallthingz/pane.hpp>
 #include <smallthingz/sharp_style.hpp>
 #include <smallthingz/surface_palette.hpp>
@@ -150,16 +151,18 @@ class Deck final : public QWidget {
   QLineEdit *find = new QLineEdit;
   QLabel *notice = new QLabel, *empty = new QLabel, *speed = new QLabel,
          *selection = new QLabel, *art = new QLabel;
-  QLabel *title = new QLabel;
-  QWidget *choices = new QWidget;
   QWidget *welcome = new QWidget, *sidebar = new QWidget, *tools = new QWidget,
-          *composer = new QWidget;
+          *toolbar = new QWidget;
+  Dialog *composer, *preferences, *overrides;
+  QStackedLayout *feedback = new QStackedLayout;
+  QAction *searchIcon, *addressIcon, *pasteAction;
+  Button *settings = new Button("Settings", Settings);
   QVBoxLayout *content;
   Button *narrow = new Button("Filter downloads", Library),
          *bulk = new Button("Actions", More),
          *sort = new Button("Sort downloads", Sort);
   Button *create = new Button("New download", Add, true, true),
-         *torrent = new Button("Open torrent", Torrent, true);
+         *torrent = new Button("Open torrent", Torrent);
   Button *pauseAll = new Button("Pause visible downloads", Halt),
          *resumeAll = new Button("Resume / retry visible downloads", Play),
          *clearAll = new Button("Clear completed from view", Broom),
@@ -171,8 +174,6 @@ class Deck final : public QWidget {
   int filter = 0;
   bool queued = false;
   qint64 serial = 0;
-  QPropertyAnimation *reveal =
-      new QPropertyAnimation(composer, "maximumHeight", this);
   void requestRefresh() {
     if (queued)
       return;
@@ -267,29 +268,16 @@ class Deck final : public QWidget {
     sort->setVisible(wide || !selected);
     auto preferred = pauseAll->isEnabled() ? pauseAll : resumeAll;
     for (auto button : {pauseAll, resumeAll, clearAll})
-      button->setVisible(wide || (selected && button == preferred && button->isEnabled()));
+      button->setVisible(
+          wide || (selected && button == preferred && button->isEnabled()));
     bulk->setVisible(!wide);
-    for (auto b : {torrent, create}) {
-      b->setToolButtonStyle(width() >= 1060 ? Qt::ToolButtonTextBesideIcon
-                                            : Qt::ToolButtonIconOnly);
-      b->setFixedSize(b->sizeHint());
-    }
+    create->setToolButtonStyle(width() >= 1040 ? Qt::ToolButtonTextBesideIcon
+                                               : Qt::ToolButtonIconOnly);
+    create->setFixedSize(create->sizeHint());
+    torrent->setVisible(width() >= 750);
+    find->setVisible(!selected || width() >= 800);
     find->setPlaceholderText(width() >= 1160 ? "Search downloads" : "Search");
-    content->setContentsMargins(wide ? 26 : 12, wide ? 21 : 12, wide ? 20 : 12,
-                                0);
-    bool entering = composer->isEnabled();
-    create->primary = !entering;
-    create->update();
-    choices->setVisible(!entering);
-    title->setText(entering ? "New download" : "Drop a link or torrent here");
-    art->setVisible(height() > 500 || !entering);
-    if (content->indexOf(composer) != (populated ? 2 : 3)) {
-      content->removeWidget(composer);
-      content->insertWidget(populated ? 2 : 3, composer);
-    }
-    composer->setMaximumWidth(populated ? QWIDGETSIZE_MAX : 700);
-    content->setStretch(1, populated ? 0 : 1);
-    content->setStretch(5, populated ? 0 : 1);
+    content->setContentsMargins(wide ? 26 : 12, 0, wide ? 20 : 12, 0);
     bool previous = tree->isColumnHidden(Rate);
     int available = width() - (wide ? 270 : 24);
     tree->setColumnHidden(Bytes, available < 760);
@@ -312,6 +300,10 @@ class Deck final : public QWidget {
       w->setAutoFillBackground(true);
     };
     fill(sidebar, c.panel, c.ink);
+    fill(toolbar, c.panel, c.ink);
+    searchIcon->setIcon(QIcon(symbol(Search, c.soft)));
+    addressIcon->setIcon(QIcon(symbol(Link, c.accent)));
+    pasteAction->setIcon(QIcon(symbol(Clipboard, c.accent)));
     QPalette p = palette();
     p.setColor(QPalette::Base, c.canvas);
     p.setColor(QPalette::Text, c.ink);
@@ -341,18 +333,14 @@ class Deck final : public QWidget {
     auto style = QString("background:%1;color:%2;border:none;border-radius:7px;"
                          "padding:5px 9px;")
                      .arg(c.field.name(), c.ink.name());
-    lanes->setStyleSheet("QComboBox {" + style +
-                         "} QComboBox::drop-down {border:none;width:22px;} "
-                         "QComboBox::down-arrow "
-                         "{width:14px;height:14px;image:url(:/chevron.svg);}");
-    limit->setStyleSheet("QSpinBox {" + style + "}");
-    unpack->setStyleSheet(
-        QString("QCheckBox {spacing:8px;color:%1;} QCheckBox::indicator "
-                "{width:18px;height:18px;border-radius:5px;background:%2;} "
-                "QCheckBox::indicator:checked "
-                "{background:%3;image:url(:/tick.svg);}")
-            .arg(c.ink.name(), mix(c.canvas, c.ink, .18).name(),
-                 c.primary.name()));
+    for (auto combo : {lanes, jobLanes, appearance})
+      combo->setStyleSheet(
+          "QComboBox {" + style +
+          "} QComboBox::drop-down {border:none;width:22px;} "
+          "QComboBox::down-arrow "
+          "{width:14px;height:14px;image:url(:/chevron.svg);}");
+    for (auto spin : {limit, jobLimit})
+      spin->setStyleSheet("QSpinBox {" + style + "}");
     speed->setStyleSheet("color:" + c.accent.name());
     notice->setStyleSheet("color:" + c.red.name());
     for (auto l : findChildren<QLabel *>())
@@ -360,23 +348,20 @@ class Deck final : public QWidget {
         l->setStyleSheet(
             "color:" + (l->property("muted").toBool() ? c.soft : c.ink).name());
   }
-  void expand(bool on) {
-    composer->setEnabled(on);
-    layoutColumns();
-    reveal->stop();
-    reveal->setStartValue(composer->maximumHeight());
-    reveal->setEndValue(on ? composer->sizeHint().height() : 0);
-    reveal->start();
-
-    if (on) {
-      address->setFocus();
-      address->selectAll();
-    } else
-      tree->setFocus();
+  void newDownload() {
+    if (!composer->isVisible()) {
+      jobLanes->setCurrentIndex(lanes->currentIndex());
+      jobLimit->setValue(limit->value());
+      jobUnpack->setChecked(unpack->isChecked());
+    }
+    composer->present(544);
+    address->setFocus();
+    address->selectAll();
   }
   void openTorrent() {
-    auto path = QFileDialog::getOpenFileName(this, "Open torrent", {},
-                                             "Torrents (*.torrent)");
+    auto path = QFileDialog::getOpenFileName(
+        composer->isVisible() ? static_cast<QWidget *>(composer) : this,
+        "Open torrent", {}, "Torrents (*.torrent)");
     if (!path.isEmpty())
       prefill(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded));
   }
@@ -419,23 +404,29 @@ protected:
 
 public:
   QLineEdit *address = new QLineEdit;
-  QComboBox *lanes = new QComboBox;
+  QComboBox *lanes = new QComboBox, *appearance = new QComboBox;
   QSpinBox *limit = new QSpinBox;
-  QCheckBox *unpack = new QCheckBox("Extract archives");
+  QCheckBox *unpack = new Switch;
+  QComboBox *jobLanes = new QComboBox;
+  QSpinBox *jobLimit = new QSpinBox;
+  QCheckBox *jobUnpack = new Switch;
   Button *start = new Button("Start", Arrow, true, true);
-  Button *downloads = new Button("Open folder", Folder, true);
+  Button *downloads = new Button("Open downloads folder", Folder);
+  bool extracting() const {
+    return jobUnpack->isChecked() && jobUnpack->isEnabled();
+  }
   void prefill(QString text) {
     if (text.trimmed().contains('\n')) {
       address->clear();
       error("Add one link or torrent at a time.");
       return;
     }
-    address->setText(text);
-    expand(true);
+    address->setText(text.trimmed());
+    newDownload();
   }
   void submitted() {
     address->clear();
-    expand(false);
+    composer->accept();
   }
   Deck() {
     auto family = font();
@@ -445,7 +436,12 @@ public:
     resize(1160, 670);
     setMinimumSize(510, 456);
     setAcceptDrops(true);
-    auto root = new QHBoxLayout(this);
+    auto frame = new QVBoxLayout(this);
+    frame->setContentsMargins(0, 0, 0, 0);
+    frame->setSpacing(0);
+    frame->addWidget(toolbar);
+    auto root = new QHBoxLayout;
+    frame->addLayout(root, 1);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
     auto nav = new QVBoxLayout(sidebar);
@@ -453,15 +449,23 @@ public:
     nav->setSpacing(4);
     sidebar->setFixedWidth(222);
     auto brand = new QHBoxLayout;
-    brand->setContentsMargins(10, 0, 0, 25);
+    auto header = new QHBoxLayout(toolbar);
+    header->setContentsMargins(16, 10, 14, 10);
+    toolbar->setFixedHeight(60);
+    header->setSpacing(6);
+    header->addLayout(brand);
+    brand->setContentsMargins(0, 0, 8, 0);
     brand->setSpacing(10);
     auto mark = new QLabel;
-    mark->setPixmap(windowIcon().pixmap(36));
+    mark->setPixmap(windowIcon().pixmap(32));
     auto name = new QLabel("mydl");
-    name->setFont(type(font(), 25, QFont::Bold));
+    name->setFont(type(font(), 22, QFont::Bold));
     brand->addWidget(mark);
-    brand->addWidget(name, 1);
-    nav->addLayout(brand);
+    brand->addWidget(name);
+    header->addWidget(tools, 1);
+    header->addStretch();
+    header->addWidget(downloads);
+    header->addWidget(settings);
     auto navMenu = menuFor(narrow);
     for (int i = 0; i < 5; ++i) {
       auto category = new Category(i, names[i]);
@@ -477,13 +481,13 @@ public:
     speed->setMargin(12);
     speed->setToolTip("Total download speed");
     nav->addWidget(speed);
-    nav->addWidget(downloads, 0, Qt::AlignLeft);
+
     root->addWidget(sidebar);
     content = new QVBoxLayout;
     content->setSpacing(0);
     root->addLayout(content, 1);
     auto bar = new QHBoxLayout(tools);
-    bar->setContentsMargins(0, 0, 0, 14);
+    bar->setContentsMargins(0, 0, 0, 0);
     bar->setSpacing(5);
     bar->addWidget(narrow);
     find->setPlaceholderText("Search downloads");
@@ -492,8 +496,8 @@ public:
     find->setFixedHeight(39);
     find->setMinimumWidth(80);
     find->setMaximumWidth(280);
-    find->addAction(QIcon(symbol(Search, Colors(palette()).soft)),
-                    QLineEdit::LeadingPosition);
+    searchIcon = find->addAction(QIcon(symbol(Search, Colors(palette()).soft)),
+                                 QLineEdit::LeadingPosition);
     bar->addWidget(find, 4);
     bar->addStretch(1);
     bar->addWidget(selection);
@@ -524,15 +528,10 @@ public:
         a->setText(button->toolTip());
       });
     }
-    menu->addAction(downloads->image(), "Open folder", downloads,
-                    &QAbstractButton::click);
     bar->addWidget(bulk);
-    bar->addSpacing(6);
     bar->addWidget(torrent);
     bar->addWidget(create);
-    content->addWidget(tools);
-    content->addStretch(1);
-    connect(create, &QAbstractButton::clicked, this, [this] { expand(true); });
+    connect(create, &QAbstractButton::clicked, this, &Deck::newDownload);
     connect(torrent, &QAbstractButton::clicked, this, &Deck::openTorrent);
     connect(cancelSelection, &QAbstractButton::clicked, tree,
             &QTreeWidget::clearSelection);
@@ -545,52 +544,119 @@ public:
             [this] { batch(Paused); });
     connect(clearAll, &QAbstractButton::clicked, this,
             [this] { batch(Finished); });
-    content->addWidget(composer);
-    auto clip = new QVBoxLayout(composer);
-    clip->setContentsMargins(0, 0, 0, 0);
-    auto fields = new QWidget;
-    clip->addWidget(fields, 0, Qt::AlignTop);
-    auto form = new QVBoxLayout(fields);
-    form->setSizeConstraint(QLayout::SetMinimumSize);
-    form->setContentsMargins(0, 0, 0, 14);
-    auto input = new QHBoxLayout;
-    form->addLayout(input);
+    composer = new Dialog(this, "New download");
+    preferences = new Dialog(this, "Settings");
+    overrides = new Dialog(composer, "This download");
+    auto showSettings = [this] { preferences->present(430); };
+    connect(settings, &QAbstractButton::clicked, this, showSettings);
     address->setPlaceholderText("Paste a URL or magnet link");
     address->setAccessibleName("Download address");
     address->setAcceptDrops(false);
-    address->setClearButtonEnabled(true);
-    address->setFixedHeight(40);
-    auto close = new Button("Close", Close);
-    input->addWidget(address, 1);
-    input->addWidget(start);
-    input->addWidget(close);
-    connect(close, &QAbstractButton::clicked, this, [this] { expand(false); });
-    start->setEnabled(false);
+    address->setFixedHeight(48);
+    address->setMaxLength(16385);
+    addressIcon = address->addAction(QIcon(), QLineEdit::LeadingPosition);
+    addressIcon->setEnabled(false);
+    pasteAction = address->addAction(QIcon(), QLineEdit::TrailingPosition);
+    pasteAction->setText("Paste link");
+    pasteAction->setToolTip("Paste link");
+    connect(pasteAction, &QAction::triggered, this,
+            [this] { prefill(QApplication::clipboard()->text().trimmed()); });
+    composer->body->addWidget(address);
+    auto summary = new QWidget;
+    auto details = new QHBoxLayout(summary);
+    details->setContentsMargins(0, 0, 0, 0);
+    auto description = new QLabel;
+    description->setProperty("muted", true);
+    description->setFont(type(font(), 13));
+    auto options = new Button("Download settings", Settings);
+    connect(options, &QAbstractButton::clicked, this, [this] {
+      overrides->present(430);
+    });
+    details->addWidget(options);
+    details->addWidget(description, 1);
+    auto single = new QLabel("1 (streaming)");
+    auto unavailable = new QLabel("Not an archive");
+    auto describe = [this, description, single, unavailable] {
+      const QUrl url(address->text().trimmed());
+      const auto suffix = url.path(QUrl::FullyEncoded).section('.', -1).toLower();
+      static const QStringList archives = {"zip", "tar", "gz", "xz", "bz2", "zst",
+                                            "tgz", "txz", "tbz2", "tzst"};
+      jobUnpack->setEnabled(url.scheme() != "magnet" && archives.contains(suffix));
+      jobUnpack->setVisible(jobUnpack->isEnabled());
+      unavailable->setVisible(!jobUnpack->isEnabled());
+      jobLanes->setVisible(!extracting());
+      single->setVisible(extracting());
+      auto n = extracting() ? 1 : jobLanes->currentData().toInt();
+      auto detail =
+          QString::number(n) + (n == 1 ? " connection" : " connections");
+      detail += "  ·  " + jobLimit->text();
+      if (extracting())
+        detail += "  ·  Extract archives";
+      description->setText(detail);
+    };
+    feedback->addWidget(summary);
+    notice->setWordWrap(true);
+    notice->setFixedHeight(fontMetrics().height() * 2);
+    notice->setFont(type(font(), 13));
+    feedback->addWidget(notice);
+    composer->body->addLayout(feedback);
     auto row = new QHBoxLayout;
-    form->addLayout(row);
-    for (int n : {1, 2, 4, 8, 16})
-      lanes->addItem(
-          QString::number(n) + (n == 1 ? " connection" : " connections"), n);
-    lanes->setCurrentIndex(2);
-    lanes->setAccessibleName("Maximum connections");
-    limit->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    limit->setMinimumWidth(108);
-    limit->setRange(0, 9999999);
-    limit->setSuffix(" KiB/s");
-    limit->setSpecialValueText("Unlimited");
-    limit->setAccessibleName("Speed limit");
-    limit->setToolTip("Speed limit in KiB/s · 0 for unlimited");
+    composer->body->addLayout(row);
+    auto file = new Button("Open torrent", Torrent, true);
+    connect(file, &QAbstractButton::clicked, this, &Deck::openTorrent);
+    row->addWidget(file);
     row->addStretch();
-    row->addWidget(lanes);
-    auto speedTitle = new QLabel("Speed limit");
-    speedTitle->setProperty("muted", true);
-    row->addSpacing(6);
-    row->addWidget(speedTitle);
-    row->addWidget(limit);
-    row->addSpacing(6);
-    row->addWidget(unpack);
+    row->addWidget(start);
+    start->setEnabled(false);
+    auto addOption = [this, single, unavailable](Dialog *window, QString title, QWidget *control) {
+      auto line = new QHBoxLayout;
+      auto label = new QLabel(title);
+      label->setBuddy(control);
+      control->setAccessibleName(title);
+      control->setFixedHeight(36);
+      if (!qobject_cast<QCheckBox *>(control))
+        control->setFixedWidth(146);
+      line->addWidget(label, 1);
+      line->addWidget(control);
+      if (control == jobLanes || control == jobUnpack) {
+        auto hint = control == jobLanes ? single : unavailable;
+        hint->setFixedHeight(36);
+        hint->setProperty("muted", true);
+        line->addWidget(hint);
+      }
+      window->body->addLayout(line);
+    };
+    auto transferFields = [&](Dialog *window, QComboBox *connections,
+                              QSpinBox *speedLimit, QCheckBox *extract) {
+      for (int n : {1, 2, 4, 8, 16})
+        connections->addItem(QString::number(n), n);
+      connections->setCurrentIndex(2);
+      speedLimit->setButtonSymbols(QAbstractSpinBox::NoButtons);
+      speedLimit->setRange(0, 9999999);
+      speedLimit->setSuffix(" KiB/s");
+      speedLimit->setSpecialValueText("Unlimited");
+      speedLimit->setToolTip("Speed limit in KiB/s · 0 for unlimited");
+      addOption(window, "Maximum connections", connections);
+      addOption(window, "Speed limit", speedLimit);
+      addOption(window, "Extract archives", extract);
+    };
+    appearance->addItem("System", int(ThemeMode::System));
+    appearance->addItem("Light", int(ThemeMode::Light));
+    appearance->addItem("Dark", int(ThemeMode::Dark));
+    addOption(preferences, "Appearance", appearance);
+    auto defaults = new QLabel("New downloads");
+    defaults->setFont(type(font(), 16, QFont::DemiBold));
+    preferences->body->addSpacing(4);
+    preferences->body->addWidget(defaults);
+    transferFields(preferences, lanes, limit, unpack);
+    transferFields(overrides, jobLanes, jobLimit, jobUnpack);
+    connect(address, &QLineEdit::textChanged, this, describe);
+    connect(jobLanes, &QComboBox::currentIndexChanged, this, describe);
+    connect(jobLimit, &QSpinBox::valueChanged, this, describe);
+    connect(jobUnpack, &QCheckBox::toggled, this, describe);
+    describe();
     connect(address, &QLineEdit::textChanged, this, [this](QString text) {
-      notice->hide();
+      feedback->setCurrentIndex(0);
       auto url = QUrl(text.trimmed(), QUrl::StrictMode);
       bool valid =
           text.trimmed().toUtf8().size() <= 16384 && url.isValid() &&
@@ -602,26 +668,11 @@ public:
             url.path().endsWith(".torrent", Qt::CaseInsensitive)));
       start->setEnabled(valid);
       if (!valid && !text.trimmed().isEmpty()) {
+        feedback->setCurrentWidget(notice);
         notice->setText("Enter a supported URL, magnet link or .torrent file.");
-        notice->show();
-      }
-      if (composer->isEnabled()) {
-        if (reveal->state() == QAbstractAnimation::Running)
-          reveal->setEndValue(composer->sizeHint().height());
-        else
-          composer->setMaximumHeight(composer->sizeHint().height());
       }
     });
     connect(address, &QLineEdit::returnPressed, start, &QAbstractButton::click);
-    notice->hide();
-    notice->setWordWrap(true);
-    form->addWidget(notice);
-    composer->setEnabled(false);
-    composer->setMaximumHeight(0);
-    reveal->setDuration(170);
-    reveal->setEasingCurve(QEasingCurve::OutCubic);
-    connect(reveal, &QPropertyAnimation::finished, this,
-            [this] { layoutColumns(); });
     tree->setHeader(new Header(tree));
     tree->setHeaderLabels({"File", "Status", "Size", "Speed", ""});
     tree->setItemDelegate(new Row(tree));
@@ -649,24 +700,26 @@ public:
         QPixmap(":/inbox.svg").scaledToWidth(288, Qt::SmoothTransformation));
     intro->addWidget(art, 0, Qt::AlignCenter);
 
+    auto title = new QLabel("Drop a link or torrent here");
     title->setFont(type(font(), 26, QFont::Bold));
     intro->addWidget(title, 0, Qt::AlignCenter);
-    auto paste = new Button("Paste link", Clipboard, true, true);
-    auto file = new Button("Open torrent", Torrent, true);
-    auto ctas = new QHBoxLayout(choices);
-    ctas->setContentsMargins(0, 0, 0, 0);
+    auto newLink = new Button("New download", Add, true, true);
+    auto open = new Button("Open torrent", Torrent, true);
+    auto ctas = new QHBoxLayout;
     ctas->setSpacing(8);
     ctas->addStretch();
-    ctas->addWidget(paste);
-    ctas->addWidget(file);
+    ctas->addWidget(newLink);
+    ctas->addWidget(open);
     ctas->addStretch();
     intro->addSpacing(5);
-    intro->addWidget(choices);
-    content->insertWidget(3, welcome);
-    content->addStretch(1);
-    connect(paste, &QAbstractButton::clicked, this,
-            [this] { prefill(QApplication::clipboard()->text().trimmed()); });
-    connect(file, &QAbstractButton::clicked, this, &Deck::openTorrent);
+    intro->addLayout(ctas);
+    content->addWidget(welcome, 0, Qt::AlignCenter);
+    connect(newLink, &QAbstractButton::clicked, this, &Deck::newDownload);
+    connect(open, &QAbstractButton::clicked, this, &Deck::openTorrent);
+    actionsFor (*this)(nullptr, "Settings", QKeySequence("Ctrl+,"),
+                       showSettings);
+    actionsFor (*this)(nullptr, "New download", QKeySequence::New,
+                       [this] { newDownload(); });
     actionsFor (*this)(nullptr, "Search", QKeySequence::Find, [this] {
       if (items.isEmpty())
         return;
@@ -676,11 +729,9 @@ public:
       find->selectAll();
     });
     actionsFor (*this)(nullptr, "Address", QKeySequence("Ctrl+L"),
-                       [this] { expand(true); });
+                       [this] { newDownload(); });
     actionsFor (*this)(nullptr, "Cancel", QKeySequence("Escape"), [this] {
-      if (composer->maximumHeight())
-        expand(false);
-      else if (!tree->selectedItems().isEmpty())
+      if (!tree->selectedItems().isEmpty())
         tree->clearSelection();
       else
         find->clear();
@@ -718,9 +769,10 @@ public:
     refresh();
   }
   void error(QString message) {
+    feedback->setCurrentWidget(notice);
     notice->setText(message);
-    notice->show();
-    expand(true);
+
+    newDownload();
     address->setFocus();
   }
   void resetFilter() {

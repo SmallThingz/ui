@@ -63,7 +63,9 @@ enum Glyph {
   Page,
   Photo,
   Clipboard,
-  More
+  More,
+  Settings,
+  Link
 };
 inline QPixmap symbol(Glyph id, QColor color) {
   static const char *paths[] = {
@@ -91,7 +93,12 @@ inline QPixmap symbol(Glyph id, QColor color) {
       "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h4",
       "M3 4h18v16H3zM3 16l6-6 5 5 3-3 4 4",
       "M8 5H5v16h14V5h-3M8 3h8v4H8zM9 14l2 2 4-4",
-      "M4 11h1v1H4zM12 11h1v1h-1zM20 11h1v1h-1z"};
+      "M4 11h1v1H4zM12 11h1v1h-1zM20 11h1v1h-1z",
+      "M10 2h4l.7 2.8 2.3 1.3 2.8-.8 2 3.4-2.1 2v2.6l2.1 2-2 3.4-2.8-.8-2.3 "
+      "1.3L14 22h-4l-.7-2.8L7 17.9l-2.8.8-2-3.4 2.1-2v-2.6l-2.1-2 2-3.4 2.8.8 "
+      "2.3-1.3z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
+      "M10 13a5 5 0 0 1 0-7l2.5-2.5a5 5 0 0 1 7 7L17 13 M14 11a5 5 0 0 1 0 "
+      "7l-2.5 2.5a5 5 0 0 1-7-7L7 11"};
   QString key = "mydl" + QString::number(id) + color.name();
   QPixmap pix;
   if (!QPixmapCache::find(key, &pix)) {
