@@ -45,10 +45,11 @@ class ReverbBrowserChromeTrailingScrollHostTest {
             val anchor = Rect(if (rtl) 14 else 318, if (bottom) 580 else 26,
                 if (rtl) 62 else 366, if (bottom) 628 else 74)
             val p = requireNotNull(browserOverflowPlacement(frame, anchor, rtl, 8, 280))
-            assertEquals(bottom, p.above)
+            assertEquals(false, p.above)
             assertEquals(280, p.width)
             assertEquals(if (rtl) 18 else 82, p.left)
-            assertEquals(if (bottom) 580 else 28, p.edge)
+            assertEquals(if (bottom) 28 else 82, p.edge)
+            assertEquals(p.edge, p.top(120))
             val y = p.top(p.maxHeight)
             assertTrue(y >= 28 && y + p.maxHeight <= 632)
         }

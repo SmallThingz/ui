@@ -190,12 +190,15 @@ internal fun browserOverflowPlacement(frame: Rect, anchor: Rect, rtl: Boolean,
     if (r <= l || b <= t) return null
     val width = minOf(maximumWidth, r - l)
     if (width <= 0) return null
-    val above = anchor.centerY() >= frame.centerY()
-    val edge = anchor.top.coerceIn(t, b)
-    val height = if (above) edge - t else b - edge
+    // Keep the first actions at the top even with a bottom toolbar or a short window.
+    // A top toolbar leaves room for the dropdown immediately below its button.
+    val below = anchor.bottom + margin
+    val edge = if (anchor.centerY() < frame.centerY() && b - below >= (b - t) / 2)
+        below.coerceAtLeast(t) else t
+    val height = b - edge
     if (height <= 0) return null
     return ReverbBrowserOverflowPlacement(
-        (if (rtl) anchor.left else anchor.right - width).coerceIn(l, r - width), edge, width, height, above)
+        (if (rtl) anchor.left else anchor.right - width).coerceIn(l, r - width), edge, width, height, above = false)
 }
 
 /** A press has no toolbar edge. Center on the finger and leave space for it. */
