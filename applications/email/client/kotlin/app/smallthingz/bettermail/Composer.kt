@@ -335,13 +335,27 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         }
     }
 
-    fun attach(uri: Uri) {
+    fun attachmentPickerToken(): String? = createToken.takeIf {
+        !leaving && current() && model.draft?.optString("localCreateToken") == it
+    }
+
+    fun attachFromPicker(token: String, uri: Uri): Boolean {
+        if (attachmentPickerToken() != token) return false
+        if (model.busy.value || !column.isEnabled) {
+            ui.notice("Another mail operation is in progress. Choose the attachment again.")
+            return true
+        }
+        attach(uri)
+        return true
+    }
+
+    private fun attach(uri: Uri) {
         if (leaving || model.busy.value || !current() || !column.isEnabled) return
         if (loading != null) return ui.notice("Finish the current attachment first")
         if (attachments.length() >= 16) return failure("Attach up to 16 files")
         val limit = 12 * 1024 * 1024 - attachments.objects().sumOf { it.optInt("size") }
         val resolver = ui.applicationContext.contentResolver
-        val read = model.viewModelScope.async { readAttachment(resolver, uri, limit) }
+        val read = model.viewModelScope.async { readMailAttachment(resolver, uri, limit) }
         model.draftAttachment = createToken to read
         watchAttachment(read)
     }
@@ -376,11 +390,14 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
                     attachmentProgress.visibility = View.VISIBLE
                 }
             }
+            var attachmentError: Exception? = null
             val part = try {
                 // During recreation the replacement editor is assigned after init.
                 if (ui.editor !== this@Composer) yield()
                 read.await()
-            } finally {
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { attachmentError = failure; null }
+            finally {
                 progress.cancel()
                 status?.bind(NativeOperationStatus.Idle, ui.palette)
             }
@@ -388,7 +405,9 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             model.draftAttachment = null
             if (part == null || !current()) {
                 closeAfterAttachment = false
-                failure(if (part == null) "Cannot attach file. Total limit is 12 MiB." else "The sending account changed.")
+                failure(if (!current()) "The sending account changed."
+                    else attachmentError?.let { "Cannot attach file: ${mailDocumentReason(it)}" }
+                        ?: "Cannot read attachment. Choose the file again.")
             } else {
                 attachments.put(part)
                 showFiles()
@@ -553,32 +572,44 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     }
 }
 
-private suspend fun readAttachment(resolver: ContentResolver, uri: Uri, limit: Int): JSONObject? = try {
+/** The existing 12 MiB total bound is checked separately from provider I/O. */
+internal suspend fun readMailAttachment(resolver: ContentResolver, uri: Uri, limit: Int): JSONObject {
     val job = kotlinx.coroutines.currentCoroutineContext()
-    runInterruptible(Dispatchers.IO) {
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            ?.takeIf { it.isNotBlank() && it != "." && it != ".." && it.toByteArray().size <= 255 &&
-                it.none { c -> c.isISOControl() || c in "/\\\u061c\u200e\u200f" || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' }
-            } ?: "attachment"
+    return runInterruptible(Dispatchers.IO) {
+        val name = mailDocumentStage("Read file details") {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?.takeIf { it.isNotBlank() && it != "." && it != ".." && it.toByteArray().size <= 255 &&
+                    it.none { c -> c.isISOControl() || c in "/\\\u061c\u200e\u200f" || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' }
+                } ?: "attachment"
+        }
         val data = java.io.ByteArrayOutputStream()
         var size = 0
-        requireNotNull(resolver.openInputStream(uri)).use { source ->
-            Base64OutputStream(data, Base64.NO_WRAP).use { encoded ->
-                val buffer = ByteArray(32768)
-                while (true) {
-                    job.ensureActive()
-                    val n = source.read(buffer)
-                    if (n < 0) break
-                    require(n > 0 && size + n <= limit)
-                    encoded.write(buffer, 0, n)
-                    size += n
+        val source = mailDocumentStage("Open attachment") {
+            checkNotNull(resolver.openInputStream(uri)) { "Provider returned no input stream." }
+        }
+        mailDocumentStage("Close attachment") {
+            source.use {
+                mailDocumentStage("Encode attachment") {
+                    Base64OutputStream(data, Base64.NO_WRAP).use { encoded ->
+                        val buffer = ByteArray(32768)
+                        while (true) {
+                            job.ensureActive()
+                            val n = mailDocumentStage("Read attachment") { source.read(buffer) }
+                            if (n < 0) break
+                            if (n == 0) throw MailDocumentStageFailure("Read attachment", java.io.IOException("Input stream returned no data."))
+                            if (n > limit - size) throw MailAttachmentLimit()
+                            encoded.write(buffer, 0, n)
+                            size += n
+                        }
+                    }
                 }
             }
         }
-        val mime = resolver.getType(uri)?.takeIf { it.toByteArray().size <= 127 && it.none { c -> c.isISOControl() } }
+        val mime = mailDocumentStage("Read file type") {
+            resolver.getType(uri)?.takeIf { it.toByteArray().size <= 127 && it.none { c -> c.isISOControl() } }
+        }
         JSONObject().put("name", name).put("type", mime.orEmpty())
             .put("size", size).put("data", data.toString("US-ASCII"))
     }
-} catch (cancelled: CancellationException) { throw cancelled }
-catch (_: Exception) { null }
+}

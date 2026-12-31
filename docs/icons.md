@@ -3,7 +3,9 @@
 Use `smallthingz.ui.icons.MaterialRoundedIcon` for common actions across library
 applications. This is the existing, pinned **AndroidX Material Rounded 1.7.8**
 subset, with upstream names (`ContentCopy`, `FormatListBulleted`, `GraphicEq`,
-`Devices`, etc.). It is not a new drawing style or the complete extended pack.
+`Devices`, etc.). The existing `MoreVert`, `Download`, `Forward`, `Shuffle` and
+`Search` masks are native geometric recipes; they are not asserted to be exact
+upstream path extracts. This is not the complete extended pack.
 
 ```kotlin
 val icon = MaterialRoundedIconDrawable(
@@ -17,8 +19,8 @@ icon.setTint(nextContentColor)
 
 Library components own icon choice and presentation. Apps supply semantic actions,
 labels and state. The host owns accessibility descriptions, padding, touch targets
-and drawable layout direction. Only `ArrowBack`, `FormatListBulleted` and `Undo`
-automatically mirror in RTL. All common glyphs use a 24 × 24 viewport.
+and drawable layout direction. Only `Forward`, `ArrowBack`, `FormatListBulleted` and `Undo`
+automatically mirror in RTL. `Forward` is the existing directional chevron. All common glyphs use a 24 × 24 viewport.
 
 `MaterialRoundedIcon.mask` shares lazy immutable geometry. `MaterialRoundedIconDrawable`
 uses the existing `CachedPathIconDrawable` ALPHA_8 cache and SrcIn tint contract;

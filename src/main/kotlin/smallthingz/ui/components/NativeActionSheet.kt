@@ -147,7 +147,8 @@ class NativeActionSheet internal constructor(
     private var onOwnerDismiss=onDismiss
     private var animatedDismissRequested=false
     private var animateCloseButton=false
-    private var hiddenOwnerDelivered=false
+    private var ownerDelivered=false
+    private var dismissalGeneration=0L
     private var disposed=false
     private var sensitiveInput=false
     private var blockedSensitiveGesture=true
@@ -156,7 +157,6 @@ class NativeActionSheet internal constructor(
     private val runtime=NativeModalWindowRuntime(context)
     private val anchorLifecycle=anchor.findViewTreeLifecycleOwner()?.lifecycle
     private var dismissalAllowed:()->Boolean={true}
-    private var hasDismissalAdmission=false
     private var previousDismissalAllowed=true
     private val state=NativeActionSheetState({style.textDensity.density},::stateChanged) {dismissalAllowed()}
     private val predictive=Animatable(0f)
@@ -183,7 +183,7 @@ class NativeActionSheet internal constructor(
         onScrollGeometryChanged={root.invalidate()},onBatchFinished={root.invalidate()},onClosed={})
     val contentContext=NativeActionSheetContentContext(
         root,style,runtime,nested,pointer,dragNode::interested,accessibility,scrollEvents,::requestAnimatedDismiss,
-        { !disposed && !animatedDismissRequested },
+        { !disposed && !ownerDelivered && !animatedDismissRequested },
     )
     private var statusBarProtection = statusBarProtection
     private var latestInsets: WindowInsetsCompat? = null
@@ -210,17 +210,7 @@ class NativeActionSheet internal constructor(
         override fun handleOnBackCancelled() {
             runtime.scope.launch {predictive.animateTo(0f) {applyMotion()}}
         }
-        override fun handleOnBackPressed() {
-            if(animateCloseButton) {requestAnimatedDismiss();return}
-            if(!dismissalAllowed()) {refreshDismissalAdmission();return}
-            if(sensitiveInput)sensitiveDismissalRequested=true
-            val dismissAtRequest=onOwnerDismiss
-            runtime.scope.launch {state.hide()}.invokeOnCompletion {
-                // Ordinary sheets retain the released completion callback on cancellation.
-                if(!hasDismissalAdmission||(!disposed&&!state.visible&&dismissalAllowed()))dismissAtRequest()
-                else if(sensitiveInput)sensitiveDismissalRequested=false
-            }
-        }
+        override fun handleOnBackPressed() = requestAnimatedDismiss()
     }
 
     init {
@@ -349,7 +339,6 @@ class NativeActionSheet internal constructor(
 
     /** Busy-policy correction: admission precedes M3's hide-then-callback path. */
     fun setDismissalAdmission(allowed:()->Boolean) {
-        hasDismissalAdmission=true
         dismissalAllowed=allowed
         refreshDismissalAdmission()
     }
@@ -375,7 +364,7 @@ class NativeActionSheet internal constructor(
 
     val contentView:View get()=surface
     val hasCurrentWindowFocus get()=root.isAttachedToWindow&&root.hasWindowFocus()
-    val canAcceptSensitiveAction get()=!disposed&&hasCurrentWindowFocus&&
+    val canAcceptSensitiveAction get()=!disposed&&!ownerDelivered&&hasCurrentWindowFocus&&
         !sensitiveDismissalRequested&&state.visible&&state.targetValue==NativeSheetValue.EXPANDED
 
     /** Opt-in for authorization/disclosure actions; ordinary sheet input is unchanged. */
@@ -448,22 +437,24 @@ class NativeActionSheet internal constructor(
 
     /** Rechecked by retained content actions, including keyboard and accessibility activation. */
     val acceptsContentActions: Boolean
-        get() = !disposed && (!animateCloseButton || !hiddenOwnerDelivered && !animatedDismissRequested &&
-            !(state.animationRunning && state.targetValue == NativeSheetValue.HIDDEN))
+        get() = !disposed && !ownerDelivered && !animatedDismissRequested &&
+            (!animateCloseButton || !(state.animationRunning && state.targetValue == NativeSheetValue.HIDDEN))
 
     private fun closeFromTitle() {
+        if (!acceptsContentActions) return
+        if (!dismissalAllowed()) { refreshDismissalAdmission(); return }
         if (!animateCloseButton) {
-            onOwnerDismiss()
-            return
-        }
-        if (acceptsContentActions) requestAnimatedDismiss()
+            // The ordinary close button remains immediate. It nevertheless retires every
+            // older settle/hide attempt before delivering this exact sheet's owner once.
+            deliverOwner(onOwnerDismiss, ++dismissalGeneration, requireHidden = false)
+        } else requestAnimatedDismiss()
     }
 
-    private fun deliverOwner(owner: () -> Unit): Boolean {
-        if (animateCloseButton) {
-            if (disposed || hiddenOwnerDelivered || state.visible || !dismissalAllowed()) return false
-            hiddenOwnerDelivered = true
-        }
+    private fun sameDismissal(generation: Long) = !disposed && !ownerDelivered && dismissalGeneration == generation
+
+    private fun deliverOwner(owner: () -> Unit, generation: Long, requireHidden: Boolean): Boolean {
+        if (!sameDismissal(generation) || (requireHidden && state.visible) || !dismissalAllowed()) return false
+        ownerDelivered = true
         owner()
         return true
     }
@@ -478,7 +469,7 @@ class NativeActionSheet internal constructor(
     }
 
     private fun hideThen(onHidden: () -> Unit, onInterrupted: (() -> Unit)?) {
-        if (disposed || animatedDismissRequested) {
+        if (disposed || ownerDelivered || animatedDismissRequested) {
             onInterrupted?.invoke()
             return
         }
@@ -487,33 +478,38 @@ class NativeActionSheet internal constructor(
             onInterrupted?.invoke()
             return
         }
-        // Preserve the upstream synchronous admission and sensitive-owner lifetime.
+        // Preserve synchronous admission, but identify this attempt before its animation starts.
+        val generation = ++dismissalGeneration
         animatedDismissRequested = true
         if (sensitiveInput) sensitiveDismissalRequested = true
         runtime.scope.launch { state.hide() }.invokeOnCompletion { failure ->
-            if (failure == null && !disposed && !state.visible && dismissalAllowed()) {
-                if (!deliverOwner(onHidden)) onInterrupted?.invoke()
-            } else {
+            if (failure == null && deliverOwner(onHidden, generation, requireHidden = true)) return@invokeOnCompletion
+            if (sameDismissal(generation)) {
                 animatedDismissRequested = false
                 if (sensitiveInput) sensitiveDismissalRequested = false
-                onInterrupted?.invoke()
             }
+            // Explicit interrupted actions release only their own pending input; they never
+            // promote the canceled operation into a dismissal of a later owner.
+            onInterrupted?.invoke()
         }
     }
     private fun settleToDismiss(velocity:Float) {
+        if(disposed||ownerDelivered||animatedDismissRequested)return
+        val generation=++dismissalGeneration
         if(sensitiveInput&&dismissalAllowed()&&
             state.computeTarget(state.requireOffset(),state.currentValue,velocity)==NativeSheetValue.HIDDEN)
             sensitiveDismissalRequested=true
         val dismissAtRequest=onOwnerDismiss
-        runtime.scope.launch {state.settle(velocity)}.invokeOnCompletion {
-            if(!state.visible&&dismissalAllowed())deliverOwner(dismissAtRequest)
-            else if(sensitiveInput)sensitiveDismissalRequested=false
+        runtime.scope.launch {state.settle(velocity)}.invokeOnCompletion { failure ->
+            if(failure==null&&deliverOwner(dismissAtRequest,generation,requireHidden=true))return@invokeOnCompletion
+            if(sameDismissal(generation)&&sensitiveInput)sensitiveDismissalRequested=false
         }
     }
     private fun returnAfterCancelledDrag() {
-        if (disposed || state.animationRunning) return
+        if (disposed || ownerDelivered || animatedDismissRequested || state.animationRunning) return
         val expanded = state.anchors?.expanded ?: return
         if (state.offset == expanded) return
+        ++dismissalGeneration
         runtime.scope.launch { state.show() }
     }
     private fun measured() {
@@ -563,6 +559,7 @@ class NativeActionSheet internal constructor(
     override fun dismiss() {
         if(disposed)return
         disposed=true
+        ++dismissalGeneration // Invalidate every completion before disposing the runtime/window.
         var failure:Throwable?=null
         fun release(block:()->Unit) {
             try {block()}catch(error:Throwable) {

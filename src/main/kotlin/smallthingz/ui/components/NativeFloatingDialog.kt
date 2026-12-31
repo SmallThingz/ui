@@ -94,6 +94,10 @@ class NativeFloatingDialog(
     private var callbackPosted = false
     private var disposed = false
     private var exitDelivered = false
+    private var predictiveCommitPending = false
+    private var escapeDown = false
+    private var escapeDeviceId = 0
+    private var escapeDownTime = 0L
     private var pressOutside = false
     private val hostLifecycle = anchor.findViewTreeLifecycleOwner()?.lifecycle
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -101,6 +105,8 @@ class NativeFloatingDialog(
             Lifecycle.Event.ON_START -> { runtime.setStarted(true); requestFrame() }
             Lifecycle.Event.ON_STOP -> {
                 runtime.setStarted(false)
+                escapeDown = false
+                pressOutside = false
                 choreographer.removeFrameCallback(frameCallback)
                 callbackPosted = false
             }
@@ -132,34 +138,37 @@ class NativeFloatingDialog(
             if (predictiveCommitted) {
                 deliverPredictiveCommit()
             } else if (visibilityMotion.exiting && visibilityMotion.finished && !exitDelivered) {
-                exitDelivered = true
                 content.visibility = View.GONE
-                currentOnDismiss()
+                deliverDismissal()
             }
             requestFrame()
         }
     }
     private val predictiveCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
-            if (!isEnabled || disposed) return
+            if (!isEnabled || terminalAccepted()) return
             predictiveSession = true
             predictiveMotion.started(backEvent.progress)
             applyMotion()
         }
         override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-            if (!isEnabled || disposed || !predictiveSession) return
+            if (!isEnabled || terminalAccepted() || !predictiveSession) return
             predictiveMotion.progressed(backEvent.progress)
             applyMotion()
         }
         override fun handleOnBackCancelled() {
-            if (!isEnabled || disposed) return
+            if (!isEnabled || terminalAccepted()) return
             predictiveSession = false
             predictiveMotion.cancelled()
             applyMotion()
             requestFrame()
         }
         override fun handleOnBackPressed() {
-            if (!isEnabled || disposed) return
+            if (!isEnabled || terminalAccepted()) return
+            // A second Back cannot reset the accepted continuation's clock.
+            predictiveCommitPending = true
+            escapeDown = false
+            pressOutside = false
             val complete = if (predictiveSession) predictiveMotion.committed() else predictiveMotion.ordinaryBack()
             predictiveSession = false
             if (complete) {
@@ -220,6 +229,8 @@ class NativeFloatingDialog(
             }
             override fun onViewDetachedFromWindow(view: View) {
                 runtime.setStarted(false)
+                escapeDown = false
+                pressOutside = false
                 choreographer.removeFrameCallback(frameCallback)
                 callbackPosted = false
             }
@@ -241,7 +252,9 @@ class NativeFloatingDialog(
 
     /** Close button, outside click and Escape own the source AnimatedVisibility exit. */
     fun requestDismiss() {
-        if (disposed || visibilityMotion.exiting) return
+        if (terminalAccepted()) return
+        escapeDown = false
+        pressOutside = false
         predictiveCallback.isEnabled = false
         predictiveSession = false
         predictiveMotion.disable()
@@ -253,10 +266,29 @@ class NativeFloatingDialog(
     private fun deliverPredictiveCommit() {
         try {
             // Successful predictive completion invokes owner directly, without a second exit.
-            currentOnDismiss()
+            deliverDismissal()
         } finally {
             predictiveMotion.finishCommitCallback()
             if (!disposed) applyMotion()
+        }
+    }
+
+    private fun terminalAccepted(): Boolean =
+        disposed || exitDelivered || predictiveCommitPending || visibilityMotion.exiting
+
+    private fun deliverDismissal() {
+        if (disposed || exitDelivered) return
+        exitDelivered = true
+        predictiveCallback.isEnabled = false
+        escapeDown = false
+        pressOutside = false
+        // Caller retains the route and may dispose synchronously or after its own
+        // acknowledgement. Do not redeliver or force-close a valid deferred owner.
+        try {
+            currentOnDismiss()
+        } catch (failure: Throwable) {
+            // A failed terminal callback must not strand a window with no owner.
+            throw checkNotNull(smallthingz.ui.util.closePreservingPrimaryFailure(failure) { dismiss() })
         }
     }
 
@@ -291,12 +323,47 @@ class NativeFloatingDialog(
 
     private fun hostStarted(): Boolean = hostLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (event.isTracking && !event.isCanceled && keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            requestDismiss()
-            return true
+    private fun ownsEscapeFocus(): Boolean = !terminalAccepted() && hostStarted() &&
+        window?.decorView?.let { it.isAttachedToWindow && it.isShown && it.hasWindowFocus() } == true
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        escapeDown = false
+        pressOutside = false
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val escape = event.keyCode == KeyEvent.KEYCODE_ESCAPE
+        if (escape && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) escapeDown = false
+        return try {
+            // Child controls keep first refusal, as with the platform Dialog.
+            super.dispatchKeyEvent(event)
+        } finally {
+            if (escape && event.action == KeyEvent.ACTION_UP) escapeDown = false
         }
-        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_ESCAPE) return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) {
+            escapeDown = ownsEscapeFocus() && event.hasNoModifiers()
+            if (escapeDown) {
+                escapeDeviceId = event.deviceId
+                escapeDownTime = event.downTime
+                event.startTracking()
+            }
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_ESCAPE) return super.onKeyUp(keyCode, event)
+        val accepted = escapeDown && event.isTracking && !event.isCanceled &&
+            event.hasNoModifiers() && event.deviceId == escapeDeviceId &&
+            event.downTime == escapeDownTime && ownsEscapeFocus()
+        escapeDown = false
+        if (accepted) requestDismiss()
+        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -323,6 +390,8 @@ class NativeFloatingDialog(
     override fun dismiss() {
         if (disposed) return
         disposed = true
+        escapeDown = false
+        pressOutside = false
         predictiveSession = false
         predictiveMotion.disable()
         choreographer.removeFrameCallback(frameCallback)

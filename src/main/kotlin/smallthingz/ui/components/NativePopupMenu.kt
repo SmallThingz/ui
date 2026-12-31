@@ -27,6 +27,8 @@ import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.scroll.NativeVerticalScrollState
 import smallthingz.ui.runtime.MonotonicFrameClock
 import smallthingz.ui.unit.Density
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -35,6 +37,7 @@ import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import smallthingz.ui.input.phase.PhasePointerRoot
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -82,7 +85,7 @@ class NativePopupMenu<I> private constructor(
 
     fun <T> bindChoices(choices: NativeMenuChoices<T>, select: (T) -> Unit) {
         val snapshot = choices.copy(options = choices.options.toList())
-        render = { menu.bind(snapshot, recipe.colors(palette)) { value -> if (acceptsInput) select(value) } }
+        render = { menu.bind(snapshot, recipe.colors(palette)) { value -> if (acceptsInput && ownerStillValid()) select(value) } }
         render()
         input.refreshRows()
     }
@@ -91,7 +94,7 @@ class NativePopupMenu<I> private constructor(
         val snapshot = actions.map { action ->
             // Fresh unkeyed content cannot retain an in-flight press. Theme-only renders
             // reuse this snapshot and its exact keys.
-            action.copy(ownerKey = action.ownerKey ?: Any(), onClick = { if (acceptsInput) action.onClick() })
+            action.copy(ownerKey = action.ownerKey ?: Any(), onClick = { if (acceptsInput && ownerStillValid()) action.onClick() })
         }
         render = { menu.bindActions(snapshot.map { it.resolve(palette) }, recipe.colors(palette)) }
         render()
@@ -127,6 +130,7 @@ class NativePopupMenu<I> private constructor(
         title = context.getString(smallthingz.ui.R.string.default_popup_window_title)
     }
     private val visibleFrame = Rect()
+    private val anchorVisible = Rect()
     private val location = IntArray(2)
     private var origin: NativeMenuOrigin? = null
     private var originMapper: NativeMenuOriginMapper? = null
@@ -146,7 +150,11 @@ class NativePopupMenu<I> private constructor(
     private var closed = false
     private enum class InputState { ADMITTED, DISMISSED, ACTION_ACCEPTED }
     private var inputState = InputState.ADMITTED
-    private val acceptsInput get() = !closed && inputState == InputState.ADMITTED
+    private var retiringOwner = false
+    private var terminalDelivered = false
+    private var popupFocusGeneration: Long? = null
+    private val acceptsInput get() = !closed && !retiringOwner && inputState == InputState.ADMITTED &&
+        anchor.isAttachedToWindow && anchor.isShown && anchor.isEnabled && anchor.windowVisibility == VISIBLE
     private var inputGeneration = 0L
     private var admittedFlags = 0
     private var admittedAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -157,11 +165,86 @@ class NativePopupMenu<I> private constructor(
     private var previousMenuHeight = -1
     private var previousWindowWidth = -1
     private var previousWindowHeight = -1
+    private var previousRtl: Boolean? = null
     private var anchorObserver: ViewTreeObserver? = null
-    private val anchorLayout = ViewTreeObserver.OnGlobalLayoutListener {
-        // Insets/window changes can change the usable frame without moving this anchor. This
-        // callback is layout-driven; the steady frame loop below only polls cheap coordinates.
-        updatePosition(force = true)
+    private var anchorLifecycle: Lifecycle? = null
+    private val anchorLayout = ViewTreeObserver.OnGlobalLayoutListener { updatePosition(checkFrame = true) }
+    private val anchorScroll = ViewTreeObserver.OnScrollChangedListener { updatePosition() }
+    // A real owner traversal observes layout AND translation/scale/rotation without
+    // requesting a frame of its own. Retain the old full-anchor/point mapping.
+    private val anchorPreDraw = ViewTreeObserver.OnPreDrawListener { updatePosition(); true }
+    private val anchorAttachment = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+        override fun onViewDetachedFromWindow(view: View) { if (added) retireOwner() }
+    }
+    private val anchorEvents = LifecycleEventObserver { _, event ->
+        if (added && (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY)) retireOwner()
+    }
+
+    private fun anchorAdmitted() = anchor.isAttachedToWindow && anchor.isShown && anchor.isLaidOut &&
+        anchor.isEnabled && anchor.windowVisibility == VISIBLE && anchor.width > 0 && anchor.height > 0 &&
+        anchor.acceptsNativeInput() && anchor.getGlobalVisibleRect(anchorVisible)
+
+    private fun ownerStillValid(): Boolean {
+        if (closed || retiringOwner) return false
+        if (anchorAdmitted()) return true
+        if (added) retireOwner()
+        return false
+    }
+
+    private fun deliverTerminal() {
+        if (closed || terminalDelivered) return
+        val generation = inputGeneration
+        terminalDelivered = true
+        var primary: Throwable? = null
+        try { onTerminal() }
+        catch (failure: Throwable) { primary = failure; throw failure }
+        finally {
+            // No settled clock remains to retire a callback that only cleared its own state.
+            // Reentrant explicit reopening is a new generation and still owns the Window.
+            if (!closed && inputGeneration == generation && inputState != InputState.ADMITTED &&
+                !animationLayer.motionShouldExist) {
+                try { close() } catch (cleanup: Throwable) {
+                    val failure = primary
+                    if (failure == null) throw cleanup
+                    if (failure !== cleanup) failure.addSuppressed(cleanup)
+                }
+            }
+        }
+    }
+
+    /** Anchor loss is not an animated, input-owning exit. The exact old window retires even
+     * if its caller's terminal notification fails or only clears application state. */
+    private fun retireOwner() {
+        if (closed || retiringOwner) return
+        retiringOwner = true
+        val cancel = inputState == InputState.ADMITTED
+        inputState = InputState.DISMISSED
+        val generation = ++inputGeneration
+        var failure: Throwable? = null
+        fun cleanup(block: () -> Unit) {
+            try { block() } catch (problem: Throwable) {
+                val first = failure
+                if (first == null) failure = problem else if (first !== problem) first.addSuppressed(problem)
+            }
+        }
+        if (cancel) cleanup { cancelHeldInput(generation) }
+        cleanup { deliverTerminal() }
+        cleanup { close() }
+        failure?.let { throw it }
+    }
+
+    private fun removeAnchorObservers() {
+        anchorObserver?.takeIf { it.isAlive }?.let {
+            it.removeOnGlobalLayoutListener(anchorLayout)
+            it.removeOnScrollChangedListener(anchorScroll)
+            it.removeOnPreDrawListener(anchorPreDraw)
+        }
+        anchorObserver = null
+        anchor.removeOnAttachStateChangeListener(anchorAttachment)
+        anchorLifecycle?.removeObserver(anchorEvents)
+        anchorLifecycle = null
     }
 
     init {
@@ -186,6 +269,7 @@ class NativePopupMenu<I> private constructor(
 
     fun show() {
         check(!added && !closed)
+        if (!anchorAdmitted()) { retireOwner(); return }
         animationLayer.retargetMotion(true)
         // Mark before addView, because its synchronous attach callback starts the frame owner.
         added = true
@@ -198,13 +282,16 @@ class NativePopupMenu<I> private constructor(
     }
 
     fun expanded(expanded: Boolean) {
-        if (closed) return
+        if (closed || retiringOwner) return
+        if (added && !ownerStillValid()) return
         val reopeningDismissed = expanded && inputState == InputState.DISMISSED
         if (expanded && !acceptsInput) {
             // Explicit readmission is a new input lifetime, even while the old exit is painted.
             val releaseWasRequested = inputState == InputState.ACTION_ACCEPTED
             val generation = ++inputGeneration
             inputState = InputState.ADMITTED
+            terminalDelivered = false
+            popupFocusGeneration = if (!releaseWasRequested && hasWindowFocus()) generation else null
             if (Build.VERSION.SDK_INT >= 33) MenuBackApi33.unregister(this, back)
             back = null
             if (releaseWasRequested) {
@@ -226,9 +313,10 @@ class NativePopupMenu<I> private constructor(
         if (dismissing) cancelHeldInput(generation)
         if (closed || inputGeneration != generation) return
         if (!animationLayer.motionShouldExist) {
-            onTerminal()
-        } else if (dismissing || reopeningDismissed) {
-            notifyRowAdmissionChanged()
+            deliverTerminal()
+        } else {
+            if (dismissing || reopeningDismissed) notifyRowAdmissionChanged()
+            scheduleMotion()
         }
     }
 
@@ -240,7 +328,7 @@ class NativePopupMenu<I> private constructor(
      * No work is deferred until after the caller, which may close or explicitly reopen this menu.
      */
     fun acceptAction(): Boolean {
-        if (!acceptsInput) return false
+        if (!ownerStillValid() || !acceptsInput) return false
         inputState = InputState.ACTION_ACCEPTED
         val generation = ++inputGeneration
         admittedFlags = params.flags
@@ -248,6 +336,12 @@ class NativePopupMenu<I> private constructor(
         fun stillRetiring() = !closed && inputGeneration == generation
         try {
             cancelHeldInput(generation)
+            // A real held-input cancellation can synchronously hide/detach this exact owner.
+            // That is not the intended later terminal close of an accepted popup.
+            if (retiringOwner || !anchorAdmitted()) {
+                if (!closed) retireOwner()
+                return false
+            }
             if (stillRetiring()) {
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 if (Build.VERSION.SDK_INT >= 33) MenuBackApi33.unregister(this, back)
@@ -261,14 +355,14 @@ class NativePopupMenu<I> private constructor(
             // Do not leave an accepted window owning focus after a failed retirement. A new
             // lifetime admitted by a reentrant callback belongs to its new owner instead.
             if (stillRetiring()) {
-                try { onTerminal() } catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
+                try { deliverTerminal() } catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
                 if (stillRetiring()) {
                     try { close() } catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
                 }
             }
             throw failure
         }
-        return true
+        return !retiringOwner
     }
 
     @Suppress("DEPRECATION")
@@ -297,37 +391,75 @@ class NativePopupMenu<I> private constructor(
             val motion = object : NativeBackPreview.Motion {
                 override fun begin() = cancelHeldInput(generation)
                 override fun seek(progress: Float) = animationLayer.seekBack(progress)
-                override fun finish(committed: Boolean) = animationLayer.finishBack()
+                override fun finish(committed: Boolean) {
+                    animationLayer.finishBack()
+                    scheduleMotion()
+                }
             }
             MenuBackApi34.register(this, NativeBackPreview({ animationLayer.takeIf { current() } }, motion) { dismiss() })
         } else MenuBackApi33.register(this, dismiss)
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        anchorObserver = anchor.viewTreeObserver.also { it.addOnGlobalLayoutListener(anchorLayout) }
-        registerBack()
-        frameJob = scope.launch {
-            while (isActive && !closed) {
-                frames.withFrameNanos { time ->
-                    if (!closed) {
-                        updatePosition()
-                        animationLayer.advanceMotion(time, visible = positioned && anchor.isAttachedToWindow)
-                        if (!animationLayer.motionShouldExist) onTerminal()
+    /** No display-frame subscription while the popup is settled. Real owner pre-draw,
+     * scroll and layout events above reposition it; only the transition needs a clock. */
+    private fun scheduleMotion() {
+        if (closed || !isAttachedToWindow || !animationLayer.motionRunning || frameJob?.isActive == true) return
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                while (isActive && !closed && animationLayer.motionRunning) {
+                    frames.withFrameNanos { time ->
+                        if (!closed) {
+                            updatePosition()
+                            if (!closed) {
+                                animationLayer.advanceMotion(time, visible = positioned && anchor.isAttachedToWindow)
+                                if (!animationLayer.motionShouldExist) deliverTerminal()
+                            }
+                        }
                     }
                 }
-            }
+            } finally { if (frameJob === job) frameJob = null }
         }
+        frameJob = job
+        job.start()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        anchorObserver = anchor.viewTreeObserver.also {
+            it.addOnGlobalLayoutListener(anchorLayout)
+            it.addOnScrollChangedListener(anchorScroll)
+            it.addOnPreDrawListener(anchorPreDraw)
+        }
+        anchor.addOnAttachStateChangeListener(anchorAttachment)
+        anchorLifecycle = anchor.findViewTreeLifecycleOwner()?.lifecycle
+        anchorLifecycle?.addObserver(anchorEvents)
+        if (closed) return
+        registerBack()
+        scheduleMotion()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (closed || retiringOwner || !added) return
+        if (hasWindowFocus && inputState == InputState.ADMITTED) popupFocusGeneration = inputGeneration
+        else if (!hasWindowFocus && inputState == InputState.ADMITTED && popupFocusGeneration == inputGeneration)
+            retireOwner()
     }
 
     override fun onDetachedFromWindow() {
         frameJob?.cancel()
         frameJob = null
-        anchorObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(anchorLayout)
-        anchorObserver = null
+        removeAnchorObservers()
+        popupFocusGeneration = null
         if (Build.VERSION.SDK_INT >= 33) MenuBackApi33.unregister(this,back)
         back = null
         super.onDetachedFromWindow()
+        if (added && !closed) {
+            // System removal is a retirement too, not a window we may later re-add.
+            added = false
+            retireOwner()
+        }
     }
 
     override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
@@ -351,8 +483,8 @@ class NativePopupMenu<I> private constructor(
         invalidateOutline()
     }
 
-    private fun updatePosition(force: Boolean = false) {
-        if (!added || closed || !anchor.isAttachedToWindow || !menuMeasured) return
+    private fun updatePosition(force: Boolean = false, checkFrame: Boolean = false) {
+        if (!added || closed || !ownerStillValid() || !menuMeasured) return
         val menuWidth = menu.measuredWidth
         val menuHeight = menu.measuredHeight
         val pointOrigin = origin
@@ -365,10 +497,12 @@ class NativePopupMenu<I> private constructor(
         }
         val anchorWidth = if (pointOrigin == null) anchor.width else 0
         val anchorHeight = if (pointOrigin == null) anchor.height else 0
+        val rtl = anchor.layoutDirection == LAYOUT_DIRECTION_RTL
         val previous = previousAnchor
         val sameAnchor = previous != null && previous.left == location[0] && previous.top == location[1] &&
             previous.width == anchorWidth && previous.height == anchorHeight
-        if (!force && sameAnchor && menuWidth == previousMenuWidth && menuHeight == previousMenuHeight) return
+        if (!force && !checkFrame && sameAnchor && rtl == previousRtl &&
+            menuWidth == previousMenuWidth && menuHeight == previousMenuHeight) return
         val bounds = if (sameAnchor) requireNotNull(previous) else
             NativeMenuBounds(location[0],location[1],location[0]+anchorWidth,location[1]+anchorHeight)
         anchor.getWindowVisibleDisplayFrame(visibleFrame)
@@ -376,15 +510,17 @@ class NativePopupMenu<I> private constructor(
         val windowHeight = visibleFrame.height()
         if (!force && bounds == previousAnchor && menuWidth == previousMenuWidth &&
             menuHeight == previousMenuHeight && windowWidth == previousWindowWidth &&
-            windowHeight == previousWindowHeight) return
+            windowHeight == previousWindowHeight && rtl == previousRtl) return
         if (windowWidth != previousWindowWidth || windowHeight != previousWindowHeight) requestLayout()
         previousAnchor = bounds
         previousMenuWidth = menuWidth
         previousMenuHeight = menuHeight
         previousWindowWidth = windowWidth
         previousWindowHeight = windowHeight
+        previousRtl = rtl
+        if (layoutDirection != anchor.layoutDirection) super.setLayoutDirection(anchor.layoutDirection)
         val placement = nativeMenuPosition(bounds,windowWidth,windowHeight,menuWidth,menuHeight,
-            anchor.layoutDirection == LAYOUT_DIRECTION_RTL,(48f*density.density).roundToInt())
+            rtl,(48f*density.density).roundToInt())
         params.x = placement.x
         params.y = placement.y
         animationLayer.pivotX = placement.pivotX * menuWidth
@@ -393,10 +529,11 @@ class NativePopupMenu<I> private constructor(
             systemGestureExclusionRects = listOf(Rect(0,0,windowWidth,windowHeight))
         manager.updateViewLayout(this,params)
         positioned = true
+        if (!animationLayer.motionRunning) animationLayer.advanceMotion(0L, visible = true)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!acceptsInput) return true
+        if (!ownerStillValid() || !acceptsInput) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             val state = keyDispatcherState ?: return super.dispatchKeyEvent(event)
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -411,7 +548,7 @@ class NativePopupMenu<I> private constructor(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!acceptsInput) return true
+        if (!ownerStillValid() || !acceptsInput) return true
         if ((event.action == MotionEvent.ACTION_DOWN &&
                 (event.x < 0 || event.x >= width || event.y < 0 || event.y >= height)) ||
             event.action == MotionEvent.ACTION_OUTSIDE) {
@@ -422,7 +559,7 @@ class NativePopupMenu<I> private constructor(
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-        if (!acceptsInput) true else super.dispatchGenericMotionEvent(event)
+        if (!ownerStillValid() || !acceptsInput) true else super.dispatchGenericMotionEvent(event)
 
     // Source Popup ignores ViewRootImpl's locale override and retains its parent's direction.
     override fun setLayoutDirection(layoutDirection: Int) = Unit
@@ -439,6 +576,7 @@ class NativePopupMenu<I> private constructor(
                 if (failure == null) failure = problem else failure!!.addSuppressed(problem)
             }
         }
+        cleanup { removeAnchorObservers() }
         cleanup { input.close() }
         setViewTreeLifecycleOwner(null)
         if (added) {

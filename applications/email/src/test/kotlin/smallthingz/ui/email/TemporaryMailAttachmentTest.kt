@@ -130,6 +130,101 @@ class TemporaryMailAttachmentTest {
         }
     }
 
+    @Test fun retiredBeforeOrDuringFetchNeverCreatesTemporaryCache() = runBlocking {
+        withFixture { parent ->
+            val root = parent.resolve("view-attachments")
+            var owner = false
+            var fetches = 0
+            var handoffs = 0
+            handOffTemporaryMailAttachment(root, "stale.bin",
+                fetch = { fetches++; byteArrayOf(1) }, prepare = { it },
+                handOff = { handoffs++ }, owns = { owner })
+            assertEquals(0, fetches)
+            assertFalse(root.exists())
+            owner = true
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val pending = async {
+                handOffTemporaryMailAttachment(root, "late.bin",
+                    fetch = { fetches++; started.complete(Unit); release.await(); byteArrayOf(2) },
+                    prepare = { it }, handOff = { handoffs++ }, owns = { owner })
+            }
+            withTimeout(5000) { started.await() }
+            owner = false
+            release.complete(Unit)
+            withTimeout(5000) { pending.await() }
+            assertEquals(1, fetches)
+            assertEquals(0, handoffs)
+            assertFalse(root.exists())
+        }
+    }
+
+    @Test fun retiredPreparationClearsOnlyItsOwnCopyAndNeverLaunchesAfterSuccessor() = runBlocking {
+        withFixture { parent ->
+            val root = parent.resolve("view-attachments")
+            val started = CompletableDeferred<File>()
+            val release = CountDownLatch(1)
+            val handoffs = mutableListOf<File>()
+            var firstOwns = true
+            val first = async {
+                handOffTemporaryMailAttachment(root, "first.bin", fetch = { byteArrayOf(1) },
+                    prepare = { file ->
+                        started.complete(file)
+                        check(release.await(5, TimeUnit.SECONDS))
+                        file
+                    },
+                    handOff = { handoffs += it }, owns = { firstOwns })
+            }
+            val stale = withTimeout(5000) { started.await() }
+            assertArrayEquals(byteArrayOf(1), stale.readBytes())
+            firstOwns = false
+            try {
+                // The next reader reaches the same real helper while the old
+                // IO worker is paused. It must not share cleanup ownership.
+                handOffTemporaryMailAttachment(root, "second.bin", fetch = { byteArrayOf(2, 3) },
+                    prepare = { it }, handOff = { handoffs += it }, owns = { true })
+            } finally {
+                release.countDown()
+            }
+            withTimeout(5000) { first.await() }
+            assertFalse(stale.parentFile.exists())
+            val kept = handoffs.single()
+            assertEquals("second.bin", kept.name)
+            assertArrayEquals(byteArrayOf(2, 3), kept.readBytes())
+            assertEquals(listOf(kept.parentFile.name), root.list()!!.toList())
+        }
+    }
+
+    @Test fun competingRootCreationAdmitsRealDirectoryButNeverSymlink() = runBlocking {
+        withFixture { parent ->
+            val actual = parent.resolve("view-attachments")
+            // Deterministic interleaving: first worker observed absence, then
+            // competing create wins before our mkdirs. Real filesystem bytes
+            // and no production seam.
+            val raced = object : File(actual.path) {
+                override fun isDirectory(): Boolean {
+                    check(actual.mkdir())
+                    return false
+                }
+            }
+            var handed: File? = null
+            handOffTemporaryMailAttachment(raced, "fixture.bin", fetch = { byteArrayOf(7) },
+                prepare = { it }, handOff = { handed = it })
+            assertArrayEquals(byteArrayOf(7), requireNotNull(handed).readBytes())
+            assertEquals(actual.canonicalFile, handed!!.parentFile.canonicalFile.parentFile)
+            val outside = parent.resolve("outside").apply { check(mkdir()) }
+            val link = parent.resolve("link")
+            Files.createSymbolicLink(link.toPath(), outside.toPath())
+            try {
+                assertTrue(runCatching {
+                    handOffTemporaryMailAttachment(link, "blocked.bin", fetch = { byteArrayOf(9) },
+                        prepare = { it }, handOff = { error("Must not hand off through symlink") })
+                }.isFailure)
+                assertTrue(outside.listFiles().orEmpty().isEmpty())
+            } finally { Files.delete(link.toPath()) }
+        }
+    }
+
     private suspend fun withFixture(body: suspend (File) -> Unit) {
         val root = Files.createTempDirectory("synthetic-mail-attachment-").toFile()
         try { body(root) }

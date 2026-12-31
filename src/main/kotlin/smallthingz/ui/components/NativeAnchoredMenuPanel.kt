@@ -125,6 +125,7 @@ class NativeAnchoredMenuPanel internal constructor(
     }
 
     internal val motionShouldExist get() = motion.shouldExist
+    internal val motionRunning get() = motion.isRunning
 
     internal fun retargetMotion(expanded: Boolean) = motion.retarget(expanded)
 

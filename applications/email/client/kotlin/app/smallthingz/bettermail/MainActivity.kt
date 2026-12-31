@@ -273,10 +273,10 @@ class MainActivity : AppCompatActivity() {
         render()
     }
 
-    private val documents = ReaderDocuments(this)
-    private val attach = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) editor?.attach(uri)
-    }
+    private val documentsOwner = lazy { ReaderDocuments(this) }
+    private val documents by documentsOwner
+    private val documentPickerOwner = lazy { MailDocumentPicker(this, documents::write) }
+    private val documentPicker by documentPickerOwner
     private var credentialFilePassword: String? = null
     private fun credentialPickerResult(uri: android.net.Uri?, export: Boolean, encrypted: Boolean) {
         val passphrase = credentialFilePassword.also { credentialFilePassword = null }
@@ -328,7 +328,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }, cleanup = { form.close(); password = "" })
     }
-    internal fun pickFile() = attach.launch(arrayOf("*/*"))
+    internal fun pickFile() {
+        val token = editor?.attachmentPickerToken() ?: return notice("Draft changed. Open the composer again.")
+        documentPicker.launch(MailDocumentRequest.Attach(token))
+    }
+
+    internal fun pickReaderDocument(page: JSONObject, parts: List<JSONObject>, directory: Boolean) {
+        val owner = model.captureReaderDocument(page) ?: return notice("Message changed. Choose the file again.")
+        if (parts.isEmpty()) return
+        documentPicker.launch(MailDocumentRequest.Save(owner, parts.map { MailAttachmentPart.capture(it) }, directory))
+    }
 
     internal fun reviewMySyncConnection() {
         lifecycleScope.launch {
@@ -497,6 +506,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (model.documentPicker.pending != null) documentPicker.restore()
+        else if (state?.getBoolean("mail-document-picker-pending") == true)
+            notice("File picker interrupted. Choose the file again.")
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("mail-document-picker-pending", model.documentPicker.pending != null)
+        super.onSaveInstanceState(outState)
     }
 
     private val notices by lazy { column() }
@@ -545,6 +562,7 @@ class MainActivity : AppCompatActivity() {
                 if (model.draft == null) editor?.close()
                 notice(event.getString("localDraftClosed"))
             }
+            event.has("documentError") -> notice(event.getString("documentError"))
             event.has("error") -> editor?.failure(event.getString("error")) ?: notice(event.getString("error"))
             event.has("authorize") -> {
                 val lease = event.optString("oauthLease")
@@ -971,7 +989,7 @@ class MainActivity : AppCompatActivity() {
                 setOnMenuItemClickListener { if (admitReaderAction(page, row)) reader().images(); true }
             }
             page.optJSONObject("original")?.let { original ->
-                action("Save as .eml", Glyph.Save) { documents.save(original) }
+                action("Save as .eml", Glyph.Save) { documents.save(page, original) }
             }
             val format = if (page.originalSourceId() != null && (page.label("rich").isNotEmpty() || page.optBoolean("responsive"))) {
                 toolbar.menu.add(0, actionId++, 0, "Show plain text").apply {
@@ -1396,7 +1414,13 @@ class MainActivity : AppCompatActivity() {
         web?.let { reader -> reader.post { reader.scheduleResponsiveLook() } }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus && documentsOwner.isInitialized()) documents.retireOpening()
+        super.onWindowFocusChanged(hasFocus)
+    }
+
     override fun onPause() {
+        if (documentsOwner.isInitialized()) documents.retireOpening()
         back.retirePreview()
         motion.reset()
         web?.retireView()
@@ -1413,6 +1437,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (documentPickerOwner.isInitialized()) documentPicker.close()
         motion.clear()
         clearPage()
         mailboxEmptyAction?.close()

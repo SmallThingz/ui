@@ -22,18 +22,25 @@ suspend fun <T> handOffTemporaryMailAttachment(
     prepare: (File) -> T,
     handOff: (T) -> Unit,
     nowMillis: () -> Long = System::currentTimeMillis,
+    // Invoked only on the caller's context, never from the IO preparation worker.
+    owns: () -> Boolean = { true },
 ) {
+    if (!owns()) return
     require(name.isNotEmpty() && name != "." && name != ".." && '\u0000' !in name &&
         !File(name).isAbsolute && File(name).name == name)
     // A stale/failed/cancelled fetch must not touch even the temporary cache.
     val bytes = fetch()
     currentCoroutineContext().ensureActive()
+    if (!owns()) return
     var owned: Pair<File, File>? = null
     var delivered = false
     try {
         val prepared = withContext(Dispatchers.IO) {
             check(!Files.isSymbolicLink(root.toPath()))
-            check(root.isDirectory || root.mkdirs())
+            // A superseded worker may concurrently create the same app-owned root.
+            // Permit only a real directory after creation, never a symlink.
+            if (!root.isDirectory) root.mkdirs()
+            check(Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS))
             val canonicalRoot = root.canonicalFile
             val expiration = nowMillis() - attachmentLifetimeMillis
             canonicalRoot.listFiles()?.forEach { directory ->
@@ -51,6 +58,7 @@ suspend fun <T> handOffTemporaryMailAttachment(
             prepare(target)
         }
         currentCoroutineContext().ensureActive()
+        if (!owns()) return
         handOff(prepared)
         delivered = true
     } finally {

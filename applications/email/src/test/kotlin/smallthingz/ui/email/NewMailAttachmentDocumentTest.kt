@@ -77,7 +77,9 @@ class NewMailAttachmentDocumentTest {
 
     @Test fun deletionFailureDoesNotMaskWriteFailure() = runBlocking {
         val p = Provider().apply { failWrite = true; failDelete = true }
-        assertEquals("write", runCatching { p.save() }.exceptionOrNull()?.message)
+        val failure = requireNotNull(runCatching { p.save() }.exceptionOrNull())
+        assertEquals("write", failure.message)
+        assertEquals(listOf("delete"), failure.suppressed.map { it.message })
         assertEquals(listOf("new-1"), p.deleted)
         assertArrayEquals(byteArrayOf(1), p.documents.getValue("new-1"))
         assertArrayEquals(byteArrayOf(9), p.documents.getValue("existing"))
@@ -85,13 +87,19 @@ class NewMailAttachmentDocumentTest {
 
     @Test fun cancellationAfterCreateCleansOnlyOwnedAndAfterCloseKeepsComplete() = runBlocking {
         val before = Provider()
+        val observed = kotlinx.coroutines.CompletableDeferred<Throwable>()
         val pending = async {
             val owner = currentCoroutineContext()[Job]!!
             before.onCreate = { owner.cancel() }
-            before.save()
+            try { before.save() }
+            catch (failure: Throwable) { observed.complete(failure); throw failure }
         }
         pending.join()
         assertTrue(pending.isCancelled)
+        val actualCancellation = observed.await()
+        assertTrue(actualCancellation is kotlinx.coroutines.CancellationException)
+        assertTrue("Successful NonCancellable cleanup is not a second provider failure",
+            actualCancellation.suppressed.isEmpty())
         assertEquals(0, before.opens)
         assertEquals(listOf("new-1"), before.deleted)
         assertEquals(setOf("existing"), before.documents.keys)
@@ -107,6 +115,21 @@ class NewMailAttachmentDocumentTest {
         assertTrue(after.deleted.isEmpty())
         assertArrayEquals(byteArrayOf(1, 2, 3), after.documents.getValue("new-1"))
         assertArrayEquals(byteArrayOf(9), after.documents.getValue("existing"))
+    }
+
+    @Test fun cancellationKeepsItsIdentityAndCarriesCleanupFailure() = runBlocking {
+        val primary = kotlinx.coroutines.CancellationException("cancel exact")
+        val cleanup = IOException("delete exact")
+        val failure = runCatching {
+            writeNewMailAttachmentDocument(
+                fetch = { byteArrayOf(1) },
+                create = { "owned" },
+                open = { throw primary },
+                remove = { assertEquals("owned", it); throw cleanup },
+            )
+        }.exceptionOrNull()
+        assertSame(primary, failure)
+        assertSame(cleanup, requireNotNull(failure).suppressed.single())
     }
 
     @Test fun successKeepsCompleteExactBytes() = runBlocking {

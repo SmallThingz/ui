@@ -94,7 +94,7 @@ class NativeActionSheetHoverIntegrationTest {
 
     @Test fun sheetRootKeepsTheScrimOutOfForegroundHoverDuringMotionAndReflow() = withSheet { fixture ->
         main {
-            val (sheet, root, surface, scrim, editor) = fixture
+            val (sheet, _, root, surface, scrim, editor) = fixture
             val scrimEvents = arrayListOf<Int>()
             val hoverEnter = MotionEvent.ACTION_HOVER_ENTER
             val hoverMove = MotionEvent.ACTION_HOVER_MOVE
@@ -226,6 +226,53 @@ class NativeActionSheetHoverIntegrationTest {
         }
     }
 
+    @Test fun disposedBackOrDragAttemptCannotCallOldOwnerOrCloseReplacement() {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        for (drag in listOf(false, true)) withSheet(showHeaderClose = false) { fixture ->
+            var oldDeliveries = 0
+            var replacementDeliveries = 0
+            var replacement: NativeActionSheet? = null
+            try {
+                main {
+                    fixture.sheet.bind("Old owner") { oldDeliveries++; replacement?.dismiss() }
+                    // Directly exercise the actual settle implementation after the ordinary native
+                    // drag path has measured its real anchors. Existing handle tests cover input.
+                    if (drag) NativeActionSheet::class.java.getDeclaredMethod("settleToDismiss", requireNotNull(Float::class.javaPrimitiveType))
+                        .apply { isAccessible = true }.invoke(fixture.sheet, 8_000f)
+                    else fixture.sheet.onBackPressedDispatcher.onBackPressed()
+                    // Retire in the same main-loop turn while the actual animation is pending.
+                    fixture.sheet.dismiss()
+                    replacement = NativeActionSheet(fixture.anchor, fixture.sheet.style, "Replacement",
+                        { replacementDeliveries++ }, entryEdge = NativeDialogEdge.BOTTOM).apply {
+                        setContent(Editor(context).apply { setText("Replacement draft") }, View(context), emptyList(), scrollable = true)
+                        show()
+                    }
+                }
+                SystemClock.sleep(450)
+                main {
+                    assertEquals("Disposed/canceled old owner must not run", 0, oldDeliveries)
+                    assertTrue("New actual sheet remains shown", requireNotNull(replacement).isShowing)
+                    assertEquals(0, replacementDeliveries)
+                }
+            } finally { main { replacement?.dismiss() } }
+        }
+    }
+
+    @Test fun repeatedOrdinaryBackCommitsOneOwner() = withSheet(showHeaderClose = false) { fixture ->
+        var deliveries = 0
+        val committed = CountDownLatch(1)
+        main {
+            fixture.sheet.bind("Exact owner") { deliveries++; committed.countDown() }
+            fixture.sheet.onBackPressedDispatcher.onBackPressed()
+            fixture.sheet.onBackPressedDispatcher.onBackPressed()
+        }
+        assertTrue(committed.await(3, TimeUnit.SECONDS))
+        main {
+            fixture.sheet.onBackPressedDispatcher.onBackPressed()
+            assertEquals(1, deliveries)
+        }
+    }
+
     @Test fun optedInTitleCloseDeliversTheBoundOwnerAfterHiding() = withSheet { fixture ->
         val settled = CountDownLatch(1)
         main {
@@ -289,7 +336,7 @@ class NativeActionSheetHoverIntegrationTest {
         }
     }
 
-    private data class Fixture(val sheet: NativeActionSheet, val root: SheetRoot, val surface: NativeSheetSurface,
+    private data class Fixture(val sheet: NativeActionSheet, val anchor: FrameLayout, val root: SheetRoot, val surface: NativeSheetSurface,
         val scrim: SheetScrim, val editor: Editor, val dismissed: CountDownLatch, val entryEdge: NativeDialogEdge,
         val button: NativeMaterialButtonView, val buttonActivated: CountDownLatch)
 
@@ -334,7 +381,7 @@ class NativeActionSheetHoverIntegrationTest {
                 dialog.setContent(editor, button, emptyList(), scrollable = true)
                 val surface = dialog.contentView as NativeSheetSurface
                 val root = surface.parent as SheetRoot
-                fixture = Fixture(dialog, root, surface, root.getChildAt(0) as SheetScrim, editor, dismissed, entryEdge,
+                fixture = Fixture(dialog, anchor, root, surface, root.getChildAt(0) as SheetScrim, editor, dismissed, entryEdge,
                     button, buttonActivated)
                 dialog.show()
             }
