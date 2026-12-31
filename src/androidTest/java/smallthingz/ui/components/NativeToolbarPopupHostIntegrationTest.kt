@@ -178,6 +178,94 @@ class NativeToolbarPopupHostIntegrationTest {
         }
     }
 
+    @Test fun pointPopupUsesActualOwnerOffsetAndRetiresWhenOwnerMoves() {
+        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
+            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        lateinit var root: FrameLayout
+        lateinit var anchor: FrameLayout
+        lateinit var row: Button
+        var host: NativeToolbarPopupHost? = null
+        var retired = 0
+        try {
+            onMain {
+                root = FrameLayout(activity)
+                anchor = FrameLayout(activity).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
+                root.addView(anchor, FrameLayout.LayoutParams(-1, -1).apply {
+                    setMargins(dp(root, 16), dp(root, 20), dp(root, 18), dp(root, 24))
+                })
+                activity.setContentView(root)
+            }
+            await { anchor.isLaidOut && anchor.hasWindowFocus() }
+            lateinit var point: NativeToolbarPopupPoint
+            onMain {
+                val owner = bounds(anchor)
+                point = NativeToolbarPopupPoint(owner.left + owner.width / 3, owner.top + owner.height / 3)
+                row = Button(activity).apply { text = "Synthetic point action" }
+                host = NativeToolbarPopupHost(anchor, row, Density(anchor.resources.displayMetrics.density),
+                    NativeColorScheme.fallback(false), NativeAnchoredMenuRecipe.Default,
+                    preferredSide = { NativeToolbarPopupSide.BELOW }, desiredWidthPx = { dp(anchor, 144) },
+                    minimumPanelHeightPx = { dp(anchor, 64) }, gapPx = dp(anchor, 4),
+                    canUse = { true }, placementPoint = { point }, onRetired = { retired++ })
+                assertTrue(requireNotNull(host).show())
+            }
+            await { row.isLaidOut && row.hasWindowFocus() }
+            await {
+                var v: View? = row
+                while (v != null && v !is NativeAnchoredMenuPanel) v = v.parent as? View
+                v != null && v.scaleX == 1f && v.alpha == 1f
+            }
+            onMain {
+                var v: View? = row
+                while (v != null && v !is NativeAnchoredMenuPanel) v = v.parent as? View
+                val rect = bounds(requireNotNull(v))
+                assertEquals(point.x, rect.left)
+                assertEquals(point.y + 1 + dp(anchor, 4), rect.top)
+                anchor.translationY = dp(anchor, 5).toFloat()
+                requireNotNull(host).refreshPlacement()
+                assertFalse(requireNotNull(host).isShowing)
+                assertEquals(1, retired)
+                anchor.translationY = 0f
+            }
+            await { anchor.hasWindowFocus() }
+            var dispatched = 0
+            onMain {
+                val owner = bounds(anchor)
+                point = NativeToolbarPopupPoint(owner.left + owner.width / 3, owner.top + owner.height / 3)
+                row = Button(activity).apply { text = "Stale accepted fixture" }
+                host = NativeToolbarPopupHost(anchor, row, Density(anchor.resources.displayMetrics.density),
+                    NativeColorScheme.fallback(false), NativeAnchoredMenuRecipe.Default,
+                    preferredSide = { NativeToolbarPopupSide.BELOW }, desiredWidthPx = { dp(anchor, 144) },
+                    minimumPanelHeightPx = { dp(anchor, 64) }, canUse = { true },
+                    placementPoint = { point }, onRetired = { retired++ })
+                row.setOnClickListener {
+                    assertTrue(requireNotNull(host).acceptAction { dispatched++ })
+                    // Mutation occurs in the admitted action's actual input stack, before posted focus delivery.
+                    anchor.translationY = dp(anchor, 6).toFloat()
+                }
+                assertTrue(requireNotNull(host).show())
+            }
+            await { row.isLaidOut && row.hasWindowFocus() }
+            await {
+                var v: View? = row
+                while (v != null && v !is NativeAnchoredMenuPanel) v = v.parent as? View
+                v != null && v.scaleX == 1f && v.alpha == 1f
+            }
+            var hit: NativeToolbarPopupBounds? = null
+            onMain { hit = bounds(row) }
+            val r = requireNotNull(hit)
+            val down = SystemClock.uptimeMillis()
+            for (event in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val ev = MotionEvent.obtain(down, SystemClock.uptimeMillis(), event,
+                    (r.left + r.right) / 2f, (r.top + r.bottom) / 2f, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                try { instrumentation.sendPointerSync(ev) } finally { ev.recycle() }
+            }
+            await { retired == 2 }
+            onMain { assertEquals(0, dispatched) }
+        } finally { onMain { host?.close(); activity.finish() } }
+    }
+
     private fun inputGate(content: View): View {
         var v: View? = content
         while (v != null && v !is NativeInputGate) v = v.parent as? View

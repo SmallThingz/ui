@@ -38,6 +38,8 @@ class NativeToolbarPopupHost(
     private val marginPx: Int = 0,
     private val canUse: () -> Boolean,
     private val onPlacement: (NativeToolbarPopupSide) -> Unit = {},
+    /** Optional exact press ticket point; null return retires this popup, never reanchors. */
+    private val placementPoint: (() -> NativeToolbarPopupPoint?)? = null,
     private val onRetired: () -> Unit,
 ) : AutoCloseable {
     private enum class State { NEW, OPEN, ACCEPTED, RETIRED }
@@ -55,8 +57,10 @@ class NativeToolbarPopupHost(
     private val frameRect = Rect()
     private val visiblyAttached = Rect()
     private val location = IntArray(2)
+    private val rootLocation = IntArray(2)
     private data class Inputs(
         val anchor: NativeToolbarPopupBounds,
+        val geometryAnchor: NativeToolbarPopupBounds,
         val frame: NativeToolbarPopupBounds,
         val desiredWidth: Int,
         val minimumHeight: Int,
@@ -153,10 +157,28 @@ class NativeToolbarPopupHost(
         anchor.getLocationOnScreen(location)
         anchor.getWindowVisibleDisplayFrame(frameRect)
         if (frameRect.isEmpty) return null
-        return Inputs(NativeToolbarPopupBounds(location[0], location[1], location[0] + anchor.width,
-            location[1] + anchor.height),
-            NativeToolbarPopupBounds(frameRect.left, frameRect.top, frameRect.right, frameRect.bottom),
-            desiredWidthPx(), minimumPanelHeightPx(), preferredSide(), anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        val owner = NativeToolbarPopupBounds(location[0], location[1], location[0] + anchor.width,
+            location[1] + anchor.height)
+        val frame = NativeToolbarPopupBounds(frameRect.left, frameRect.top, frameRect.right, frameRect.bottom)
+        val geometryAnchor = if (placementPoint == null) owner else {
+            val point = placementPoint.invoke() ?: return null
+            if (point.x !in owner.left until owner.right || point.y !in owner.top until owner.bottom ||
+                point.x !in frame.left until frame.right || point.y !in frame.top until frame.bottom) return null
+            // getGlobalVisibleRect is relative to the actual root View; translate to screen
+            // once to reject a point clipped by the owner's parent even if its full bounds fit.
+            anchor.rootView.getLocationOnScreen(rootLocation)
+            if (point.x.toLong() !in (rootLocation[0].toLong() + visiblyAttached.left) until
+                (rootLocation[0].toLong() + visiblyAttached.right) ||
+                point.y.toLong() !in (rootLocation[1].toLong() + visiblyAttached.top) until
+                (rootLocation[1].toLong() + visiblyAttached.bottom)) return null
+            val captured = NativeToolbarPopupBounds(point.x, point.y, point.x + 1, point.y + 1)
+            // A still-live press must not migrate to a different physical owner location or point.
+            val previous = lastInputs
+            if (previous != null && (previous.anchor != owner || previous.geometryAnchor != captured)) return null
+            captured
+        }
+        return Inputs(owner, geometryAnchor, frame, desiredWidthPx(), minimumPanelHeightPx(),
+            preferredSide(), anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL)
     }
 
     private fun updatePlacement(force: Boolean) {
@@ -165,8 +187,10 @@ class NativeToolbarPopupHost(
         try {
             val next = inputs() ?: run { close(); return }
             if (!force && next == lastInputs) return
-            val plan = NativeToolbarPopupPlacement.plan(next.anchor, next.frame, next.desiredWidth,
-                next.side, next.minimumHeight, gapPx, marginPx, next.rtl) ?: run { close(); return }
+            val plan = NativeToolbarPopupPlacement.plan(next.geometryAnchor, next.frame, next.desiredWidth,
+                next.side, next.minimumHeight, gapPx, marginPx, next.rtl,
+                if (placementPoint == null) NativeToolbarPopupHorizontalAlignment.TRAILING
+                else NativeToolbarPopupHorizontalAlignment.ADJACENT_POINT) ?: run { close(); return }
             if (lastSide != plan.side) {
                 lastSide = plan.side
                 onPlacement(plan.side)
@@ -203,6 +227,7 @@ class NativeToolbarPopupHost(
     fun acceptAction(action: () -> Unit): Boolean {
         mainThread()
         if (!isShowing || !gate.acceptsNativeInput) return false
+        if (placementPoint != null && inputs() == null) { close(); return false }
         state = State.ACCEPTED
         pending = action
         try {
@@ -235,7 +260,7 @@ class NativeToolbarPopupHost(
 
     private fun deliverAccepted() {
         if (state != State.ACCEPTED || window.isShowing) return
-        if (!validAnchor() || !canUse()) { close(); return }
+        if (!validAnchor() || !canUse() || (placementPoint != null && inputs() == null)) { close(); return }
         if (!anchor.hasWindowFocus()) return // ownerFocus or bounded abandon owns the next event
         retire(pending)
     }

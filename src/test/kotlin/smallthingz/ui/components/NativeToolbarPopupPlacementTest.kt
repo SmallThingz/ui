@@ -43,4 +43,17 @@ class NativeToolbarPopupPlacementTest {
         assertNull(plan(NativeToolbarPopupBounds(100, 100, 100, 100), NativeToolbarPopupSide.BELOW))
         assertNull(NativeToolbarPopupPlacement.plan(top, frame, 140, NativeToolbarPopupSide.BELOW, 48, marginPx = Int.MAX_VALUE))
     }
+    @Test fun adjacentPointUsesLeadingThenTrailingAndDoesNotChangeToolbarDefault() {
+        val point = NativeToolbarPopupBounds(200, 400, 201, 401)
+        fun at(anchor: NativeToolbarPopupBounds, rtl: Boolean) = requireNotNull(NativeToolbarPopupPlacement.plan(
+            anchor, frame, 140, NativeToolbarPopupSide.BELOW, 48, gapPx = 4, marginPx = 8,
+            rtl = rtl, horizontalAlignment = NativeToolbarPopupHorizontalAlignment.ADJACENT_POINT)).place(144).bounds
+        assertEquals(NativeToolbarPopupBounds(200, 405, 340, 549), at(point, false))
+        assertEquals(NativeToolbarPopupBounds(61, 405, 201, 549), at(point, true))
+        val right = NativeToolbarPopupBounds(405, 400, 406, 401)
+        assertEquals(NativeToolbarPopupBounds(266, 405, 406, 549), at(right, false))
+        assertEquals(NativeToolbarPopupBounds(61, 405, 201, 549),
+            requireNotNull(plan(point, NativeToolbarPopupSide.BELOW)).place(144).bounds)
+    }
+
 }

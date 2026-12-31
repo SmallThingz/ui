@@ -11,6 +11,9 @@ data class NativeToolbarPopupBounds(val left: Int, val top: Int, val right: Int,
 }
 
 enum class NativeToolbarPopupSide { ABOVE, BELOW }
+enum class NativeToolbarPopupHorizontalAlignment { TRAILING, ADJACENT_POINT }
+/** Captured physical point in the original live owner window. */
+data class NativeToolbarPopupPoint(val x: Int, val y: Int)
 
 /** The final physical bounds and animation pivot; no window, View or retained content. */
 data class NativeToolbarPopupPosition(
@@ -69,6 +72,7 @@ object NativeToolbarPopupPlacement {
         gapPx: Int = 0,
         marginPx: Int = 0,
         rtl: Boolean = false,
+        horizontalAlignment: NativeToolbarPopupHorizontalAlignment = NativeToolbarPopupHorizontalAlignment.TRAILING,
     ): NativeToolbarPopupPlan? {
         require(desiredWidth > 0 && minPanelHeight > 0 && gapPx >= 0 && marginPx >= 0)
         if (anchor.width == 0 || anchor.height == 0 || frame.width == 0 || frame.height == 0 ||
@@ -94,7 +98,18 @@ object NativeToolbarPopupPlacement {
         }
         val width = minOf(desiredWidth.toLong(), frameRight - frameLeft)
         val trailing = if (rtl) anchor.left.toLong() else anchor.right.toLong() - width
-        val left = trailing.coerceIn(frameLeft, frameRight - width).toInt()
+        val leading = if (rtl) anchor.right.toLong() - width else anchor.left.toLong()
+        val maxLeft = frameRight - width
+        // Ordinary toolbar stays trailing. Opt-in point origin uses adjacent logical leading
+        // where it fits, then trailing, then frame clamp. No default context geometry changes.
+        val desiredLeft = if (horizontalAlignment == NativeToolbarPopupHorizontalAlignment.ADJACENT_POINT) {
+            when {
+                leading in frameLeft..maxLeft -> leading
+                trailing in frameLeft..maxLeft -> trailing
+                else -> leading
+            }
+        } else trailing
+        val left = desiredLeft.coerceIn(frameLeft, maxLeft).toInt()
         val maximum = if (side == NativeToolbarPopupSide.ABOVE) above else below
         val edge = if (side == NativeToolbarPopupSide.ABOVE) aboveEdge else belowEdge
         return NativeToolbarPopupPlan(side, maximum.toInt(), width.toInt(), left, edge.toInt(), anchor)
