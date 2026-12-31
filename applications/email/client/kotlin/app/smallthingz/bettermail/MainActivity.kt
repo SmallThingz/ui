@@ -549,10 +549,17 @@ class MainActivity : AppCompatActivity() {
         if (rows.projection.update(page, model.filter, labels, rows.selection,
                 orderKey = Triple(mailSettings.pageOrder to hidden, drafts.visible, drafts.localOnly === page),
                 refreshOrigin = refreshOrigin,
-                order = { entries -> orderMailPage(entries.filterNot {
-                    drafts.localOnly === page || (it.optInt("accountIndex", -1) to it.optString("key")) in hidden ||
-                        drafts.visible.any { entry -> entry.mirrors(page, it) }
-                }, mailSettings.pageOrder) })) {
+                order = { entries ->
+                    val visible = when {
+                        drafts.localOnly === page -> emptyList()
+                        hidden.isEmpty() && drafts.visible.isEmpty() -> entries
+                        else -> entries.filterNot { row ->
+                            (hidden.isNotEmpty() && (row.optInt("accountIndex", -1) to row.optString("key")) in hidden) ||
+                                drafts.visible.any { entry -> entry.mirrors(page, row) }
+                        }
+                    }
+                    orderMailPage(visible, mailSettings.pageOrder)
+                })) {
             rows.page = page
             val retainedCursor = cursorAnchor?.let(rows.projection::resolveScrollAnchor)?.let(rows.items::get)
                 ?: cursor?.takeIf { it in rows.items }

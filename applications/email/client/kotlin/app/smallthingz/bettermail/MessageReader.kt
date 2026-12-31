@@ -734,12 +734,9 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         // must inherit their own accessible colors even inside accented spans.
         val darkScreen = if (!ui.dark || !source.rich) "" else """@media screen {
           :root{color-scheme:dark}
-          body *{background-color:transparent!important;color:inherit!important;border-color:${color(colors.outlineVariant)}!important}
+          body :not(a){background-color:transparent!important;color:inherit!important;border-color:${color(colors.outlineVariant)}!important}
           ${source.accents}
-          body a[href]{color:${color(link)}!important;text-decoration:underline!important}
-          body a[href] span{color:inherit!important}
-          body a[href][style*="display:"]{background-color:${color(colors.primaryContainer)}!important;
-          color:${color(readerInk(colors.onPrimaryContainer, colors.primaryContainer))}!important;text-decoration:none!important}
+          ${ReaderLinkStyle.darkActions(link, colors.primaryContainer, readerInk(colors.onPrimaryContainer, colors.primaryContainer))}
         }"""
         val prefix = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">

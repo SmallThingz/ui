@@ -342,4 +342,20 @@ class MessageListProjectionTest {
         projection.update(inbox("b", "c"), "", labels, selection)
         assertTrue(selection.isEmpty())
     }
+
+    @Test fun unfilteredRefreshSkipsInvalidRowsWithoutChangingRowOwnership() {
+        val first = row(0, "a", "One")
+        val last = row(3, "b", "Two")
+        val source = page(first).apply {
+            getJSONArray("rows").put(JSONObject.NULL).put(42).put(last)
+        }
+        val projection = MessageListProjection()
+        val selection = mutableSetOf<Int>()
+        assertTrue(projection.update(source, "", emptyList(), selection, order = { it }))
+        assertEquals(listOf(first, last), projection.items)
+        val binding = projection.actionBindingAt(1, last)
+        assertTrue(projection.admitsAction(binding, source, 3))
+        assertTrue(projection.update(source, "One", emptyList(), selection))
+        assertFalse(projection.admitsAction(binding, source, 3))
+    }
 }

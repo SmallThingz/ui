@@ -48,7 +48,9 @@ class MessageListProjection {
     }
 
     private fun rows(page: JSONObject) = page.optJSONArray("rows")?.let { array ->
-        List(array.length()) { array.optJSONObject(it) }.filterNotNull()
+        buildList(array.length()) {
+            for (index in 0 until array.length()) array.optJSONObject(index)?.let { add(it) }
+        }
     }.orEmpty()
 
     private fun label(row: JSONObject, name: String) =
@@ -179,7 +181,7 @@ class MessageListProjection {
                 val visibleOldIds = items.mapTo(hashSetOf()) { it.optInt("id", -1) }
                 selection.mapNotNullTo(hashSetOf()) { id -> oldIdentities[id]?.takeIf { id in visibleOldIds } }
             } else emptySet()
-            items = order(sourceRows.filter {
+            items = order(if (query.isEmpty()) sourceRows else sourceRows.filter {
                 label(it, "sender").contains(query, true) || label(it, "subject").contains(query, true) ||
                     label(it, "preview").contains(query, true) ||
                     labels.getOrNull(it.optInt("accountIndex", -1)).orEmpty().contains(query, true)

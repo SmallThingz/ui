@@ -20,4 +20,13 @@ class ReaderLinkStyleTest {
             assertFalse(forbidden, css.contains(forbidden))
         }
     }
+
+    @Test fun darkThemeOnlyFillsActionsWithoutAnExplicitSurface() {
+        val css = ReaderLinkStyle.darkActions(0x102, 0xff123abc.toInt(), 0xffffff)
+        assertTrue(css.contains("""a[href]:not([style*="display:"])"""))
+        assertTrue(css.contains("""[style*="display:"]:not([style*="background-color:"])"""))
+        assertTrue(css.contains("background-color:#123abc!important;color:#ffffff!important"))
+        assertTrue(css.contains("color:#000102!important"))
+        assertTrue(css.contains("a[href] span{color:inherit!important}"))
+    }
 }
