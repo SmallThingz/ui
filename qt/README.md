@@ -68,6 +68,74 @@ See [showcase.cpp](showcase.cpp), [theme and scrollbars](desktop_theme_scroll.md
 Keep the [Apache license](../LICENSE.txt), [MyTed notice](include/smallthingz/LICENSE-myted), [MyVid notice](licenses/MyVid-MIT.txt) and source notices when distributing the corresponding files.
 
 Use `compactForm(form)` after attaching a QFormLayout to its parent.
+For settings with custom field policy or margins, construct FormRows(parent);
+when adding to an existing outer layout, use FormRows(metricContext, nullptr)
+then addLayout. Only logical row spacing follows the metric widget’s font/style. Use plainTextNote
+for wrapped, noninteractive literal explanatory text. TextActionButton
+provides shared glyph styling with native QPushButton text behavior;
+textActionButton(context, label, iconName, fallback, callback, parent) binds a
+callback to its actual QObject context, without requiring a second theme owner.
 For two-line rows, install `new smallthingz::SummaryDelegate(list)` with
 `list->setItemDelegate()`. Set the title and icon normally and put the
 second line in `smallthingz::SummaryDelegate::Subtitle`.
+
+For icon-only command bars use IconButton(label, name, fallback,
+IconButton::MetricRole::Toolbar, parent). It follows the MyFM chrome's shared
+logical toolbar icon and exact plain icon-only hit square as platform style or
+font changes, with a keyboard-focusable toolbar action. Native text/menu buttons
+retain their extra geometry. The
+existing constructor retains Compact for inline/settings actions. Choose the
+role at construction so its geometry and focus semantics stay consistent. Do not
+hardcode an icon pixel size or multiply device pixel ratio into the layout.
+Use ChromeToolBar(title, parent) for a native QAction command bar; its
+logical icon size follows font/style changes without replacing attached actions.
+For an app-specific sidebar/tab control, obtain
+chromeMetricsFor(sidebar, toolbar) from <smallthingz/chrome_metrics.hpp>.
+The same recipe yields toolbar, Places and tab metrics; the native Qt layout
+still owns spacing and scale. SummaryDelegate uses compact one/two-line height fitted to actual bold/normal text, small icon gaps and the proper disabled icon mode. FlatHeader gives a continuous palette
+header while retaining native sort/resize behavior. IconButton::setSymbol
+updates dynamic actions only when their symbol changes. Qt's vector icon engine handles
+physical DPI scaling. The offscreen test executable accepts
+--desktop-metric-roles-only for focused layout and render checks.
+
+
+## Shared desktop layout standards
+
+Use one DesktopUi per QApplication and the live palette for ordinary controls,
+not per-application color tables, style sheets or duplicate theme watchers.
+Choose Content, Side and Chrome surfaces deliberately; prefer CompactLayoutMetrics for small consistent gaps and avoid nested duplicative margins. let Qt own font, focus,
+action state and native layout geometry. Use spacing(widget) for related content
+and form rhythm, chromeMetricsFor for toolbar/sidebar/tab icons, SummaryDelegate
+for two-line lists, and FlatHeader for continuous native sortable headers.
+Keep vector icons logical (Qt owns physical DPR); keep accessible labels on
+icon-only actions. Use a native command bar or Toolbar IconButton for commands,
+Compact for inline/settings actions, and TextActionButton when text is useful.
+Use FormRows where layout policy is custom; leave margins and field growth to
+the layout owner rather than hardcoding all applications to one pixel size.
+Use plainTextNote only for genuinely useful explanations, never to duplicate an
+icon/state already conveying the information. For an empty, loading or error
+surface use StatusSurface with caller-provided coherent glyph, short title,
+optional concise detail and at most one genuine primary action. Passive
+empty states need no fabricated action; loading may be icon/progress only with
+an accessible description. Keep the latest callback bound without repainting
+unchanged state. Normal rows remain dense, while a centered status composition
+has its own modest breathing room and scrolls on narrow windows.
+
+Retain widget/action identities while content changes, update only affected
+rows or state, and let unchanged symbol bindings remain unchanged. Do not
+install per-app poll timers or repaint loops for idle controls. Keep actual
+application presentation in qt/applications/<app> or native/applications/<app>,
+with the app host owning persistence, business actions and transport callbacks.
+Avoid a second copy of toolkit primitives in a consumer; extend the shared
+module when a real reusable component is missing. Validate native layouts and
+interaction at normal and enlarged font metrics, 1x/1.5x/2x scale, and
+disabled/RTL states when relevant before changing the consumer pin.
+
+
+**Progressive content:** leave ready list rows, preview metadata and controls in the
+normal layout. Bind `StatusSurface(StatusPlacement::Inline)` with
+`StatusKind::Partial` for an independent pending region; only use centered
+empty/loading/error presentation where there is actually no ready content.
+`PreviewPlaceholder` gives a temporary static body region without an animation
+clock or input interception. Start background work after immediate selection or
+navigation; the owning app cancels/ignores old generations, not the widget.

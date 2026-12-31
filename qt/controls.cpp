@@ -1,4 +1,5 @@
 #include <smallthingz/widgets.hpp>
+#include <smallthingz/chrome_metrics.hpp>
 #include <QApplication>
 #include <QAbstractSpinBox>
 #include <QLineEdit>
@@ -61,6 +62,32 @@ QIcon symbol(const QString &name)
         }
         s.closeSubpath();
         s.addEllipse(QPointF(12,12),3,3);
+    } else if (name=="window-close") {
+        line(5,5,19,19); line(5,19,19,5);
+    } else if (name=="media-playback-start") {
+        line(6,3,20,12); s.lineTo(6,21); s.closeSubpath();
+    } else if (name=="media-playback-pause") {
+        s.addRect(5,4,4,16); s.addRect(15,4,4,16);
+    } else if (name=="download") {
+        line(12,2,12,15); line(6,9,12,15); s.lineTo(18,9);
+        line(3,16,3,21); s.lineTo(21,21); s.lineTo(21,16);
+    } else if (name=="view-list-details") {
+        for (int y : {5,12,19}) { line(3,y,5,y); line(10,y,21,y); }
+    } else if (name=="emblem-ok") {
+        line(3,12,9,18); s.lineTo(21,5);
+    } else if (name=="dialog-warning") {
+        line(2,21,12,3); s.lineTo(22,21); s.closeSubpath();
+        line(12,10,12,14); line(12,17,12,17);
+    } else if (name=="package-x-generic") {
+        line(3,7,12,2); s.lineTo(21,7); s.lineTo(21,17); s.lineTo(12,22);
+        s.lineTo(3,17); s.closeSubpath();
+        line(3,7,12,12); s.lineTo(21,7); line(12,12,12,22); line(8,5,16,9);
+    } else if (name=="audio-x-generic") {
+        line(9,18,9,5); s.lineTo(21,3); s.lineTo(21,16);
+        s.addEllipse(3,15,6,6); s.addEllipse(15,13,6,6);
+    } else if (name=="video-x-generic") {
+        s.addRoundedRect(2,4,20,16,2,2);
+        line(10,8,16,12); s.lineTo(10,16); s.closeSubpath();
     } else if (name=="view-refresh") {
         s.arcMoveTo(4,4,16,16,45);
         s.arcTo(4,4,16,16,45,295);
@@ -145,9 +172,12 @@ QIcon systemIcon(const QWidget &widget, const QString &name, QStyle::StandardPix
     return icon.isNull() ? widget.style()->standardIcon(fallback, nullptr, &widget) : icon;
 }
 
-QSize SummaryDelegate::sizeHint(const QStyleOptionViewItem &o, const QModelIndex &) const
+QSize SummaryDelegate::sizeHint(const QStyleOptionViewItem &option,const QModelIndex &index) const
 {
-    return {1, qMax(44, o.fontMetrics.height()*2+14)};
+    auto o=option;
+    initStyleOption(&o,index);
+    const bool twoLines=!index.data(Subtitle).toString().isEmpty();
+    return {1,summaryMetricsFor(o.widget,o.font,twoLines,!o.icon.isNull()).height};
 }
 
 void SummaryDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
@@ -167,69 +197,422 @@ void SummaryDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, con
     const bool selected = o.state & QStyle::State_Selected;
     const auto group = !(o.state & QStyle::State_Enabled) ? QPalette::Disabled :
         o.state & QStyle::State_Active ? QPalette::Active : QPalette::Inactive;
-    auto area = o.rect.adjusted(10,0,-10,0);
+    const auto metrics=summaryMetricsFor(o.widget,o.font,!subtitle.isEmpty(),!icon.isNull());
+    auto area = o.rect.adjusted(metrics.padding,0,-metrics.padding,0);
     auto visual = [&](QRect r) { return QStyle::visualRect(o.direction,o.rect,r); };
-    const int h = o.fontMetrics.height();
     if (!icon.isNull()) {
-        const int width = qMax(18,h+3);
-        icon.paint(p,visual(QRect(area.left(),area.center().y()-width/2,width,width)),
-                   Qt::AlignCenter,selected ? QIcon::Selected : QIcon::Normal);
-        area.adjust(width+10,0,0,0);
+        const int width=metrics.icon;
+        const auto mode=!(o.state&QStyle::State_Enabled)?QIcon::Disabled:
+            selected?QIcon::Selected:QIcon::Normal;
+        icon.paint(p,visual(QRect(area.left(),area.center().y()-width/2,width,width)),Qt::AlignCenter,mode);
+        area.adjust(width+metrics.gap,0,0,0);
     }
     p->setPen(o.palette.color(group, selected ? QPalette::HighlightedText : QPalette::Text));
-    auto draw = [&](const QString &text,int y,bool bold) {
-        auto font = o.font;
+    auto draw = [&](const QString &text,int y,int height,bool bold) {
+        auto font=o.font;
         font.setBold(bold);
         p->setFont(font);
-        const QRect r(area.left(),y,area.width(),h+2);
-        p->drawText(visual(r), Qt::AlignLeading|Qt::AlignVCenter,
+        const QRect r(area.left(),y,area.width(),height);
+        p->drawText(visual(r),Qt::AlignLeading|Qt::AlignVCenter,
                     p->fontMetrics().elidedText(text,Qt::ElideRight,qMax(0,r.width())));
     };
-    const int center = area.center().y();
-    draw(title, center - (subtitle.isEmpty() ? h/2 : h+1),true);
+    const int block=metrics.titleHeight+(subtitle.isEmpty()?0:metrics.lineGap+metrics.detailHeight);
+    const int top=area.top()+qMax(0,(area.height()-block)/2);
+    draw(title,top,metrics.titleHeight,true);
     if (!subtitle.isEmpty()) {
         if (!selected) p->setOpacity(.78);
-        draw(subtitle,center,false);
+        draw(subtitle,top+metrics.titleHeight+metrics.lineGap,metrics.detailHeight,false);
     }
     p->restore();
+}
+
+QSize FlatHeader::sizeHint() const
+{
+    auto hint = QHeaderView::sizeHint();
+    hint.setHeight(qMax(hint.height(), fontMetrics().height() + 2 * compactLayoutMetricsFor(*this).unit));
+    return hint;
+}
+
+void FlatHeader::paintSection(QPainter *painter, const QRect &rect, int logicalIndex) const
+{
+    QStyleOptionHeader option;
+    initStyleOption(&option);
+    option.rect = rect;
+    initStyleOptionForIndex(&option, logicalIndex);
+    painter->save();
+    painter->setClipRect(rect, Qt::IntersectClip);
+    painter->fillRect(rect, surface(option.palette, Surface::Side));
+    const int inset = spacing(*this);
+    option.rect = rect.adjusted(inset, 0, -inset, 0);
+    if (option.sortIndicator != QStyleOptionHeader::None) {
+        auto arrow = option;
+        arrow.rect = style()->subElementRect(QStyle::SE_HeaderArrow, &option, this);
+        style()->drawPrimitive(QStyle::PE_IndicatorHeaderArrow, &arrow, painter, this);
+    }
+    option.rect = style()->subElementRect(QStyle::SE_HeaderLabel, &option, this);
+    style()->drawControl(QStyle::CE_HeaderLabel, &option, painter, this);
+    painter->restore();
 }
 
 void compactForm(QFormLayout &form)
 {
     auto *host = form.parentWidget();
     if (!host) return;
-    const int gap = spacing(*host);
-    form.setContentsMargins(4*gap,4*gap,4*gap,4*gap);
-    form.setHorizontalSpacing(3*gap);
-    form.setVerticalSpacing(2*gap);
+    const auto d=compactLayoutMetricsFor(*host);
+    const int inset=d.contentInset;
+    form.setContentsMargins(inset,inset,inset,inset);
+    form.setHorizontalSpacing(d.formGap);
+    form.setVerticalSpacing(d.formGap);
     form.setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form.setLabelAlignment(Qt::AlignLeading|Qt::AlignVCenter);
     for (auto *field : host->findChildren<QLineEdit*>())
         if (!qobject_cast<QAbstractSpinBox*>(field->parentWidget()))
-            field->setMinimumHeight(field->fontMetrics().height()+14);
+            field->setMinimumHeight(qMax(field->minimumHeight(),qMax(field->minimumSizeHint().height(),
+                field->fontMetrics().height()+2*compactLayoutMetricsFor(*field).fieldPadding)));
     for (auto *box : host->findChildren<QDialogButtonBox*>())
         if (auto *save = box->button(QDialogButtonBox::Save))
             save->setProperty("smallthingzPrimary",true);
 }
 
+QLabel *plainTextNote(const QString &text,QWidget *parent)
+{
+    auto *note=new QLabel(parent);
+    note->setTextFormat(Qt::PlainText);
+    note->setText(text);
+    note->setWordWrap(true);
+    note->setTextInteractionFlags(Qt::NoTextInteraction);
+    return note;
+}
+
+TextActionButton::TextActionButton(const QString &label,const QString &themeName,
+    QStyle::StandardPixmap fallback,QWidget *parent)
+    : QPushButton(label,parent),name_(themeName),fallback_(fallback)
+{
+    refresh();
+}
+
+void TextActionButton::refresh()
+{
+    setIcon(systemIcon(*this,name_,fallback_));
+    const int side=qMax(fontMetrics().height(),
+        style()->pixelMetric(QStyle::PM_SmallIconSize,nullptr,this));
+    if(iconSize()!=QSize(side,side))setIconSize(QSize(side,side));
+}
+
+void TextActionButton::changeEvent(QEvent *event)
+{
+    QPushButton::changeEvent(event);
+    switch(event->type()){
+    case QEvent::FontChange:case QEvent::PaletteChange:
+    case QEvent::StyleChange:case QEvent::ThemeChange:
+        refresh();break;
+    default:break;
+    }
+}
+
+FormRows::FormRows(QWidget &parent):FormRows(parent,&parent)
+{}
+
+FormRows::FormRows(QWidget &metricContext,QWidget *layoutParent)
+    : QFormLayout(layoutParent),metricContext_(&metricContext),direct_(layoutParent!=nullptr),
+      initialMargins_(contentsMargins()),lastMargins_(contentsMargins())
+{
+    metricContext.installEventFilter(this);
+    refreshSpacing();
+}
+
+void FormRows::refreshSpacing()
+{
+    auto *host=metricContext_.data();
+    if(!host)return;
+    const auto d=compactLayoutMetricsFor(*host);
+    if(horizontalSpacing()!=d.formGap)setHorizontalSpacing(d.formGap);
+    if(verticalSpacing()!=d.formGap)setVerticalSpacing(d.formGap);
+    if(ownsDefaultMargins_ && contentsMargins()!=lastMargins_)ownsDefaultMargins_=false;
+    if(ownsDefaultMargins_){
+        const int m=direct_?d.contentInset:0;
+        const QMargins next(direct_?qMin(m,qMax(0,initialMargins_.left())):0,
+                            direct_?qMin(m,qMax(0,initialMargins_.top())):0,
+                            direct_?qMin(m,qMax(0,initialMargins_.right())):0,
+                            direct_?qMin(m,qMax(0,initialMargins_.bottom())):0);
+        if(contentsMargins()!=next)setContentsMargins(next);
+        lastMargins_=next;
+    }
+}
+
+bool FormRows::eventFilter(QObject *watched,QEvent *event)
+{
+    if(watched==metricContext_.data() && (event->type()==QEvent::FontChange ||
+        event->type()==QEvent::ApplicationFontChange || event->type()==QEvent::StyleChange))
+        refreshSpacing();
+    return QFormLayout::eventFilter(watched,event);
+}
+
+StatusSurface::StatusSurface(QWidget *parent):StatusSurface(StatusPlacement::Centered,parent) {}
+StatusSurface::StatusSurface(StatusPlacement placement,QWidget *parent)
+    :QWidget(parent),placement_(placement)
+{
+    const bool inlineStatus=placement_==StatusPlacement::Inline;
+    if(inlineStatus)setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
+    auto *layout=new QVBoxLayout(this);
+    layout->setContentsMargins(0,0,0,0);
+    layout->setSpacing(0);
+    if(!inlineStatus){
+        scroll_=new QScrollArea(this);
+        scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    }
+    auto *body=new QWidget;
+    outer_=new QVBoxLayout(body);
+    outer_->setSpacing(0);
+    card_=new QWidget(body);
+    stack_=inlineStatus?static_cast<QBoxLayout*>(new QHBoxLayout(card_))
+                       :static_cast<QBoxLayout*>(new QVBoxLayout(card_));
+    stack_->setContentsMargins(0,0,0,0);
+    if(inlineStatus)outer_->addWidget(card_);
+    else{outer_->addStretch(1);outer_->addWidget(card_,0,Qt::AlignHCenter);outer_->addStretch(1);}
+    auto label=[&](const char *name){
+        auto *l=new QLabel(card_);
+        l->setObjectName(QString::fromLatin1(name));
+        l->setTextFormat(Qt::PlainText);
+        l->setWordWrap(true);
+        l->setAlignment(inlineStatus?Qt::AlignLeft|Qt::AlignVCenter:Qt::AlignCenter);
+        l->hide();
+        return l;
+    };
+    mark_=label("status-mark");
+    mark_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    title_=label("status-title");
+    detail_=label("status-detail");
+    progress_=new QProgressBar(card_);
+    progress_->setObjectName(QStringLiteral("status-progress"));
+    progress_->setRange(0,0);
+    progress_->setTextVisible(false);
+    progress_->hide();
+    primary_=new QPushButton(card_);
+    primary_->setObjectName(QStringLiteral("status-action"));
+    primary_->setProperty("smallthingzPrimary",true);
+    primary_->hide();
+    connect(primary_,&QPushButton::clicked,this,[this]{if(action_)action_();});
+    if(inlineStatus){
+        textBlock_=new QWidget(card_);
+        auto *textLayout=new QVBoxLayout(textBlock_);
+        textLayout->setContentsMargins(0,0,0,0);
+        textLayout->setSpacing(1);
+        textLayout->addWidget(title_);textLayout->addWidget(detail_);
+        stack_->addWidget(mark_,0,Qt::AlignVCenter);
+        stack_->addWidget(progress_,0,Qt::AlignVCenter);
+        stack_->addWidget(textBlock_,1);
+        stack_->addWidget(primary_,0,Qt::AlignVCenter);
+        layout->addWidget(body);
+    }else{
+        stack_->addWidget(mark_,0,Qt::AlignHCenter);
+        stack_->addWidget(title_);
+        stack_->addWidget(detail_);
+        stack_->addWidget(progress_,0,Qt::AlignHCenter);
+        stack_->addWidget(primary_,0,Qt::AlignHCenter);
+        scrollContent(*scroll_,body);
+        layout->addWidget(scroll_);
+    }
+    refreshMetrics();
+}
+
+void StatusSurface::updateMark()
+{
+    if(!mark_ || state_.glyph.isNull())return;
+    mark_->setPixmap(state_.glyph.pixmap(QSize(markSize_,markSize_),devicePixelRatioF(),QIcon::Normal));
+}
+
+void StatusSurface::refreshMetrics(bool refreshMark)
+{
+    if(!card_)return;
+    const auto d=compactLayoutMetricsFor(*this);
+    const int h=fontMetrics().height();
+    const bool inlineStatus=placement_==StatusPlacement::Inline;
+    const int inset=inlineStatus?d.rowGap:d.contentInset;
+    if(outer_->contentsMargins()!=QMargins(inset,inset,inset,inset))outer_->setContentsMargins(inset,inset,inset,inset);
+    const int gap=inlineStatus?d.rowGap:d.sectionGap;
+    if(stack_->spacing()!=gap)stack_->setSpacing(gap);
+    const int maxWidth=inlineStatus?QWIDGETSIZE_MAX:qMax(220,h*22);
+    if(card_->maximumWidth()!=maxWidth)card_->setMaximumWidth(maxWidth);
+    auto heading=font();heading.setWeight(QFont::DemiBold);
+    if(!inlineStatus){
+        if(heading.pixelSize()>0)heading.setPixelSize(qRound(heading.pixelSize()*1.15));
+        else if(heading.pointSizeF()>0)heading.setPointSizeF(heading.pointSizeF()*1.15);
+    }
+    if(title_->font()!=heading)title_->setFont(heading);
+    const int glyph=inlineStatus?qMax(18,h):qMin(qMax(56,h*4),qMax(1,qMin(96,width()-2*inset)));
+    if(glyph!=markSize_){markSize_=glyph;mark_->setFixedSize(glyph,glyph);refreshMark=true;}
+    const int progressWidth=inlineStatus?qMax(40,h*2):qMin(qMax(72,h*5),qMax(1,width()-2*inset));
+    if(progress_->minimumWidth()!=progressWidth)progress_->setMinimumWidth(progressWidth);
+    if(inlineStatus){
+        const auto direction=width()<240?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
+        if(stack_->direction()!=direction)stack_->setDirection(direction);
+        const int maxProgressWidth=qMax(48,h*4);
+        if(progress_->maximumWidth()!=maxProgressWidth)progress_->setMaximumWidth(maxProgressWidth);
+    }
+    if(refreshMark)updateMark();
+}
+
+void StatusSurface::bind(StatusPresentation next,std::function<void()> action)
+{
+    // Partial feedback is only valid in a region alongside already usable content.
+    Q_ASSERT(next.kind!=StatusKind::Partial || placement_==StatusPlacement::Inline);
+    const bool present=!next.actionText.isEmpty() && (bool(action)||!next.actionEnabled);
+    const bool hadAction=!state_.actionText.isEmpty() && (bool(action_)||!state_.actionEnabled);
+    const bool markChanged=!bound_ || state_.glyph.cacheKey()!=next.glyph.cacheKey();
+    const bool same=bound_ && state_.kind==next.kind && !markChanged &&
+        state_.title==next.title && state_.detail==next.detail &&
+        state_.accessibleDescription==next.accessibleDescription &&
+        state_.actionText==next.actionText && state_.actionIcon.cacheKey()==next.actionIcon.cacheKey() &&
+        state_.actionEnabled==next.actionEnabled && hadAction==present;
+    action_=std::move(action);
+    if(same)return;
+    bound_=true;
+    state_=std::move(next);
+    const auto set=[&](QWidget *view,bool visible){if(view->isHidden()==visible)view->setVisible(visible);};
+    if(title_->text()!=state_.title)title_->setText(state_.title);
+    if(detail_->text()!=state_.detail)detail_->setText(state_.detail);
+    const Qt::TextInteractionFlags interaction=state_.kind==StatusKind::Error
+        ?Qt::TextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard)
+        :Qt::TextInteractionFlags(Qt::NoTextInteraction);
+    if(detail_->textInteractionFlags()!=interaction)detail_->setTextInteractionFlags(interaction);
+    const bool pending=state_.kind==StatusKind::Loading||state_.kind==StatusKind::Partial;
+    set(mark_,!pending&&!state_.glyph.isNull());
+    if(markChanged)updateMark();
+    set(title_,!state_.title.isEmpty());
+    set(detail_,!state_.detail.isEmpty());
+    if(textBlock_)set(textBlock_,!state_.title.isEmpty()||!state_.detail.isEmpty());
+    set(progress_,pending);
+    set(primary_,present);
+    if(primary_->text()!=state_.actionText)primary_->setText(state_.actionText);
+    if(primary_->icon().cacheKey()!=state_.actionIcon.cacheKey())primary_->setIcon(state_.actionIcon);
+    const bool enabled=state_.actionEnabled&&bool(action_);
+    if(primary_->isEnabled()!=enabled)primary_->setEnabled(enabled);
+    const auto description=state_.accessibleDescription.isEmpty()?state_.title:state_.accessibleDescription;
+    if(accessibleName()!=description)setAccessibleName(description);
+    if(accessibleDescription()!=state_.detail)setAccessibleDescription(state_.detail);
+    if(progress_->accessibleName()!=description)progress_->setAccessibleName(description);
+}
+
+bool StatusSurface::event(QEvent *event)
+{
+    const bool handled=QWidget::event(event);
+    if(event->type()==QEvent::DevicePixelRatioChange && mark_)updateMark();
+    return handled;
+}
+
+void StatusSurface::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if(event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange ||
+       event->type()==QEvent::PaletteChange || event->type()==QEvent::ThemeChange)refreshMetrics(true);
+}
+void StatusSurface::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    refreshMetrics();
+}
+
+PreviewPlaceholder::PreviewPlaceholder(QString label,int lines,QWidget *parent)
+    :QWidget(parent),lines_(qBound(1,lines,6))
+{
+    setAccessibleName(std::move(label));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFocusPolicy(Qt::NoFocus);
+    setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+}
+QSize PreviewPlaceholder::sizeHint() const
+{
+    const int line=qMax(8,fontMetrics().height()*2/3);
+    const int gap=compactLayoutMetricsFor(*this).sectionGap;
+    return {fontMetrics().height()*18,lines_*line+(lines_-1)*gap};
+}
+QSize PreviewPlaceholder::minimumSizeHint() const{return {0,sizeHint().height()};}
+void PreviewPlaceholder::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    auto ink=palette().color(QPalette::Text);ink.setAlpha(32);
+    painter.setBrush(ink);
+    const int line=qMax(8,fontMetrics().height()*2/3);
+    const int gap=compactLayoutMetricsFor(*this).sectionGap;
+    for(int i=0;i<lines_;++i){
+        const int y=i*(line+gap);
+        if(y+line>height())break;
+        const qreal w=width()*(i==lines_-1?.55:i%2?.8:.95);
+        const qreal x=layoutDirection()==Qt::RightToLeft?width()-w:0;
+        painter.drawRoundedRect(QRectF(x,y,w,line),3,3);
+    }
+}
+
+ChromeToolBar::ChromeToolBar(const QString &title,QWidget *parent)
+    : QToolBar(title,parent)
+{
+    setToolButtonStyle(Qt::ToolButtonIconOnly);
+    refreshMetrics();
+}
+
+void ChromeToolBar::refreshMetrics()
+{
+    const auto side=chromeMetricsFor(*this).toolbarIcon;
+    if(iconSize()!=QSize(side,side))setIconSize(QSize(side,side));
+}
+
+void ChromeToolBar::changeEvent(QEvent *event)
+{
+    QToolBar::changeEvent(event);
+    if(event->type()==QEvent::FontChange || event->type()==QEvent::ApplicationFontChange ||
+       event->type()==QEvent::StyleChange)refreshMetrics();
+}
+
 IconButton::IconButton(const QString &label, const QString &themeName,
                        QStyle::StandardPixmap fallback, QWidget *parent)
-    : QToolButton(parent), name_(themeName), fallback_(fallback)
+    : IconButton(label,themeName,fallback,MetricRole::Compact,parent)
+{}
+
+IconButton::IconButton(const QString &label, const QString &themeName,
+                       QStyle::StandardPixmap fallback, MetricRole role, QWidget *parent)
+    : QToolButton(parent), name_(themeName), fallback_(fallback), role_(role)
 {
     setText(label);
     setAccessibleName(label);
     setToolTip(label);
     setAutoRaise(true);
+    if(role_==MetricRole::Toolbar)setFocusPolicy(Qt::StrongFocus);
+    refresh();
+}
+
+void IconButton::setSymbol(const QString &name, QStyle::StandardPixmap fallback)
+{
+    if(name_==name && fallback_==fallback)return;
+    name_=name;
+    fallback_=fallback;
     refresh();
 }
 
 void IconButton::refresh()
 {
     setIcon(systemIcon(*this, name_, fallback_));
-    const int side = qMax(fontMetrics().height(),
-                          style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, this));
-    setIconSize(QSize(side, side));
+    const int side = role_==MetricRole::Toolbar ? chromeMetricsFor(*this).toolbarIcon :
+        qMax(fontMetrics().height(), style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, this));
+    if(iconSize()!=QSize(side,side))setIconSize(QSize(side,side));
+    // Style changes can also alter the hit extent without changing iconSize.
+    updateGeometry();
 }
+
+QSize IconButton::withRoleExtent(QSize native) const
+{
+    if(role_==MetricRole::Compact)return native;
+    const int hit=chromeMetricsFor(*this).toolbarHeight;
+    // A plain icon-only toolbar action keeps the exact MyFM hit square.
+    // Text or split/menu buttons retain their native extra geometry.
+    if(toolButtonStyle()==Qt::ToolButtonIconOnly && !menu())return QSize(hit,hit);
+    return native.expandedTo(QSize(hit,hit));
+}
+
+QSize IconButton::sizeHint() const { return withRoleExtent(QToolButton::sizeHint()); }
+QSize IconButton::minimumSizeHint() const { return withRoleExtent(QToolButton::minimumSizeHint()); }
 
 void IconButton::changeEvent(QEvent *event)
 {

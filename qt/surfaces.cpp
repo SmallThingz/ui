@@ -1,4 +1,5 @@
 #include <smallthingz/widgets.hpp>
+#include <smallthingz/chrome_metrics.hpp>
 #include "smallthingz/surface_color.hpp"
 #include <QEvent>
 #include <QPaintEvent>
@@ -12,7 +13,7 @@ QColor surface(const QPalette &p, Surface role)
 
 int spacing(const QWidget &widget)
 {
-    return qMax(1, qRound(widget.fontMetrics().height() / 4.0));
+    return compactLayoutMetricsFor(widget).unit;
 }
 
 Panel::Panel(Surface role, QWidget *parent, QBoxLayout::Direction direction)
