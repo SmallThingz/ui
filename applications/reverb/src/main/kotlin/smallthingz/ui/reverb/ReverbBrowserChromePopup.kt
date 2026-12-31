@@ -179,9 +179,12 @@ internal data class ReverbBrowserOverflowPlacement(val left: Int, val edge: Int,
     val width: Int, val maxHeight: Int, val above: Boolean) {
     fun top(height: Int) = if (above) edge - height else edge
 }
-/** Use the invoking anchor, not global toolbar preference. */
+/** Default follows the actual invoking toolbar edge; downward is an explicit browser policy. */
+enum class ReverbBrowserOverflowPolicy { ADJACENT, DOWNWARD }
+
 internal fun browserOverflowPlacement(frame: Rect, anchor: Rect, rtl: Boolean,
-    margin: Int, maximumWidth: Int): ReverbBrowserOverflowPlacement? {
+    margin: Int, maximumWidth: Int,
+    policy: ReverbBrowserOverflowPolicy = ReverbBrowserOverflowPolicy.ADJACENT): ReverbBrowserOverflowPlacement? {
     if (frame.isEmpty || anchor.isEmpty) return null
     val l = frame.left + margin
     val r = frame.right - margin
@@ -190,12 +193,39 @@ internal fun browserOverflowPlacement(frame: Rect, anchor: Rect, rtl: Boolean,
     if (r <= l || b <= t) return null
     val width = minOf(maximumWidth, r - l)
     if (width <= 0) return null
-    val above = anchor.centerY() >= frame.centerY()
-    val edge = anchor.top.coerceIn(t, b)
+    val above: Boolean
+    val edge: Int
+    if (policy == ReverbBrowserOverflowPolicy.DOWNWARD) {
+        // Keep first actions at the top even with a bottom toolbar or a short window.
+        // A top toolbar leaves room for the dropdown immediately below its button.
+        val below = anchor.bottom + margin
+        edge = if (anchor.centerY() < frame.centerY() && b - below >= (b - t) / 2)
+            below.coerceAtLeast(t) else t
+        above = false
+    } else {
+        above = anchor.centerY() >= frame.centerY()
+        edge = anchor.top.coerceIn(t, b)
+    }
     val height = if (above) edge - t else b - edge
     if (height <= 0) return null
     return ReverbBrowserOverflowPlacement(
         (if (rtl) anchor.left else anchor.right - width).coerceIn(l, r - width), edge, width, height, above)
+}
+
+/** A press has no toolbar edge. Center on the finger and leave space for it. */
+internal fun browserPressPlacement(frame: Rect, x: Int, y: Int, margin: Int, maximumWidth: Int,
+    gap: Int): ReverbBrowserOverflowPlacement? {
+    val usable = Rect(frame).apply { inset(margin, margin) }
+    if (usable.isEmpty || maximumWidth <= 0) return null
+    val width = minOf(maximumWidth, usable.width())
+    val above = y >= usable.centerY()
+    val finger = y.coerceIn(usable.top, usable.bottom)
+    val room = if (above) finger - usable.top else usable.bottom - finger
+    val offset = minOf(gap, room / 4)
+    if (room <= offset) return null
+    return ReverbBrowserOverflowPlacement(
+        (x - width / 2).coerceIn(usable.left, usable.right - width),
+        if (above) finger - offset else finger + offset, width, room - offset, above)
 }
 
 /** The fixed strip stays beside the anchor without hiding the first scrolling row. */
@@ -323,8 +353,19 @@ class ReverbBrowserChromePopup(
     private fun ownerAdmitted(): Boolean = try {
         admission?.invoke() == true && !closed && anchorVisible() && anchor.isEnabled && anchor.acceptsNativeInput()
     } catch (failure: Throwable) { closeAfterFailure(failure) }
-    fun show(): Boolean {
+    private var press: android.graphics.Point? = null
+    private var overflowPolicy = ReverbBrowserOverflowPolicy.ADJACENT
+
+    fun showAtPress(screenX: Int, screenY: Int): Boolean {
+        if (closed || shown || kind != ReverbBrowserChromeMenuKind.NAVIGATION) return false
+        press = android.graphics.Point(screenX, screenY)
+        return show()
+    }
+
+    fun show(policy: ReverbBrowserOverflowPolicy = ReverbBrowserOverflowPolicy.ADJACENT): Boolean {
         if (closed || shown) return false
+        if (policy == ReverbBrowserOverflowPolicy.DOWNWARD && kind != ReverbBrowserChromeMenuKind.NAVIGATION) return false
+        overflowPolicy = policy
         shown = true
         if (!anchorVisible() || !anchor.hasWindowFocus() || !ownerAdmitted()) { close(); return false }
         anchor.addOnAttachStateChangeListener(detach)
@@ -409,8 +450,11 @@ class ReverbBrowserChromePopup(
     }
     private fun positionOverflow(frame: Rect): Boolean {
         anchorBounds.set(bounds()); visibleFrame.set(frame); direction = anchor.layoutDirection
-        val placement = browserOverflowPlacement(frame, anchorBounds,
-            direction == View.LAYOUT_DIRECTION_RTL, dp(8), dp(280)) ?: return false
+        val point = press
+        val placement = if (point == null) browserOverflowPlacement(frame, anchorBounds,
+            direction == View.LAYOUT_DIRECTION_RTL, dp(8), dp(280), overflowPolicy)
+        else browserPressPlacement(frame, point.x, point.y, dp(8), dp(280), dp(18))
+        if (placement == null) return false
         overflowAbove = placement.above
         viewport.position(placement.above)
         panel.layoutDirection = direction
@@ -437,7 +481,8 @@ class ReverbBrowserChromePopup(
         val width = panel.width.takeIf { it > 0 } ?: panel.measuredWidth
         val start = maxOf(anchorBounds.left, location[0]); val end = minOf(anchorBounds.right, location[0] + width)
         val x = if (width > 0) (((start + end) / 2f - location[0]) / width).coerceIn(0f, 1f) else .5f
-        panel.setAnimationPivot(x, browserChromePopupPivotY(if (kind == ReverbBrowserChromeMenuKind.NAVIGATION) overflowAbove else window.isAboveAnchor))
+        val pivot = press?.takeIf { width > 0 }?.let { ((it.x - location[0]).toFloat() / width).coerceIn(0f, 1f) } ?: x
+        panel.setAnimationPivot(pivot, browserChromePopupPivotY(if (kind == ReverbBrowserChromeMenuKind.NAVIGATION) overflowAbove else window.isAboveAnchor))
     }
     override fun close() {
         // Retry the platform dismissal if an earlier attempt failed after logical retirement.

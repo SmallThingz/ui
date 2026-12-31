@@ -26,6 +26,7 @@ import org.junit.runner.RunWith
 import smallthingz.ui.reverb.*
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class ReverbBrowserChromeIntegrationTest {
@@ -146,6 +147,106 @@ class ReverbBrowserChromeIntegrationTest {
                     assertTrue(scroll.scrollY > 0)
                     val rect = Rect()
                     assertTrue(strip.getGlobalVisibleRect(rect) && rect.height() >= strip.height - 1)
+                    current.close()
+                }
+                awaitReady(anchor)
+            }
+        } finally { main { popup?.close(); activity.finish() } }
+    }
+
+    @Test fun explicitDownwardOverflowKeepsNavigationAtTopAndInsideVisibleFrame() {
+        val activity = activity()
+        var popup: ReverbBrowserChromePopup? = null
+        try {
+            for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
+                lateinit var anchor: View
+                main {
+                    val host = FrameLayout(activity)
+                    host.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    anchor = View(activity).apply { isFocusableInTouchMode = true }
+                    val size = (48 * activity.resources.displayMetrics.density).toInt()
+                    host.addView(anchor, FrameLayout.LayoutParams(size, size,
+                        (if (bottom) Gravity.BOTTOM else Gravity.TOP) or Gravity.END))
+                    activity.setContentView(host)
+                }
+                awaitReady(anchor)
+                main {
+                    popup = ReverbBrowserChromePopup(anchor, ReverbDesign.theme(activity, false),
+                        ReverbBrowserChromeMenuKind.NAVIGATION, content(), { true }, {}, {})
+                    assertTrue(popup!!.show(ReverbBrowserOverflowPolicy.DOWNWARD))
+                }
+                val current = requireNotNull(popup)
+                awaitPopup(current)
+                main {
+                    val frame = Rect().also(anchor::getWindowVisibleDisplayFrame)
+                    val location = IntArray(2).also(anchor::getLocationOnScreen)
+                    val point = IntArray(2).also(current.panel::getLocationOnScreen)
+                    val density = ReverbDesign.theme(activity, false).density.density
+                    val margin = (8 * density).roundToInt()
+                    val width = minOf((280 * density).roundToInt(), frame.width() - 2 * margin)
+                    val top = frame.top + margin
+                    val limit = frame.bottom - margin
+                    val below = location[1] + anchor.height + margin
+                    val expectedTop = if (location[1] + anchor.height / 2 < frame.centerY() &&
+                        limit - below >= (limit - top) / 2) maxOf(top, below) else top
+                    val expectedLeft = (if (rtl) location[0] else location[0] + anchor.width - width)
+                        .coerceIn(frame.left + margin, frame.right - margin - width)
+                    assertTrue(kotlin.math.abs(expectedLeft - point[0]) <= 1)
+                    assertTrue(kotlin.math.abs(expectedTop - point[1]) <= 1)
+                    assertEquals(width, current.panel.width)
+                    assertTrue(point[1] + current.panel.height <= limit + 1)
+                    assertEquals(0f, current.panel.pivotY, .5f)
+                    val strip = current.panel.descendants().filterIsInstance<ReverbBrowserChromeActionView>()
+                        .single().parent as ViewGroup
+                    assertSame(strip, (strip.parent as ViewGroup).getChildAt(0))
+                    current.close()
+                }
+                awaitReady(anchor)
+            }
+        } finally { main { popup?.close(); activity.finish() } }
+    }
+
+    @Test fun pressPopupUsesFingerSideAndClampedViewportInsteadOfToolbarPolicy() {
+        val activity = activity()
+        var popup: ReverbBrowserChromePopup? = null
+        try {
+            for (lower in listOf(false, true)) {
+                lateinit var anchor: View
+                main {
+                    anchor = View(activity).apply { isFocusableInTouchMode = true }
+                    activity.setContentView(FrameLayout(activity).apply {
+                        addView(anchor, FrameLayout.LayoutParams(-1, -1))
+                    })
+                }
+                awaitReady(anchor)
+                lateinit var expected: ReverbBrowserOverflowPlacement
+                var x = 0
+                main {
+                    val frame = Rect().also(anchor::getWindowVisibleDisplayFrame)
+                    val theme = ReverbDesign.theme(activity, false)
+                    val density = theme.density.density
+                    val margin = (8 * density).roundToInt()
+                    val gap = (18 * density).roundToInt()
+                    val maxWidth = (280 * density).roundToInt()
+                    x = frame.centerX()
+                    val y = if (lower) frame.bottom - frame.height() / 4 else frame.top + frame.height() / 4
+                    expected = requireNotNull(browserPressPlacement(frame, x, y, margin, maxWidth, gap))
+                    assertEquals(lower, expected.above)
+                    popup = ReverbBrowserChromePopup(anchor, theme, ReverbBrowserChromeMenuKind.NAVIGATION,
+                        content(), { true }, {}, {})
+                    assertTrue(popup!!.showAtPress(x, y))
+                }
+                val current = requireNotNull(popup)
+                awaitPopup(current)
+                main {
+                    val point = IntArray(2).also(current.panel::getLocationOnScreen)
+                    assertTrue(kotlin.math.abs(point[0] - expected.left) <= 1)
+                    assertTrue(kotlin.math.abs(point[1] - expected.top(current.panel.height)) <= 1)
+                    assertEquals(expected.width, current.panel.width)
+                    assertTrue(current.panel.height <= expected.maxHeight)
+                    assertEquals(if (lower) current.panel.height.toFloat() else 0f, current.panel.pivotY, .5f)
+                    assertEquals((x - point[0]).toFloat().coerceIn(0f, current.panel.width.toFloat()),
+                        current.panel.pivotX, 1f)
                     current.close()
                 }
                 awaitReady(anchor)

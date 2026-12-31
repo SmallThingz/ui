@@ -26,6 +26,19 @@ import org.robolectric.annotation.LooperMode
 @Config(application = Application::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class ReverbBrowserChromeTrailingScrollHostTest {
+    @Test fun pressPlacementTracksFingerAndStaysInVisibleFrame() {
+        val frame = Rect(50, 80, 410, 680)
+        for (x in listOf(51, 230, 409)) for (y in listOf(81, 350, 390, 679)) {
+            val p = requireNotNull(browserPressPlacement(frame, x, y, 8, 280, 18))
+            assertTrue(p.left >= 58 && p.left + p.width <= 402)
+            if (x == 230) assertEquals(x, p.left + p.width / 2)
+            assertEquals(y >= 380, p.above)
+            assertTrue(if (p.above) p.edge < y else p.edge > y)
+            assertTrue(p.top(p.maxHeight) >= 88 && p.top(p.maxHeight) + p.maxHeight <= 672)
+        }
+        assertNull(browserPressPlacement(Rect(0, 0, 14, 14), 7, 7, 8, 280, 18))
+    }
+
     @Test fun overflowFollowsActualAnchorAndVisibleFrame() {
         val frame = Rect(10, 20, 370, 640)
         for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
@@ -36,10 +49,32 @@ class ReverbBrowserChromeTrailingScrollHostTest {
             assertEquals(280, p.width)
             assertEquals(if (rtl) 18 else 82, p.left)
             assertEquals(if (bottom) 580 else 28, p.edge)
+            assertEquals(if (bottom) p.edge - 120 else p.edge, p.top(120))
             val y = p.top(p.maxHeight)
             assertTrue(y >= 28 && y + p.maxHeight <= 632)
         }
         assertNull(browserOverflowPlacement(Rect(0, 0, 12, 12), Rect(0, 0, 8, 8), false, 8, 280))
+    }
+
+    @Test fun explicitDownwardOverflowKeepsTopStripWithoutChangingDefault() {
+        val frame = Rect(10, 20, 370, 640)
+        for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
+            val anchor = Rect(if (rtl) 14 else 318, if (bottom) 580 else 26,
+                if (rtl) 62 else 366, if (bottom) 628 else 74)
+            val p = requireNotNull(browserOverflowPlacement(frame, anchor, rtl, 8, 280,
+                ReverbBrowserOverflowPolicy.DOWNWARD))
+            assertFalse(p.above)
+            assertEquals(280, p.width)
+            assertEquals(if (rtl) 18 else 82, p.left)
+            assertEquals(if (bottom) 28 else 82, p.edge)
+            assertEquals(p.edge, p.top(120))
+            assertTrue(p.top(p.maxHeight) >= 28 && p.top(p.maxHeight) + p.maxHeight <= 632)
+        }
+        val short = requireNotNull(browserOverflowPlacement(Rect(10, 20, 370, 120),
+            Rect(318, 26, 366, 68), false, 8, 280, ReverbBrowserOverflowPolicy.DOWNWARD))
+        assertEquals(28, short.edge)
+        assertEquals(84, short.maxHeight)
+        assertFalse(short.above)
     }
 
     @Test fun fixedStripKeepsFirstRowAndIntentionalScroll() {
