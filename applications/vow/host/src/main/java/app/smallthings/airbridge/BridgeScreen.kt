@@ -2108,6 +2108,12 @@ internal class BridgeScreen(
         private val buttons = listOf(previous, rewind, back, playback, forward, fastForward, next)
         private val positionClock = MediaPositionClock()
         private val timelineFrame = Runnable { renderTimeline(cancelPending = false) }
+        private val timelineBounds = android.graphics.Rect()
+        private var timelineVisibilityMask = 0
+        // Positive = seekable bar width, negative = read-only width, zero = no visible bar.
+        private var timelineWidthKey = 0
+        private val timelineScroll = ViewTreeObserver.OnScrollChangedListener { refreshTimelineVisibility() }
+        private val timelineLayout = ViewTreeObserver.OnGlobalLayoutListener { refreshTimelineVisibility() }
         private var timeline: MediaTimeline? = null
         private var seekPreview: MediaSeekPreview? = null
         private var shownElapsedSeconds = Long.MIN_VALUE
@@ -2164,9 +2170,29 @@ internal class BridgeScreen(
             readOnlyPresentation = id == null,
         )
         val view = object : LinearLayout(activity) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                viewTreeObserver.addOnScrollChangedListener(timelineScroll)
+                viewTreeObserver.addOnGlobalLayoutListener(timelineLayout)
+                refreshTimelineVisibility()
+            }
+
+            override fun onDetachedFromWindow() {
+                viewTreeObserver.removeOnScrollChangedListener(timelineScroll)
+                viewTreeObserver.removeOnGlobalLayoutListener(timelineLayout)
+                timelineVisibilityMask = 0
+                timelineWidthKey = 0
+                removeCallbacks(timelineFrame)
+                super.onDetachedFromWindow()
+            }
+
             override fun onVisibilityAggregated(isVisible: Boolean) {
                 super.onVisibilityAggregated(isVisible)
-                if (isVisible) renderTimeline() else removeCallbacks(timelineFrame)
+                if (isVisible) refreshTimelineVisibility() else {
+                    timelineVisibilityMask = 0
+                    timelineWidthKey = 0
+                    removeCallbacks(timelineFrame)
+                }
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
@@ -2332,14 +2358,45 @@ internal class BridgeScreen(
             renderTimeline(now)
         }
 
+        private fun timelineViewVisible(target: View): Boolean =
+            target.isAttachedToWindow && target.isShown && target.windowVisibility == View.VISIBLE &&
+                target.getLocalVisibleRect(timelineBounds)
+
+        private fun timelineOutputVisibility(): Int {
+            if (!timelineViewVisible(view)) return 0
+            var result = 0
+            if (timelineViewVisible(seek) || timelineViewVisible(track)) result = result or 1
+            if (timelineViewVisible(timing)) result = result or 2
+            return result
+        }
+
+        private fun visibleTimelineWidth(mask: Int): Int = when {
+            (mask and 1) == 0 -> 0
+            timelineViewVisible(seek) -> (seek.width - seek.paddingLeft - seek.paddingRight).coerceAtLeast(0)
+            timelineViewVisible(track) -> -track.width
+            else -> 0
+        }
+
+        private fun refreshTimelineVisibility() {
+            if (closed || id == null) return
+            val visibility = timelineOutputVisibility()
+            val width = visibleTimelineWidth(visibility)
+            // A parent relayout can keep the same visible children but change the next pixel deadline.
+            if (visibility == timelineVisibilityMask && width == timelineWidthKey) return
+            timelineVisibilityMask = visibility
+            timelineWidthKey = width
+            if (visibility != 0) renderTimeline() else view.removeCallbacks(timelineFrame)
+        }
+
         private fun scheduleTimelineUpdate() {
             view.removeCallbacks(timelineFrame)
-            if (!closed && id != null && view.isAttachedToWindow) view.postOnAnimation(timelineFrame)
+            if (!closed && id != null && timelineViewVisible(view)) view.post(timelineFrame)
         }
 
         private fun renderTimeline(now: Long = SystemClock.elapsedRealtime(), cancelPending: Boolean = true) {
             if (closed || id == null) return
             if (cancelPending) view.removeCallbacks(timelineFrame)
+            if (!timelineViewVisible(view)) return
             if (!playbackKnown) {
                 val position = controlLayout.positionMs
                 val duration = controlLayout.durationMs
@@ -2361,16 +2418,25 @@ internal class BridgeScreen(
                 track.bind(((position ?: 0L).toDouble() / duration).toFloat())
             }
             showTime(position, duration)
-            if (position != null && seekPreview == null && view.isAttachedToWindow &&
-                view.isShown && view.windowVisibility == View.VISIBLE && positionClock.isAdvancing(now, position)
+            timelineVisibilityMask = timelineOutputVisibility()
+            timelineWidthKey = visibleTimelineWidth(timelineVisibilityMask)
+            if (position != null && seekPreview == null && timelineVisibilityMask != 0 &&
+                positionClock.isAdvancing(now, position)
             ) {
-                if (duration != null) {
-                    view.postOnAnimation(timelineFrame)
-                } else {
-                    positionClock.delayUntilNextSecond(now, position)?.let { delay ->
-                        view.postDelayed(timelineFrame, delay)
-                    }
+                val showSeconds = (timelineVisibilityMask and 2) != 0
+                val delay = when {
+                    current != null && timelineViewVisible(seek) ->
+                        positionClock.delayUntilNextVisualChange(now, position, includeSeconds = showSeconds) {
+                            seek.visualProgressPixel(current.toProgress(it))
+                        }
+                    duration != null && timelineViewVisible(track) ->
+                        positionClock.delayUntilNextVisualChange(now, position, includeSeconds = showSeconds) {
+                            track.visualProgressPixel((it.toDouble() / duration).toFloat())
+                        }
+                    showSeconds -> positionClock.delayUntilNextSecond(now, position)
+                    else -> null
                 }
+                delay?.let { view.postDelayed(timelineFrame, it) }
             }
         }
 
@@ -2430,6 +2496,10 @@ internal class BridgeScreen(
             seek.cancelUserInteraction()
             clearSeekPreview()
             view.removeCallbacks(timelineFrame)
+            if (view.isAttachedToWindow) {
+                view.viewTreeObserver.removeOnScrollChangedListener(timelineScroll)
+                view.viewTreeObserver.removeOnGlobalLayoutListener(timelineLayout)
+            }
             buttons.forEach { it.close() }
         }
     }

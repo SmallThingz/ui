@@ -5,6 +5,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionMetricGraphGeometryTest {
+    @Test fun redrawCadenceTracksOneDpInsteadOfDisplayRefreshRate() {
+        assertEquals(84L, metricGraphRedrawDelay(0L, 0L, 1080f, 3f, false, true))
+        assertEquals(84L, metricGraphRedrawDelay(0L, 0L, 360f, 1f, false, true))
+        assertEquals(50L, metricGraphRedrawDelay(0L, 0L, 5000f, 1f, false, true))
+    }
+
+    @Test fun redrawStopsWhenHiddenPausedEmptyOrExpired() {
+        assertEquals(null, metricGraphRedrawDelay(1L, 0L, 1080f, 3f, false, false))
+        assertEquals(null, metricGraphRedrawDelay(1L, 0L, 1080f, 3f, true, true))
+        assertEquals(null, metricGraphRedrawDelay(1L, 0L, 0f, 3f, false, true))
+        assertEquals(null, metricGraphRedrawDelay(METRIC_HISTORY_MS + 1L, 0L, 1080f, 3f, false, true))
+    }
+
+    @Test fun redrawHasExactlyOneFinalTickToClearStaleHistory() {
+        assertEquals(11L, metricGraphRedrawDelay(METRIC_HISTORY_MS - 10L, 0L, 1080f, 3f, false, true))
+        assertEquals(1L, metricGraphRedrawDelay(METRIC_HISTORY_MS, 0L, 1080f, 3f, false, true))
+    }
+
     @Test fun unevenlySpacedSamplesKeepContinuousSlopeAtTheKnot() {
         val points = listOf(MetricGraphPoint(0, 12f), MetricGraphPoint(90, 18f), MetricGraphPoint(360, 39f))
         val spline = MetricGraphSpline(points)

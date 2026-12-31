@@ -9,6 +9,7 @@ import android.graphics.PathMeasure
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewTreeObserver
 import java.util.IdentityHashMap
 
 internal class ConnectionMetricGraph(
@@ -67,6 +68,12 @@ internal class ConnectionMetricGraph(
     private var lastReadingTime: Long? = null
     private var latencyScale = MIN_LATENCY_SCALE
     private var errorScale = 10f
+    private var tracesDirty = true
+    private val visibleBounds = android.graphics.Rect()
+    private var plotVisible = false
+    private val redraw = Runnable { if (plotVisible && isPlotVisible()) invalidate() }
+    private val scrollChanged = ViewTreeObserver.OnScrollChangedListener { refreshVisibleArea() }
+    private val layoutChanged = ViewTreeObserver.OnGlobalLayoutListener { refreshVisibleArea() }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -74,23 +81,50 @@ internal class ConnectionMetricGraph(
 
     fun bind(samples: List<ConnectionMetricSample>, receive: Boolean, send: Boolean, paused: Boolean) {
         if (history === samples && receiveEnabled == receive && sendEnabled == send && (pausedAt != null) == paused) return
-        if (receiveEnabled != receive || sendEnabled != send || samples.isEmpty()) latencyScale = MIN_LATENCY_SCALE
         val first = samples.firstOrNull()
         val previousIndex = history.indexOfFirst { it === first }
-        // Keep the last participating row before the window for each trace's clip edge.
+        // When several observations bind before a draw, the last row crossing the clip
+        // may never have been painted. Carry only its logical knot (and first survivor),
+        // from the old history before retiring it, without rebuilding hidden Paths.
+        if (tracesDirty && previousIndex > 0 && !plot.isEmpty) {
+            anchorTime = pausedAt ?: history.lastOrNull()?.time ?: 0L
+        }
         for (trace in listOf(receiveTrace, sendTrace, errorTrace)) {
-            trace.leadingSample = when (previousIndex) {
+            val nextLeading = when (previousIndex) {
                 -1 -> null
                 0 -> trace.leadingSample
                 else -> history.subList(0, previousIndex).lastOrNull(trace.series.read::includes) ?: trace.leadingSample
             }
+            if (tracesDirty && previousIndex > 0 && !plot.isEmpty) {
+                val scale = when (trace.series) {
+                    Series.RECEIVE_LATENCY -> latencyScale.takeIf { receiveEnabled }
+                    Series.SEND_LATENCY -> latencyScale.takeIf { sendEnabled }
+                    Series.ERROR_RATE -> errorScale
+                }
+                if (scale != null) retainTrimKnots(trace, scale, nextLeading, previousIndex)
+            }
+            trace.leadingSample = nextLeading
+        }
+        if (receiveEnabled != receive || sendEnabled != send || samples.isEmpty()) {
+            latencyScale = MIN_LATENCY_SCALE
+            receiveTrace.phaseScale = 0f
+            sendTrace.phaseScale = 0f
         }
         history = samples
         receiveEnabled = receive
         sendEnabled = send
         pausedAt = if (paused) pausedAt ?: samples.lastOrNull()?.time ?: SystemClock.elapsedRealtime() else null
-        prepareTraces()
-        invalidate()
+        // Keep hysteresis and route retirement in observation order even while paths are not drawn.
+        updateScales()
+        if (!receiveEnabled) receiveTrace.knots = emptyMap()
+        if (!sendEnabled) sendTrace.knots = emptyMap()
+        tracesDirty = true
+        // Attached, clipped graphs retain only their latest data. A deliberately laid-out
+        // detached graph can still be drawn into a caller's Canvas (e.g. a raster fixture).
+        if (!isAttachedToWindow && !plot.isEmpty) {
+            prepareTraces()
+            tracesDirty = false
+        } else if (isPlotVisible()) invalidate()
     }
 
     fun legendMarker(series: Series): View {
@@ -117,17 +151,57 @@ internal class ConnectionMetricGraph(
         plot.set(inset, inset, width - inset, height - inset)
         sendTrace.phaseScale = 0f
         errorTrace.phaseScale = 0f
-        prepareTraces()
+        tracesDirty = true
+        removeCallbacks(redraw)
+        if (!isAttachedToWindow && !plot.isEmpty) {
+            prepareTraces()
+            tracesDirty = false
+        } else if (isPlotVisible()) invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnScrollChangedListener(scrollChanged)
+        viewTreeObserver.addOnGlobalLayoutListener(layoutChanged)
+        refreshVisibleArea()
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnScrollChangedListener(scrollChanged)
+        viewTreeObserver.removeOnGlobalLayoutListener(layoutChanged)
+        removeCallbacks(redraw)
+        plotVisible = false
+        super.onDetachedFromWindow()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (isVisible) invalidate()
+        if (isVisible) refreshVisibleArea() else {
+            plotVisible = false
+            removeCallbacks(redraw)
+        }
+    }
+
+    private fun isPlotVisible() =
+        isAttachedToWindow && isShown && windowVisibility == VISIBLE && getLocalVisibleRect(visibleBounds)
+
+    private fun refreshVisibleArea() {
+        val visible = isPlotVisible()
+        if (visible == plotVisible) return
+        plotVisible = visible
+        if (visible) invalidate() else removeCallbacks(redraw)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        removeCallbacks(redraw)
         if (plot.isEmpty) return
+        plotVisible = isPlotVisible()
+        // Honor an explicit Canvas draw even offscreen. Only autonomous frames are gated.
+        if (tracesDirty) {
+            prepareTraces()
+            tracesDirty = false
+        }
 
         paint.color = guide
         paint.style = Paint.Style.STROKE
@@ -145,12 +219,32 @@ internal class ConnectionMetricGraph(
         if (receiveEnabled) drawTrace(canvas, receiveTrace, offset)
         if (sendEnabled) drawTrace(canvas, sendTrace, offset)
         drawTrace(canvas, errorTrace, offset)
-        if (pausedAt == null && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
-            postInvalidateOnAnimation()
-        }
+        // A 30-second chart scrolls at a few dp per stats interval; refreshing at
+        // display vsync renders identical-looking paths most of the time.
+        metricGraphRedrawDelay(renderTime, lastReading, plot.width(), density,
+            paused = pausedAt != null, visible = plotVisible)?.let { postDelayed(redraw, it) }
     }
 
     private val dashGap: Float get() = 2.5f * density
+
+    private fun updateScales() {
+        var latencyPeak = 0f
+        var errorPeak = 0f
+        for (sample in history) {
+            if (receiveEnabled) latencyPeak = maxOf(latencyPeak, sample.receiveLatency?.upperMillis ?: 0f)
+            if (sendEnabled) latencyPeak = maxOf(latencyPeak, sample.sendLatency?.upperMillis ?: 0f)
+            errorPeak = maxOf(errorPeak, sample.errorRate ?: 0f)
+        }
+        val nextLatencyScale = metricGraphLatencyScale(latencyPeak, latencyScale)
+        val nextErrorScale = metricGraphErrorScale(errorPeak, errorScale)
+        if (nextLatencyScale != latencyScale) {
+            receiveTrace.phaseScale = 0f
+            sendTrace.phaseScale = 0f
+        }
+        if (nextErrorScale != errorScale) errorTrace.phaseScale = 0f
+        latencyScale = nextLatencyScale
+        errorScale = nextErrorScale
+    }
 
     private fun prepareTraces() {
         if (plot.isEmpty) return
@@ -159,19 +253,53 @@ internal class ConnectionMetricGraph(
             (receiveEnabled && sample.receiveLatency != null) || (sendEnabled && sample.sendLatency != null) ||
                 sample.errorRate != null
         }?.time
-        var latencyPeak = 0f
-        var errorPeak = 0f
-        for (sample in history) {
-            if (receiveEnabled) latencyPeak = maxOf(latencyPeak, sample.receiveLatency?.upperMillis ?: 0f)
-            if (sendEnabled) latencyPeak = maxOf(latencyPeak, sample.sendLatency?.upperMillis ?: 0f)
-            errorPeak = maxOf(errorPeak, sample.errorRate ?: 0f)
-        }
-        latencyScale = metricGraphLatencyScale(latencyPeak, latencyScale)
-        errorScale = metricGraphErrorScale(errorPeak, errorScale)
-
         if (receiveEnabled) prepareTrace(receiveTrace, latencyScale) else receiveTrace.knots = emptyMap()
         if (sendEnabled) prepareTrace(sendTrace, latencyScale) else sendTrace.knots = emptyMap()
         prepareTrace(errorTrace, errorScale)
+    }
+
+    // Retire only geometry metadata needed across a clipped boundary. Existing run
+    // construction owns route/time gaps and duplicate observations. For the dash
+    // phase, measure only the skipped prefix, with one right neighbor retained so
+    // the final harmonic tangent matches a normally rendered preceding history.
+    private fun retainTrimKnots(
+        trace: Trace, scale: Float, nextLeading: ConnectionMetricSample?, cut: Int,
+    ) {
+        val previous = trace.knots
+        val keepPhase = trace.phaseScale == scale
+        val support = trace.leadingSample?.takeIf { keepPhase && previous.containsKey(it) }
+        val samples = if (support != null) listOf(support) + history else history
+        val runs = metricGraphRuns(samples, trace.series.read)
+        val suffix = history.subList(cut, history.size)
+        val firstSurvivor = runs.asSequence().flatMap { it.asSequence() }.firstOrNull { point ->
+            suffix.any { it === point.sample }
+        }?.sample
+        val retained = IdentityHashMap<ConnectionMetricSample, Knot>()
+        val dashLength = trace.series.dashDp * density
+        for (run in runs) {
+            val lastTarget = run.indexOfLast { it.sample != null && (it.sample === nextLeading || it.sample === firstSurvivor) }
+            if (lastTarget < 0) continue
+            val inherited = run.first().sample?.let(previous::get)?.takeIf { knot ->
+                knot.predecessor?.isStillPlotted(trace.series.read) != false
+            }
+            val predecessor = inherited?.predecessor
+            var phase = if (keepPhase) inherited?.phase ?: 0f else 0f
+            val spline = if (dashLength > 0f && lastTarget > 0) {
+                MetricGraphSpline(run.subList(0, minOf(run.size, lastTarget + 2)), predecessor)
+            } else null
+            for (i in 0..lastTarget) {
+                val sample = run[i].sample
+                if (sample != null && (sample === nextLeading || sample === firstSurvivor)) {
+                    retained[sample] = Knot(if (i == 0) predecessor else run[i - 1], phase)
+                }
+                if (spline != null && i < lastTarget) {
+                    phase = (phase + dashArcLength(run[i], run[i + 1], spline.curve(i), scale)) %
+                        (dashLength + dashGap)
+                }
+            }
+        }
+        trace.knots = retained
+        trace.phaseScale = scale
     }
 
     private fun prepareTrace(trace: Trace, scale: Float) {
@@ -185,7 +313,7 @@ internal class ConnectionMetricGraph(
         trace.phaseScale = scale
         trace.knots = knots
         val dashLength = trace.series.dashDp * density
-        // A support point is geometry only and must have been drawn at the same scale.
+        // The support is a prior rendered or retained logical knot at the same scale.
         val support = trace.leadingSample?.takeIf { keepPhase && previous.containsKey(it) }
         val samples = if (support != null) listOf(support) + history else history
         val runs = metricGraphRuns(samples, trace.series.read)
@@ -226,10 +354,8 @@ internal class ConnectionMetricGraph(
                 val endY = yAt(next.value, scale)
                 trace.line.cubicTo(firstX, firstY, secondX, secondY, end, endY)
                 if (dashLength > 0f) {
-                    dashSegment.rewind()
-                    dashSegment.moveTo(xAt(point.time), yAt(point.value, scale))
-                    dashSegment.cubicTo(firstX, firstY, secondX, secondY, end, endY)
-                    phase = appendDashes(trace.dashes, dashLength, phase, index > 0)
+                    val length = dashArcLength(point, next, points, scale)
+                    phase = appendDashes(trace.dashes, dashLength, phase, index > 0, length)
                 }
                 next.sample?.let { knots[it] = Knot(point, phase) }
                 if (hasInterval) {
@@ -253,9 +379,20 @@ internal class ConnectionMetricGraph(
         }
     }
 
-    private fun appendDashes(path: Path, dashLength: Float, phase: Float, continues: Boolean): Float {
+    private fun dashArcLength(point: MetricGraphPoint, next: MetricGraphPoint,
+                              curve: MetricGraphCurve, scale: Float): Float {
+        val end = xAt(next.time)
+        val third = widthFor(next.time - point.time) / 3f
+        dashSegment.rewind()
+        dashSegment.moveTo(xAt(point.time), yAt(point.value, scale))
+        dashSegment.cubicTo(end - 2f * third, yAt(curve.first.value, scale),
+            end - third, yAt(curve.second.value, scale), end, yAt(next.value, scale))
         dashMeasure.setPath(dashSegment, false)
-        val length = dashMeasure.length
+        return dashMeasure.length
+    }
+
+    private fun appendDashes(path: Path, dashLength: Float, phase: Float,
+                             continues: Boolean, length: Float): Float {
         val period = dashLength + dashGap
         var start = if (phase < dashLength) -phase else period - phase
         while (start < length) {

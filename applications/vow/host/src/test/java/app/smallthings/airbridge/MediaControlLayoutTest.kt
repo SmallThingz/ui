@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaControlLayoutTest {
+    @Test fun mediaProgressPixelsPreserveStartEndAndIgnoreSubpixelUpdates() {
+        fun pixels(fraction: Float) = smallthingz.ui.vow.visibleMediaProgressPixels(1000, 3f, fraction)
+        assertEquals(0, pixels(0f))
+        assertEquals(3, pixels(0.00001f))
+        assertEquals(100, pixels(0.1002f))
+        assertEquals(100, pixels(0.1008f))
+        assertEquals(101, pixels(0.1012f))
+        assertEquals(999, pixels(0.9999f))
+        assertEquals(1000, pixels(1f))
+        assertEquals(0, smallthingz.ui.vow.visibleMediaProgressPixels(0, 3f, 1f))
+    }
+
     private val owner = Any()
     private fun known(id: Long = 7) = RemoteMediaPlayer(id, "Player", "Track", true,
         true, true, true, true, true, true, false, false, 4_000, 30_000, 601)

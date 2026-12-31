@@ -28,6 +28,24 @@ internal data class MetricGraphControl(
 
 internal data class MetricGraphCurve(val first: MetricGraphControl, val second: MetricGraphControl)
 
+/** Advance by roughly one density-independent pixel, never faster than 20 Hz.
+ * The extra expiry tick clears the stale trace even without another stats update. */
+internal fun metricGraphRedrawDelay(
+    renderTime: Long,
+    lastReadingTime: Long,
+    widthPx: Float,
+    density: Float,
+    paused: Boolean,
+    visible: Boolean,
+): Long? {
+    if (paused || !visible || widthPx <= 0f || density <= 0f) return null
+    val age = (renderTime - lastReadingTime).coerceAtLeast(0L)
+    if (age > METRIC_HISTORY_MS) return null
+    val step = kotlin.math.ceil(METRIC_HISTORY_MS.toDouble() * density / widthPx).toLong()
+        .coerceAtLeast(50L)
+    return minOf(step, METRIC_HISTORY_MS - age + 1L)
+}
+
 internal const val MIN_LATENCY_SCALE = 160f
 private val ERROR_SCALE_STEPS = floatArrayOf(10f, 20f, 50f, 100f)
 
