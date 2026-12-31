@@ -68,6 +68,14 @@ open class NativeDeterminateLinearProgress(
         } else if(!presented || manager?.isEnabled!=true) retireSemantics()
     }
 
+    /** Material stop marker for consumers that need a visible target at the end of the track. */
+    var showStopIndicator: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     override fun onDraw(canvas:Canvas) {
         val visibleProgress=motion.value
         val stroke=height.toFloat()
@@ -76,6 +84,7 @@ open class NativeDeterminateLinearProgress(
         val trackStart=visibleProgress+min(visibleProgress,gapFraction)
         if(trackStart<=1f)drawProgressLine(canvas,trackStart,1f,colors.color(1))
         drawProgressLine(canvas,0f,visibleProgress,colors.color(0))
+        if (!showStopIndicator) return
         val size=min(4f*density,stroke)
         val offset=min((stroke-size)/2f,6f*density)
         paint.style=Paint.Style.FILL;paint.color=colors.color(0)

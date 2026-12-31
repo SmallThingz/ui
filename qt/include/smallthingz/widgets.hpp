@@ -4,6 +4,7 @@
 #include <QAction>
 #include <QBoxLayout>
 #include <QKeySequence>
+#include <QHeaderView>
 #include <utility>
 #include <QMenu>
 #include <QScrollArea>
@@ -48,10 +49,20 @@ private:
     QBoxLayout *layout_;
 };
 
+// A single continuous palette surface with native header labels.
+class FlatHeader final : public QHeaderView {
+public:
+    explicit FlatHeader(QWidget *parent = nullptr) : QHeaderView(Qt::Horizontal, parent) {}
+    QSize sizeHint() const override;
+protected:
+    void paintSection(QPainter *, const QRect &, int logicalIndex) const override;
+};
+
 class IconButton : public QToolButton {
 public:
     IconButton(const QString &label, const QString &themeName,
                QStyle::StandardPixmap fallback, QWidget *parent = nullptr);
+    void setSymbol(const QString &name, QStyle::StandardPixmap fallback);
 protected:
     void changeEvent(QEvent *) override;
 private:

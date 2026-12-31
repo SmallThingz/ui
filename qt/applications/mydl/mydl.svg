@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="transfer" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#a5d3f6"/>
+      <stop offset="1" stop-color="#559ad4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#transfer)" d="M24 4h16v22h12L32 46 12 26h12Z"/>
+  <path fill="#397bb5" d="M5 40h9v11h36V40h9v20H5Z"/>
+  <path fill="#559ad4" d="M5 51h54v9H5Z"/>
+</svg>

@@ -61,6 +61,32 @@ QIcon symbol(const QString &name)
         }
         s.closeSubpath();
         s.addEllipse(QPointF(12,12),3,3);
+    } else if (name=="window-close") {
+        line(5,5,19,19); line(5,19,19,5);
+    } else if (name=="media-playback-start") {
+        line(6,3,20,12); s.lineTo(6,21); s.closeSubpath();
+    } else if (name=="media-playback-pause") {
+        s.addRect(5,4,4,16); s.addRect(15,4,4,16);
+    } else if (name=="download") {
+        line(12,2,12,15); line(6,9,12,15); s.lineTo(18,9);
+        line(3,16,3,21); s.lineTo(21,21); s.lineTo(21,16);
+    } else if (name=="view-list-details") {
+        for (int y : {5,12,19}) { line(3,y,5,y); line(10,y,21,y); }
+    } else if (name=="emblem-ok") {
+        line(3,12,9,18); s.lineTo(21,5);
+    } else if (name=="dialog-warning") {
+        line(2,21,12,3); s.lineTo(22,21); s.closeSubpath();
+        line(12,10,12,14); line(12,17,12,17);
+    } else if (name=="package-x-generic") {
+        line(3,7,12,2); s.lineTo(21,7); s.lineTo(21,17); s.lineTo(12,22);
+        s.lineTo(3,17); s.closeSubpath();
+        line(3,7,12,12); s.lineTo(21,7); line(12,12,12,22); line(8,5,16,9);
+    } else if (name=="audio-x-generic") {
+        line(9,18,9,5); s.lineTo(21,3); s.lineTo(21,16);
+        s.addEllipse(3,15,6,6); s.addEllipse(15,13,6,6);
+    } else if (name=="video-x-generic") {
+        s.addRoundedRect(2,4,20,16,2,2);
+        line(10,8,16,12); s.lineTo(10,16); s.closeSubpath();
     } else if (name=="view-refresh") {
         s.arcMoveTo(4,4,16,16,45);
         s.arcTo(4,4,16,16,45,295);
@@ -194,6 +220,34 @@ void SummaryDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, con
     p->restore();
 }
 
+QSize FlatHeader::sizeHint() const
+{
+    auto hint = QHeaderView::sizeHint();
+    hint.setHeight(qMax(hint.height(), fontMetrics().height() + 3 * spacing(*this)));
+    return hint;
+}
+
+void FlatHeader::paintSection(QPainter *painter, const QRect &rect, int logicalIndex) const
+{
+    QStyleOptionHeader option;
+    initStyleOption(&option);
+    option.rect = rect;
+    initStyleOptionForIndex(&option, logicalIndex);
+    painter->save();
+    painter->setClipRect(rect, Qt::IntersectClip);
+    painter->fillRect(rect, surface(option.palette, Surface::Side));
+    const int inset = spacing(*this);
+    option.rect = rect.adjusted(inset, 0, -inset, 0);
+    if (option.sortIndicator != QStyleOptionHeader::None) {
+        auto arrow = option;
+        arrow.rect = style()->subElementRect(QStyle::SE_HeaderArrow, &option, this);
+        style()->drawPrimitive(QStyle::PE_IndicatorHeaderArrow, &arrow, painter, this);
+    }
+    option.rect = style()->subElementRect(QStyle::SE_HeaderLabel, &option, this);
+    style()->drawControl(QStyle::CE_HeaderLabel, &option, painter, this);
+    painter->restore();
+}
+
 void compactForm(QFormLayout &form)
 {
     auto *host = form.parentWidget();
@@ -220,6 +274,13 @@ IconButton::IconButton(const QString &label, const QString &themeName,
     setAccessibleName(label);
     setToolTip(label);
     setAutoRaise(true);
+    refresh();
+}
+
+void IconButton::setSymbol(const QString &name, QStyle::StandardPixmap fallback)
+{
+    name_ = name;
+    fallback_ = fallback;
     refresh();
 }
 
