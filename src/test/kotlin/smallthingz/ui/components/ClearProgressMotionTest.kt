@@ -64,6 +64,31 @@ class ClearProgressMotionTest {
         }
     }
 
+    @Test fun identicalSettledPollsDoNotRequestPaintAndNewOperationIdentityIsExact() {
+        val motion = ClearProgressMotion()
+        val operation = Long.MAX_VALUE - 2L
+        assertTrue(motion.bind(operation, .25f, false, 1f))
+        repeat(1_024) {
+            assertFalse(motion.bind(operation, .25f, false, 1f))
+            assertFalse(motion.bind(operation, .25f, true, 1f))
+            assertFalse(motion.bind(operation, .25f, false, 0f))
+            assertFalse(motion.frame(it.toLong(), 1f))
+        }
+        assertEquals(.25f, motion.value, 0f)
+        assertFalse(motion.running)
+        assertFalse(motion.bind(operation + 1L, .25f, false, 1f))
+        assertFalse(motion.bind(operation + 1L, .75f, false, 1f))
+        assertTrue(motion.running)
+        assertFalse(motion.frame(0L, 1f))
+        assertTrue(motion.frame(100_000_000L, 1f))
+        assertFalse(motion.frame(100_000_000L, 1f))
+        assertTrue(motion.bind(operation + 1L, .75f, true, 1f))
+        assertFalse(motion.running)
+        assertEquals(.75f, motion.value, 0f)
+        assertTrue(motion.bind(Long.MIN_VALUE, .1f, false, 1f))
+        assertEquals(.1f, motion.value, 0f)
+    }
+
     @Test fun zeroScaleSnapsSameTargetAtBindOrFrameAndDetachSnapRetiresMotion() {
         for (atBind in listOf(true, false)) {
             val motion = ClearProgressMotion()

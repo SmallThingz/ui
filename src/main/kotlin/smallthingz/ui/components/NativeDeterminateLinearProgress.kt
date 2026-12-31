@@ -58,10 +58,12 @@ open class NativeDeterminateLinearProgress(
         val densityChanged = bindAppearance(indicatorColor, trackColor, density)
         progress=changedProgress
         val presented = presented()
-        motion.bind(operationId,progress,terminal,if(presented)frameScale() else 0f)
+        val fillChanged = motion.bind(operationId,progress,terminal,if(presented)frameScale() else 0f)
         scheduleMotion()
         if(densityChanged)requestLayout()
-        invalidate()
+        // Color motion and surface grain own their own invalidation. A
+        // new progress target may still have the same presented fraction.
+        if(densityChanged || fillChanged)invalidate()
         if(progressChanged && presented && manager?.isEnabled==true && !semanticsPosted) {
             semanticsPosted=true
             post(semanticsChanged)
@@ -138,8 +140,8 @@ open class NativeDeterminateLinearProgress(
             retireHiddenWork()
             return
         }
-        motion.frame(frameTimeNanos,frameScale())
-        invalidate();scheduleMotion()
+        if(motion.frame(frameTimeNanos,frameScale()))invalidate()
+        scheduleMotion()
     }
     private fun scheduleMotion() {
         if(motion.running&&!motionPosted) {
