@@ -26,6 +26,19 @@ import org.robolectric.annotation.LooperMode
 @Config(application = Application::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class ReverbBrowserChromeTrailingScrollHostTest {
+    @Test fun pressPlacementTracksFingerAndStaysInVisibleFrame() {
+        val frame = Rect(50, 80, 410, 680)
+        for (x in listOf(51, 230, 409)) for (y in listOf(81, 350, 390, 679)) {
+            val p = requireNotNull(browserPressPlacement(frame, x, y, 8, 280, 18))
+            assertTrue(p.left >= 58 && p.left + p.width <= 402)
+            if (x == 230) assertEquals(x, p.left + p.width / 2)
+            assertEquals(y >= 380, p.above)
+            assertTrue(if (p.above) p.edge < y else p.edge > y)
+            assertTrue(p.top(p.maxHeight) >= 88 && p.top(p.maxHeight) + p.maxHeight <= 672)
+        }
+        assertNull(browserPressPlacement(Rect(0, 0, 14, 14), 7, 7, 8, 280, 18))
+    }
+
     @Test fun overflowFollowsActualAnchorAndVisibleFrame() {
         val frame = Rect(10, 20, 370, 640)
         for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
