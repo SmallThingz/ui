@@ -67,7 +67,12 @@ internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 internal fun JSONObject.label(key: String) = if (isNull(key)) "" else optString(key)
 
 class MainActivity : AppCompatActivity() {
-    internal val model by viewModels<MailModel>()
+    // This model takes only Application (no SavedStateHandle). Keep the
+    // ordinary retained Activity ViewModelStore, but bind the factory to
+    // this exact Application instead of AndroidX's process singleton.
+    internal val model by viewModels<MailModel> {
+        androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(application)
+    }
     internal val dark get() = NativeThemeMode.SYSTEM.isDark(resources.configuration)
     private lateinit var windowTheme: ControlTheme
     internal val controls get() = windowTheme
@@ -154,7 +159,9 @@ class MainActivity : AppCompatActivity() {
     }
     private val connect by lazy {
         NativeMaterialButtonView(this, appearance.buttons.filled, windowTheme.textDensity, windowTheme.sharedFontResolver) {
-            if (!authorizing) accounts()
+            if (!authorizing && model.localVaultChecked.value) {
+                if (model.vaultUnavailable.value != null) importCredentials() else accounts()
+            }
         }
     }
     private var signInBar: LinearLayout? = null
@@ -278,20 +285,37 @@ class MainActivity : AppCompatActivity() {
     private val documentPickerOwner = lazy { MailDocumentPicker(this, documents::write) }
     private val documentPicker by documentPickerOwner
     private var credentialFilePassword: String? = null
+    private var vaultRecoveryTicket: MailModel.RecoveryTicket? = null
+    private fun retireVaultRecovery() {
+        model.retireVaultRecovery(vaultRecoveryTicket)
+        vaultRecoveryTicket = null
+    }
     private fun credentialPickerResult(uri: android.net.Uri?, export: Boolean, encrypted: Boolean) {
         val passphrase = credentialFilePassword.also { credentialFilePassword = null }
-        if (uri == null) return
+        if (uri == null) { if (!export) retireVaultRecovery(); return }
         // The picker can outlive the Activity. Never fall back to plaintext on recreation.
         if (encrypted && passphrase.isNullOrEmpty()) {
+            if (!export) retireVaultRecovery()
             notice("File passphrase expired. Choose the file again.")
             return
         }
+        val recovery = if (export) null else vaultRecoveryTicket.also { vaultRecoveryTicket = null }
         lifecycleScope.launch {
             val password = passphrase.takeIf { encrypted }
             runCatching {
-                if (export) model.exportCredentials(uri, password) else model.importCredentials(uri, password)
-            }.onSuccess { notice(if (export) "Credentials exported" else "Credentials imported") }
-                .onFailure { notice(if (export) "Could not export credentials" else "Could not import credentials") }
+                if (export) { model.exportCredentials(uri, password); "Credentials exported" }
+                else {
+                    val summary = model.importCredentials(uri, password, recovery)
+                    if (summary.archivedOriginal) "Imported ${summary.added}; already present ${summary.same}; preserved conflicts ${summary.conflicts}. Original encrypted accounts preserved."
+                    else "Imported ${summary.added}; already present ${summary.same}; preserved conflicts ${summary.conflicts}."
+                }
+            }.onSuccess { notice(it) }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    else notice((it as? CredentialImportFailure)?.stage?.notice
+                        ?: (it as? VaultUnavailable)?.failure?.notice
+                        ?: if (export) "Could not export credentials" else "Could not import credentials")
+                }
         }
     }
     private fun exportPicker(encrypted: Boolean) = registerForActivityResult(
@@ -299,19 +323,126 @@ class MainActivity : AppCompatActivity() {
     ) { credentialPickerResult(it, true, encrypted) }
     private val exportCredentialsFile = exportPicker(false)
     private val importCredentialsFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) lifecycleScope.launch {
+        if (uri == null) retireVaultRecovery()
+        else lifecycleScope.launch {
             val encrypted = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     checkNotNull(contentResolver.openInputStream(uri)).use(CredentialFileCrypto::isEncrypted)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { return@launch notice("Could not read backup") }
+            catch (_: Exception) { retireVaultRecovery(); return@launch notice("Could not read backup") }
             if (encrypted) encryptedCredentials(uri) else credentialPickerResult(uri, false, false)
+        }
+    }
+    private data class RecoveryRequest(val keys: java.security.KeyPair, val challenge: ByteArray, val started: Long,
+                                       val ticket: MailModel.RecoveryTicket?)
+    private var recoveryRequest: RecoveryRequest? = null
+    private var recoveryPreparing = false
+    private fun retireBridgeRequest(request: RecoveryRequest?) {
+        if (request == null) return
+        request.challenge.fill(0)
+        model.retireVaultRecovery(request.ticket)
+    }
+    private val recoveryResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val request = recoveryRequest.also { recoveryRequest = null } ?: return@registerForActivityResult
+        if (result.resultCode != android.app.Activity.RESULT_OK ||
+            android.os.SystemClock.elapsedRealtime() - request.started !in 0..CredentialRecovery.SESSION_MS ||
+            !CredentialRecovery.trusted(this, CredentialRecovery.OLD)) {
+            retireBridgeRequest(request)
+            notice("Credential recovery was not completed.")
+            return@registerForActivityResult
+        }
+        val data = result.data
+        val key = data?.getByteArrayExtra("key")
+        val nonce = data?.getByteArrayExtra("nonce")
+        val content = data?.getByteArrayExtra("content")
+        if (key == null || nonce == null || content == null) {
+            retireBridgeRequest(request)
+            notice("Credential recovery response was invalid.")
+            return@registerForActivityResult
+        }
+        // The request remains activity-local and single-use. No plaintext or
+        // key is serialized into saved state or written to a portable file.
+        lifecycleScope.launch {
+            try {
+                val summary = model.importRecoveredCredentials(CredentialRecovery.Sealed(key, nonce, content),
+                    request.keys.private, request.challenge, request.started, request.ticket)
+                val preserved = if (summary.archivedOriginal) " Original encrypted data preserved." else ""
+                notice("Recovered ${summary.added}; already present ${summary.same}; conflicts ${summary.conflicts}; incomplete ${summary.retained} retained in previous app." + preserved)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: CredentialImportFailure) { notice(failure.stage.notice) }
+            catch (failure: VaultUnavailable) { notice(failure.failure.notice) }
+            catch (_: Exception) { notice("Credential recovery was not completed.") }
+            finally { retireBridgeRequest(request) }
+        }
+    }
+    private fun launchPreviousRecovery(replaceUnreadable: Boolean) {
+        if (recoveryPreparing || recoveryRequest != null) return
+        recoveryPreparing = true
+        lifecycleScope.launch {
+            var ticket: MailModel.RecoveryTicket? = null
+            try {
+                if (replaceUnreadable) ticket = model.prepareVaultRecovery()
+                val request = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    RecoveryRequest(CredentialRecovery.keys(), CredentialRecovery.challenge(),
+                        android.os.SystemClock.elapsedRealtime(), ticket)
+                }
+                recoveryRequest = request
+                recoveryResult.launch(Intent().setClassName(CredentialRecovery.OLD,
+                    "app.smallthingz.bettermail.CredentialRecoveryExportActivity")
+                    .putExtra("public", request.keys.public.encoded).putExtra("challenge", request.challenge))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                retireBridgeRequest(recoveryRequest)
+                recoveryRequest = null
+                model.retireVaultRecovery(ticket)
+                throw cancelled
+            } catch (failure: Exception) {
+                retireBridgeRequest(recoveryRequest)
+                recoveryRequest = null
+                model.retireVaultRecovery(ticket)
+                notice((failure as? VaultUnavailable)?.failure?.notice ?: "Previous MyMail could not start secure recovery.")
+            } finally { recoveryPreparing = false }
+        }
+    }
+    internal fun recoverPreviousInstallation() {
+        if (recoveryPreparing || recoveryRequest != null) return
+        if (!CredentialRecovery.trusted(this, CredentialRecovery.OLD)) {
+            notice("Verified previous MyMail installation was not found.")
+            return
+        }
+        if (model.vaultUnavailable.value == null) {
+            launchPreviousRecovery(false)
+        } else {
+            MailSheet(this).setTitle("Restore saved accounts")
+                .setMessage("The existing encrypted accounts cannot be unlocked. Recover from the verified previous MyMail installation using a new key? Both original encrypted stores and keys will be preserved.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Recover") { _, _ -> launchPreviousRecovery(true) }.show()
         }
     }
     private val exportEncryptedFile = exportPicker(true)
     internal fun exportCredentials() = exportCredentialsFile.launch("mymail-credentials.json")
-    internal fun importCredentials() = importCredentialsFile.launch(arrayOf("*/*"))
+    internal fun importCredentials() {
+        retireVaultRecovery()
+        if (model.vaultUnavailable.value == null) {
+            importCredentialsFile.launch(arrayOf("*/*"))
+            return
+        }
+        MailSheet(this).setTitle("Restore saved accounts")
+            .setMessage("The existing encrypted accounts cannot be unlocked. Restore from a verified backup using a new key? The original encrypted data and key will be preserved.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose backup") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        vaultRecoveryTicket = model.prepareVaultRecovery()
+                        importCredentialsFile.launch(arrayOf("*/*"))
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { retireVaultRecovery(); throw cancelled }
+                    catch (failure: Exception) {
+                        retireVaultRecovery()
+                        notice((failure as? VaultUnavailable)?.failure?.notice ?: "Recovery confirmation expired. Choose Restore again.")
+                    }
+                }
+            }.show()
+    }
     private enum class CredentialFileField { PASSPHRASE }
     internal fun encryptedCredentials(restore: Uri? = null) {
         val specs = listOf(CredentialFieldSpec(CredentialFileField.PASSPHRASE, "File passphrase", CredentialKeyboard.PASSWORD))
@@ -319,14 +450,14 @@ class MainActivity : AppCompatActivity() {
         val form = CredentialFieldGroup(this, controls, specs) { _, text -> password = text }
         form.bind(listOf(CredentialFieldState(CredentialFileField.PASSPHRASE, "")))
         showPage(if (restore == null) "Encrypt backup" else "Unlock backup", form.view,
-            onBack = { settings() }, action = "Continue", submit = {
+            onBack = { if (restore != null) retireVaultRecovery(); settings() }, action = "Continue", submit = {
                 if (password.isNotEmpty()) {
                     credentialFilePassword = password
                     if (restore == null) exportEncryptedFile.launch("mymail-credentials.bmcr")
                     else credentialPickerResult(restore, false, true)
                     mailbox()
                 }
-            }, cleanup = { form.close(); password = "" })
+            }, cleanup = { if (restore != null) retireVaultRecovery(); form.close(); password = "" })
     }
     internal fun pickFile() {
         val token = editor?.attachmentPickerToken() ?: return notice("Draft changed. Open the composer again.")
@@ -467,6 +598,8 @@ class MainActivity : AppCompatActivity() {
                     drawer.onAccountsChanged(model.accounts.value)
                     render()
                 } }
+                launch { model.vaultUnavailable.collect { if (!inPage) render() } }
+                launch { model.localVaultChecked.collect { if (!inPage) render() } }
                 launch { model.accountCounts.collect { drawer.refreshAccountCounts() } }
                 launch { model.draftRevision.collect { if (!inPage && drafts.visible.isNotEmpty()) render() } }
                 launch { model.localDraftBusy.collect { busy -> if (!model.autosaving) editor?.enable(!busy) } }
@@ -1127,7 +1260,7 @@ class MainActivity : AppCompatActivity() {
         if (model.searching && !selecting && !reading)
             toolbar.menu.findItem(99)?.takeUnless { it.isActionViewExpanded }?.expandActionView()
         val restoring = !mailbox && model.busy.value && !authorizing
-        setComposeVisible(mailbox && !authorizing && !reading && !selecting && !model.searching)
+        setComposeVisible(mailbox && model.localVaultChecked.value && model.vaultUnavailable.value == null && !authorizing && !reading && !selecting && !model.searching)
         if (mailbox) updateMailboxEmptyState(reading)
         else {
             empty.isVisible = !restoring && !reading
@@ -1135,8 +1268,26 @@ class MainActivity : AppCompatActivity() {
                 resetEmptyState()
                 empty.addView(ImageView(this).apply { setImageResource(R.drawable.ic_email_launcher_foreground)
                     setBackgroundResource(R.drawable.email_launcher_plate) }, dp(84), dp(84))
-                if (!authorizing) {
-                    connect.bind(if (model.accounts.value.isEmpty()) "Add account" else "Choose account", true, palette.buttonPalette)
+                val locked = model.vaultUnavailable.value
+                if (locked != null) {
+                    empty.addView(NativeText(this, palette.pageControls, NativeTextStyle(14f, 20f)).apply {
+                        text = locked.notice
+                        gravity = Gravity.CENTER
+                    }, LinearLayout.LayoutParams(-1, -2).apply {
+                        topMargin = dp(12); marginStart = dp(24); marginEnd = dp(24)
+                    })
+                }
+                if (!model.localVaultChecked.value) {
+                    empty.addView(smallthingz.ui.components.nativeActionSpinner(this, palette.primary).apply {
+                        contentDescription = "Checking saved accounts"
+                    }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(12) })
+                } else if (!authorizing && locked != VaultFailure.COMMIT_UNCERTAIN) {
+                    val actionLabel = if (locked != null) "Restore backup" else if (model.accounts.value.isEmpty()) "Add account" else "Choose account"
+                    // The shared standalone native button exposes this exact
+                    // current action name, role and click; never label a
+                    // recovery control as an Add account left over from startup.
+                    connect.contentDescription = actionLabel
+                    connect.bind(actionLabel, true, palette.buttonPalette)
                     empty.addView(connect, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
                 }
                 if (!authorizing && page.has("draftOwner")) {
@@ -1415,6 +1566,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.initialCredentialForegroundResume()
         app.smallthingz.mcp.provider.McpUi.attach(this)
         web?.let { reader -> reader.post { reader.scheduleResponsiveLook() } }
     }
@@ -1442,6 +1594,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        retireBridgeRequest(recoveryRequest)
+        recoveryRequest = null
+        retireVaultRecovery()
         if (documentPickerOwner.isInitialized()) documentPicker.close()
         motion.clear()
         clearPage()

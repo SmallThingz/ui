@@ -2,12 +2,14 @@ package app.smallthingz.bettermail
 
 import smallthingz.ui.dsl.SettingsSection
 import android.content.Context
+import android.view.View
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import smallthingz.ui.R as MailUi
 import android.graphics.drawable.Drawable
 import androidx.appcompat.app.AppCompatDelegate
 import android.widget.FrameLayout
 import smallthingz.ui.common.DropdownGroup
+import smallthingz.ui.common.NativeChoicePopup
 import smallthingz.ui.common.DropdownSelectionPolicy
 import smallthingz.ui.common.DropdownDismissPolicy
 import smallthingz.ui.components.*
@@ -66,10 +68,17 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     fun group() = SettingsSection(body.context, colors, recipe).also {
         body.addView(it.view, -1, -2)
     }
+    val settingsChoices by lazy {
+        NativeChoicePopup(controls) { body.isAttachedToWindow && body.isShown && inPage }
+            .also { cleanup += it }
+    }
+    fun chooseSetting(anchor: View, names: List<String>, selected: Int = -1, pick: (Int) -> Unit) {
+        settingsChoices.show(anchor, NativeMenuChoices(selected, names.indices.toList()) { names[it] }, onSelected = pick)
+    }
     val dropdowns by lazy {
         DropdownGroup(controls, { window.findViewById<FrameLayout>(android.R.id.content) },
             { body.isAttachedToWindow }, DropdownSelectionPolicy.EXPLICIT, DropdownDismissPolicy.CANCEL)
-            .also { cleanup += it }
+            .also { it.useAnchoredChoiceMenu(); cleanup += it }
     }
     fun open(action: () -> Unit) {
         if (body.isAttachedToWindow) action()
@@ -92,7 +101,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
             val drawable = getDrawable(icon)
             lateinit var row: NativeSettingsRow
             fun pick(): Unit = open {
-                choose(title, choices, row, choices.indexOf(row.valueView.text.toString())) { index ->
+                chooseSetting(row, choices, choices.indexOf(row.valueView.text.toString())) { index ->
                     if (body.isAttachedToWindow) {
                         save(index)
                         row.bind(title, icon = drawable, value = choices[index], onClick = ::pick)
@@ -127,16 +136,20 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         destination("Storage", getDrawable(R.drawable.ic_storage)) { storageSettings() }
         lateinit var backup: NativeSettingsRow
         backup = general.row("Backup", icon = getDrawable(R.drawable.ic_backup)) {
-            choose("Backup", listOf("Back up JSON (includes passwords)", "Back up encrypted JSON", "Restore", "Review MySync connection"), backup) {
+            chooseSetting(backup, listOf("Back up encrypted JSON", "Back up JSON (includes passwords)", "Restore", "Review MySync connection")) {
                 when (it) {
-                    0 -> exportCredentials()
-                    1 -> encryptedCredentials()
+                    0 -> encryptedCredentials()
+                    1 -> exportCredentials()
                     2 -> importCredentials()
                     3 -> reviewMySyncConnection()
                 }
             }
         }
         search?.add("Backup") { backup.revealSetting() }
+        // Temporary local handoff only; never present after the old package
+        // is absent. The permanent portable Restore remains independent.
+        if (CredentialRecovery.trusted(this@settingsPage, CredentialRecovery.OLD))
+            destination("Recover previous installation", getDrawable(R.drawable.ic_backup)) { recoverPreviousInstallation() }
         val labels = model.accounts.value.toList()
         body.addView(NativeText(this, colors.pageControls, NativeTextStyle(16f, 22f, 500)).apply {
             text = "Accounts"
