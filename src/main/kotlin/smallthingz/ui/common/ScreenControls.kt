@@ -165,6 +165,11 @@ class ScreenControls(private val activity: Activity, private val mode: NativeThe
             }
         })
 
+    /** Opt-in retained, lazily materialized geometry; existing expansion remains unchanged. */
+    fun retainedExpansion(visible: Boolean, releaseWhenCollapsed: Boolean = true,
+                          content: () -> View) =
+        own(NativeLazyRetainedExpansion(activity, visible, releaseWhenCollapsed, content = content))
+
     fun spinner(scope: CoroutineScope) = NativeCircularProgress(activity, colors.primary,
         AndroidUiFrameClock(Choreographer.getInstance()), scope,
         { smallthingz.ui.interaction.view.readCachedAnimatorDurationScale(activity) })

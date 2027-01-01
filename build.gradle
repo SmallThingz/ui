@@ -53,7 +53,13 @@ android {
             applicationRoots.each { app ->
                 ['kotlin', 'java', 'res', 'assets'].each { kind ->
                     def directory = new File(app, "src/${name}/${kind}")
-                    if (directory.isDirectory()) sources[kind].srcDir(directory)
+                    if (directory.isDirectory()) {
+                        sources[kind].srcDir(directory)
+                        // AGP's built-in Kotlin compiler does not include Kotlin files
+                        // in explicitly registered custom Java test roots automatically.
+                        // The Java root remains registered for ordinary Java compilation.
+                        if (name == 'androidTest' && kind == 'java') sources.kotlin.srcDir(directory)
+                    }
                 }
             }
         }
