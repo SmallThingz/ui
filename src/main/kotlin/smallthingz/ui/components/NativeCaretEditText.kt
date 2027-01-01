@@ -22,6 +22,10 @@ import smallthingz.ui.unit.Density
 import kotlin.math.ceil
 
 /** EditText remains the native IME and selection owner, including placement and blink. */
+// Intentional framework EditText on minSdk 28: retain the native-owned Editable and
+// platform getter contract, native IME/caret/selection, and explicitly owned appearance.
+// AppCompatEditText changes the public Kotlin text nullability contract.
+@android.annotation.SuppressLint("AppCompatCustomView")
 abstract class NativeCaretEditText private constructor(
     context: Context,
     thicknessPx: Float,

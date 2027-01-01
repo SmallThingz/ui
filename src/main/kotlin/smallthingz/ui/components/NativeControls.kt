@@ -313,6 +313,10 @@ enum class NativePlaceholderPresentation { NATIVE, STYLED, EXTERNAL }
 private val transparentPlaceholderColors = ColorStateList(arrayOf(intArrayOf()), intArrayOf(Color.TRANSPARENT))
 
 /** Palette changes never replace this editor, its Editable, selection, or input connection. */
+// Intentional framework EditText on minSdk 28: retain the native-owned Editable and
+// platform getter contract, native IME/caret/selection, and explicitly owned appearance.
+// AppCompatEditText changes the public Kotlin text nullability contract.
+@android.annotation.SuppressLint("AppCompatCustomView")
 open class NativeTextField(
     context: Context,
     palette: ControlPalette,
