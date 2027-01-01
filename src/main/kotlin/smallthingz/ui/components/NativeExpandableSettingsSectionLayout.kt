@@ -7,9 +7,14 @@ import android.view.ViewGroup
 /** Existing toggle row with a clipped reveal directly below it. */
 open class NativeExpandableSettingsSectionLayout(context: Context) : ViewGroup(context) {
     private lateinit var toggle: View
-    private lateinit var reveal: NativeExpansionView
+    private lateinit var reveal: View
 
-    protected fun installExpansion(toggle: View, reveal: NativeExpansionView) {
+    protected fun installExpansion(toggle: View, reveal: NativeExpansionView) = installExpansionViews(toggle, reveal)
+
+    /** Additive retained geometry path; the existing NativeExpansionView API remains intact. */
+    protected fun installRetainedExpansion(toggle: View, reveal: NativeRetainedHeightPanel) = installExpansionViews(toggle, reveal)
+
+    private fun installExpansionViews(toggle: View, reveal: View) {
         this.toggle = toggle
         this.reveal = reveal
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

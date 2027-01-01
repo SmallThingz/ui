@@ -4,8 +4,7 @@ import android.content.Context
 import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import smallthingz.ui.components.NativeExpandableSettingsSectionLayout
-import smallthingz.ui.components.NativeExpansionContent
-import smallthingz.ui.components.NativeExpansionView
+import smallthingz.ui.components.NativeRetainedHeightPanel
 
 /** Keeps the Tools row and actions attached as the reveal follows the browsing direction. */
 class ZfmHomeToolsLayout(
@@ -17,15 +16,13 @@ class ZfmHomeToolsLayout(
 ) : NativeExpandableSettingsSectionLayout(context), AutoCloseable {
     private var bottomFirst = true
     private var expanded = initiallyExpanded
-    private val expansion = NativeExpansionView(context, initiallyExpanded, parentScope, alignBottom = true) {
-        object : NativeExpansionContent {
-            override val view = content
-            override fun close() = Unit
-        }
-    }.apply { retainContentOnCollapse() }
+    private val expansion = NativeRetainedHeightPanel(content).apply {
+        setBottomAligned(true)
+        show(initiallyExpanded, false)
+    }
 
     init {
-        installExpansion(toggle, expansion)
+        installRetainedExpansion(toggle, expansion)
     }
 
     fun bindDirection(bottomUp: Boolean) {
@@ -37,7 +34,7 @@ class ZfmHomeToolsLayout(
     fun setExpanded(value: Boolean) {
         if (expanded == value) return
         expanded = value
-        expansion.visible(value)
+        expansion.show(value, true)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {

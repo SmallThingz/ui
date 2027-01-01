@@ -25,6 +25,7 @@ class NativeRetainedHeightPanel(
     private val motion = NativeRetainedHeightMotion(false).apply { measure(0, false) }
     private val choreographer = Choreographer.getInstance()
     private val durationScale = NativeViewAnimatorScale(context)
+    private var bottomAligned = false
     private var framePosted = false
     private var frameGeometryChanged = false
     private var fullHeight: Int? = null
@@ -56,6 +57,13 @@ class NativeRetainedHeightPanel(
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         content.visibility = VISIBLE
         addView(content)
+    }
+
+    /** Opt-in bottom clipping for a retained section anchored at its lower edge. */
+    fun setBottomAligned(value: Boolean) {
+        if (bottomAligned == value) return
+        bottomAligned = value
+        requestLayout()
     }
 
     fun show(value: Boolean, animate: Boolean) {
@@ -209,7 +217,8 @@ class NativeRetainedHeightPanel(
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        content.layout(0, topGapPx, width, topGapPx + content.measuredHeight)
+        val y = if (bottomAligned) height - content.measuredHeight else topGapPx
+        content.layout(0, y, width, y + content.measuredHeight)
     }
 
     override fun dispatchDraw(canvas: Canvas) {

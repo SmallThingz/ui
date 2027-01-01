@@ -43,7 +43,7 @@ class DropdownGroup internal constructor(
 
     private class Session(
         val field: DropdownField<*>,
-        val dropdown: NativeAnchoredDropdown,
+        val dropdown: AutoCloseable,
         val label: String,
         val options: List<*>,
         val optionLabels: Map<*, String>,
@@ -60,6 +60,14 @@ class DropdownGroup internal constructor(
         private set
     private var current: Session? = null
     private var closed = false
+    private var anchoredChoiceMenu = false
+
+    /** Opt in only for settings fields with explicit acceptance and cancel-on-dismiss. */
+    fun useAnchoredChoiceMenu() {
+        check(!closed && current == null)
+        check(selectionPolicy == DropdownSelectionPolicy.EXPLICIT && dismissPolicy == DropdownDismissPolicy.CANCEL)
+        anchoredChoiceMenu = true
+    }
 
     /** True while this group owns a mounted or transitioning popup. */
     val isExpanded: Boolean get() = current != null
@@ -91,12 +99,12 @@ class DropdownGroup internal constructor(
         val options = content.options.toList()
         val labels = options.associateWith(content.optionLabel)
         val config = theme
-        val dropdown = NativeAnchoredDropdown.forCommonField(anchor.context, host, config)
+        val dropdown: AutoCloseable = if (anchoredChoiceMenu) NativeChoicePopup(config) { inputAllowed() && !closed }
+            else NativeAnchoredDropdown.forCommonField(anchor.context, host, config)
         val session = Session(field, dropdown, content.label, options, labels, content.selected)
         current = session
         try {
-            val mounted = dropdown.open(anchor, content.copy(options = options,
-                optionLabel = labels::getValue), selectionPolicy, choiceRows, dismissPolicy, { terminal(session) }) select@{ value ->
+            val select: (T) -> Unit = select@{ value ->
                 if (current !== session) return@select
                 if (!inputAllowed() || !anchor.isEnabled || !anchor.isShown) {
                     dismiss()
@@ -105,10 +113,19 @@ class DropdownGroup internal constructor(
                 session.expectedSelection = value
                 field.select(value)
             }
+            val mounted = when (dropdown) {
+                is NativeChoicePopup -> dropdown.show(anchor,
+                    smallthingz.ui.components.NativeMenuChoices(content.selected, options, labels::getValue),
+                    { terminal(session); dropdown.close() }, select)
+                is NativeAnchoredDropdown -> dropdown.open(anchor, content.copy(options = options,
+                    optionLabel = labels::getValue), selectionPolicy, choiceRows, dismissPolicy,
+                    { terminal(session) }, select)
+                else -> error("Unrecognized choice presentation")
+            }
             if (mounted && current === session) {
                 session.expanded = true
                 field.setExpanded(true)
-            } else terminal(session)
+            } else { terminal(session); dropdown.close() }
         } catch (failure: Throwable) {
             if (current === session) closePreservingPrimaryFailure(failure, ::dismiss)
             throw failure
