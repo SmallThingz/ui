@@ -13,19 +13,8 @@ import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 private val roles = linkedMapOf("from" to "From", "to" to "To", "cc" to "Cc", "bcc" to "Bcc", "replyTo" to "Reply-To")
 internal fun JSONObject.people(role: String) = optJSONObject("headers")?.optJSONArray(role)?.objects().orEmpty()
 
-internal fun JSONObject.recipientSummary(account: String): String {
-    var first = ""
-    var count = 0
-    var mine = ""
-    for (role in listOf("to", "cc", "bcc")) for (person in people(role)) {
-        val address = person.label("address")
-        if (first.isEmpty()) first = roles.getValue(role) + " " + person.label("name").ifBlank { address }
-        if (mine.isEmpty() && account.isNotBlank() && account.equals(address, true)) mine = roles.getValue(role) + " me"
-        count++
-    }
-    if (count == 0) return "Details"
-    return mine.ifEmpty { first } + if (count > 1) " +${count - 1}" else ""
-}
+internal fun JSONObject.recipientSummary(account: String): String =
+    smallthingz.ui.email.readerRecipientSummary(this, account)
 
 internal fun MainActivity.messageDetails(page: JSONObject) {
     if (model.page.value !== page || !model.reading) return
