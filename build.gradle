@@ -223,6 +223,10 @@ tasks.register('verifyReverbBrandPlate', Exec) {
         include 'values*/reverb_brand_surface.xml', 'drawable*/reverb_brand_*'
     })
 }
-tasks.named('preBuild').configure {
-    dependsOn tasks.named('verifyReverbBrandPlate')
+// Brand verification belongs to the resolved adapter source closure.
+// Explicit all/dependent selections retain the ordinary preBuild dependency.
+if (applicationRoots.any { it.name == 'reverb' }) {
+    tasks.named('preBuild').configure {
+        dependsOn tasks.named('verifyReverbBrandPlate')
+    }
 }
