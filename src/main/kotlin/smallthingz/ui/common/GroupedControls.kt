@@ -19,6 +19,7 @@ fun mergedButtonGroup(
     buttons: List<View>,
     onPaintedSurfaceChanged: (View) -> Unit = {},
 ): MergedList = MergedList(context, cornerRadiusDp, LinearLayout.HORIZONTAL, onPaintedSurfaceChanged).apply {
+    useVisibleStartDividers()
     buttons.forEachIndexed { index, button ->
         val params = NativeGroupLayout.LayoutParams(0, MATCH_PARENT, 1f)
         params.dividerStart = index > 0

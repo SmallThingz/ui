@@ -46,7 +46,8 @@ enum class MaterialRoundedIcon(val autoMirrored: Boolean = false) {
     LightMode,
     DarkMode,
     Visibility,
-    VisibilityOff;
+    VisibilityOff,
+    DeleteForever;
 
     val mask: NativePathIconMask by lazy { MaterialRoundedPaths.mask(this) }
 }

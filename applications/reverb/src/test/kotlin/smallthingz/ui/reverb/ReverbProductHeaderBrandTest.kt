@@ -3,6 +3,11 @@ package smallthingz.ui.reverb
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Outline
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import smallthingz.ui.components.NativeTopBarAction
+import smallthingz.ui.icons.MaterialRoundedIcon
+import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
@@ -151,6 +156,55 @@ class ReverbProductHeaderBrandTest {
             assertEquals(saved, checkNotNull(header.aboutScrollPosition()))
             root.removeView(header)
             assertNull("Anchor retirement cannot leave a saved-open panel", header.aboutScrollPosition())
+        }
+    }
+
+    @Test fun endActionAnchorIsMountedRetainedAndRejectsDisabledOrDetachedOwner() {
+        withHeader { activity, header, root ->
+            val identity = ReverbProductIdentity.Monochrome(android.R.drawable.ic_menu_info_details)
+            val clicks = mutableListOf<String>()
+            fun bind(label: String, enabled: Boolean = true, dark: Boolean = false, glyph: MaterialRoundedIcon? = null) {
+                header.bind(ReverbDesign.theme(activity,dark), identity, "About fixture", {}, null,
+                    ReverbHeaderAction(label,{ clicks += label },enabled=enabled,icon=ReverbIcon.Settings,materialIcon=glyph))
+                layout(root)
+            }
+            assertNull(header.endActionAnchor())
+            bind("Settings first")
+            val anchor = checkNotNull(header.endActionAnchor())
+            assertEquals("Settings first",anchor.createAccessibilityNodeInfo().contentDescription?.toString())
+            assertSame(root.rootView,anchor.rootView)
+            assertTrue(anchor.isAttachedToWindow && anchor.isShown && anchor.isEnabled)
+            assertTrue(anchor.performClick()); assertEquals(listOf("Settings first"),clicks)
+            bind("More options",dark=true,glyph=MaterialRoundedIcon.MoreVert)
+            assertSame(anchor,header.endActionAnchor())
+            val owner=generateSequence(anchor.parent as? View) { it.parent as? View }.filterIsInstance<NativeTopBarAction>().first()
+            val field=NativeTopBarAction::class.java.getDeclaredField("glyph").apply { isAccessible=true }
+            fun pixels(): IntArray {
+                val bitmap=Bitmap.createBitmap(anchor.width,anchor.height,Bitmap.Config.ARGB_8888)
+                return try { anchor.draw(Canvas(bitmap)); IntArray(bitmap.width*bitmap.height).also { bitmap.getPixels(it,0,bitmap.width,0,0,bitmap.width,bitmap.height) } }
+                finally { bitmap.recycle() }
+            }
+            val more=field.get(owner) as MaterialRoundedIconDrawable
+            assertEquals(MaterialRoundedIcon.MoreVert,more.icon)
+            val morePixels=pixels()
+            bind("Search",dark=true,glyph=MaterialRoundedIcon.Search)
+            assertSame(anchor,header.endActionAnchor())
+            assertEquals(MaterialRoundedIcon.Search,(field.get(owner) as MaterialRoundedIconDrawable).icon)
+            assertFalse(morePixels.contentEquals(pixels()))
+            bind("More options",dark=true,glyph=MaterialRoundedIcon.MoreVert)
+            assertSame(anchor,header.endActionAnchor())
+            assertEquals("More options",anchor.createAccessibilityNodeInfo().contentDescription?.toString())
+            assertTrue(anchor.requestFocusFromTouch()); assertTrue(header.requestSettingsFocus()); assertSame(anchor,root.findFocus())
+            assertTrue(anchor.performClick()); assertEquals(listOf("Settings first","More options"),clicks)
+            bind("More options",enabled=false,glyph=MaterialRoundedIcon.MoreVert)
+            assertNull(header.endActionAnchor())
+            anchor.performClick(); assertEquals(listOf("Settings first","More options"),clicks)
+            bind("More options",glyph=MaterialRoundedIcon.MoreVert)
+            assertSame(anchor,header.endActionAnchor())
+            bind("Settings default")
+            assertSame(anchor,header.endActionAnchor()); assertTrue(field.get(owner) is ReverbIconDrawable)
+            root.removeView(header)
+            assertNull(header.endActionAnchor())
         }
     }
 

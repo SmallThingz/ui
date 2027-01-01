@@ -384,7 +384,40 @@ class NativePageTransitionPanelsTest {
             assertEquals(2, host.childCount)
         }
 
-    @Test fun ordinaryResizeSettlesVerticalPanelsAndHorizontalPagerExactlyOnce() {
+    @Test fun zeroWidthPredictiveEndPagerRetainsGestureUntilFirstDrawableSeam() =
+        withPanels(Gravity.END, pager = true) { host, first, next, motion ->
+            layout(host, width = 0, height = 600)
+            first.translationX = 3f
+            next.translationX = 7f
+            var finished = 0
+            assertTrue(motion.preview(next, first, NativePageTransition.Direction.FORWARD) { finished++ })
+            motion.seekPreview(.25f)
+            assertEquals(3f, first.translationX, 0f)
+            assertEquals(7f, next.translationX, 0f)
+            assertTrue(motion.owns(first) && motion.owns(next))
+            assertEquals(0, finished)
+            layout(host, width = 360, height = 600)
+            assertTrue(motion.owns(first) && motion.owns(next))
+            assertEquals(277f, next.translationX, 1f)
+            assertEquals(-87f, first.translationX, 1f)
+            assertEquals(1f, first.alpha, 0f)
+            assertEquals(1f, next.alpha, 0f)
+            assertEquals(0, finished)
+            motion.seekPreview(.5f)
+            assertEquals(187f, next.translationX, 1f)
+            assertEquals(-177f, first.translationX, 1f)
+            motion.commitPreview()
+            animator(motion).end()
+            assertEquals(1, finished)
+            assertFalse(motion.isRunning)
+            assertEquals(2, host.childCount)
+            assertEquals(View.GONE, first.visibility)
+            assertEquals(View.VISIBLE, next.visibility)
+            assertEquals(3f, first.translationX, 0f)
+            assertEquals(7f, next.translationX, 0f)
+        }
+
+    @Test fun ordinaryResizeRetainsVerticalPanelsAndHorizontalPagerUntilExactSettlement() {
         for (pager in listOf(false, true)) for (direction in NativePageTransition.Direction.entries) {
             for ((width, height) in listOf(420 to 660, 300 to 540)) {
                 withPanels(if (pager) Gravity.END else Gravity.BOTTOM, pager = pager) { host, first, next, motion ->
@@ -398,7 +431,7 @@ class NativePageTransitionPanelsTest {
                     outgoing.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                     outgoing.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                     var cleanups = 0
-                    // No app preview wrapper/listener: Panels must own ordinary resize settlement.
+                    // No app preview wrapper/listener: Panels must rebase the same ordinary owner.
                     motion.show(incoming, outgoing, direction) {
                         cleanups++
                         assertFalse(motion.isRunning)
@@ -417,7 +450,41 @@ class NativePageTransitionPanelsTest {
                     assertEquals(nextPose, offset(next), .001f)
                     assertEquals(0, cleanups)
 
+                    val moving = if (direction == NativePageTransition.Direction.FORWARD) incoming else outgoing
+                    val movingBase = if (moving === first) 3f else 7f
+                    val other = if (moving === first) next else first
+                    val otherBase = if (other === first) 3f else 7f
+                    val beforeResize = offset(moving)
+                    val shield = host.getChildAt(host.childCount - 1)
                     layout(host, width, height)
+                    assertSame(retired, animator(motion))
+                    assertTrue(motion.isRunning && motion.owns(first) && motion.owns(next))
+                    assertTrue(motion.isOutgoing(outgoing))
+                    assertSame(shield, host.getChildAt(host.childCount - 1))
+                    assertEquals(0, cleanups)
+                    assertEquals(View.VISIBLE, incoming.visibility)
+                    assertEquals(View.VISIBLE, outgoing.visibility)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, outgoing.importantForAccessibility)
+                    assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, outgoing.descendantFocusability)
+                    if (pager) {
+                        assertEquals(movingBase + (beforeResize - movingBase) / 360f * width, offset(moving), .001f)
+                        assertEquals(otherBase + offset(moving) - movingBase - width, offset(other), .001f)
+                    } else {
+                        assertEquals(beforeResize, offset(moving), .001f)
+                        assertEquals(otherBase, offset(other), .001f)
+                    }
+                    val presented = offset(moving)
+                    retired.currentPlayTime = 160L
+                    val target = movingBase + if (direction == NativePageTransition.Direction.FORWARD) 0f else if (pager) width.toFloat() else height.toFloat()
+                    assertTrue(offset(moving) in minOf(presented, target)..maxOf(presented, target))
+                    assertEquals(0, cleanups)
+                    val progressed = offset(moving)
+                    layout(host, 390, 630)
+                    assertSame(retired, animator(motion))
+                    assertEquals(0, cleanups)
+                    if (pager) assertEquals(movingBase + (progressed - movingBase) / width * 390f, offset(moving), .001f)
+                    else assertEquals(progressed, offset(moving), .001f)
+                    retired.end()
                     assertEquals(1, cleanups)
                     assertFalse(motion.isRunning)
                     assertFalse(motion.owns(first) || motion.owns(next))

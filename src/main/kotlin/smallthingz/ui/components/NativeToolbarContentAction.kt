@@ -55,7 +55,7 @@ open class NativeToolbarContentAction @JvmOverloads constructor(
 ) : ViewGroup(context), NativeClickPhaseHost, NativePointerLayerShape,
     NativeMergedRowAccessibilityHost, NativeTopBarHitTarget {
     override fun hitBounds() = NativeTopBarHitBounds(left.toFloat(), top.toFloat(), width.toFloat(), height.toFloat(), min(width, height) / 2f)
-    private val identity = Any()
+    private var identity: Any = Any()
     private val descriptionView = object : NativeActionDescriptionView(context, description) {
         override fun createAccessibilityNodeInfo(): AccessibilityNodeInfo? =
             if (exposesScopedDescription()) super.createAccessibilityNodeInfo() else null
@@ -149,6 +149,18 @@ open class NativeToolbarContentAction @JvmOverloads constructor(
             bindInput()
         }
     }
+
+    /** Change the semantic operation without replacing its retained view or focused owner.
+     * Same-key callback updates retain a current gesture; changed keys retire old input. */
+    fun setActionOwnerKey(value: Any) {
+        if (identity == value) return
+        identity = value
+        bindInput()
+        if (isFocused) controller.focusChanged(true)
+    }
+
+    /** Explicitly retire pointer/keyboard/hover interactions without losing native focus. */
+    fun cancelInput() = controller.cancel()
 
     private fun bindInput() {
         controller.bind(if (click == null) null else NativeClickBinding(identity, isEnabled, onClick = { performClick() }))

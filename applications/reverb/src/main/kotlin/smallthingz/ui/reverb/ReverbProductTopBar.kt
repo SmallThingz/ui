@@ -7,6 +7,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import smallthingz.ui.components.NativeTopBarInsets
+import smallthingz.ui.icons.MaterialRoundedIcon
 
 /** Localized action content; a null [icon] retains the header slot's default glyph. */
 data class ReverbHeaderAction(
@@ -15,9 +16,11 @@ data class ReverbHeaderAction(
     val enabled: Boolean = true,
     val icon: ReverbIcon? = null,
     val alert: Boolean = false,
+    /** Common semantic glyph, when a consumer uses a standard non-reference action. */
+    val materialIcon: MaterialRoundedIcon? = null,
 ) {
     internal fun withIcon(defaultIcon: ReverbIcon) =
-        ReverbTopBarActionContent(icon ?: defaultIcon, label, onClick, enabled, alert)
+        ReverbTopBarActionContent(icon ?: defaultIcon, label, onClick, enabled, alert, materialIcon)
 }
 
 /** The visible copy can abbreviate the value. Accessibility gets the supplied full phrase. */
@@ -63,6 +66,11 @@ class ReverbProductTopBar(context: Context, initialTheme: ReverbTheme, inputRoot
             settings.withIcon(ReverbIcon.Settings), insets)
         countsStrip.bind(theme, insets, counts)
     }
+
+    /** Current, fully visible and enabled end-action anchor for a consumer-owned
+     * popup. This is the actual retained interactive owner. A caller must still
+     * gate its popup against its own route/action generation and window focus. */
+    fun endActionAnchor(): View? = bar.endActionAnchor()
 
     /** Request keyboard focus on Settings using the current window's focus policy. */
     fun requestSettingsFocus(): Boolean = bar.requestEndActionFocus()

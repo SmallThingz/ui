@@ -16,6 +16,7 @@ import android.transition.Visibility
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 
@@ -90,8 +91,9 @@ object NativePageTransition {
      * Reverb Main's Library is the model: (1-progress)*height above stationary Home, tween(220).
      * Reversing the same live pair rebases the foreground's presented translation. Its superseded
      * onFinished callback is retired: that callback must not remove the now-incoming root.
-     * Explicit cancellation, unrelated replacement, resize and detach commit ordinary navigation. An
-     * uncommitted predictive preview instead restores its outgoing route without delivering Back.
+     * Explicit cancellation, unrelated replacement and detach commit ordinary navigation. Resize
+     * and logical END direction changes rebase the same retained owner/phase without early cleanup.
+     * An uncommitted predictive preview restores its outgoing route without delivering Back.
      * The caller owns gesture events and calls seekPreview/commitPreview or reverses show().
      */
     class Panels(
@@ -126,11 +128,23 @@ object NativePageTransition {
             val direction: Direction,
             val moving: View,
             val baseline: Float,
-            val start: Float,
-            val end: Float,
+            var start: Float,
+            var end: Float,
             val otherBaseline: Float,
+            var extent: Float,
             val release: (settle: Boolean) -> Unit,
         )
+        /** Mutable mapping of one real Animator's eased playhead onto the current geometry.
+         * Retargeting never starts a second animator or retires the transition owner. */
+        private class Phase(var start: Float, var target: Float, val terminal: Boolean) {
+            var progress = 0f
+            var origin = 0f
+            fun value(): Float {
+                val local = if (origin >= 1f) 1f else ((progress - origin) / (1f - origin)).coerceIn(0f, 1f)
+                return start + (target - start) * local
+            }
+        }
+        private var phase: Phase? = null
         private var active: Run? = null
         private var prepareGeneration = 0L
         private var closed = false
@@ -153,11 +167,70 @@ object NativePageTransition {
             override fun onViewAttachedToWindow(view: View) = Unit
             override fun onViewDetachedFromWindow(view: View) = cancel()
         }
-        private val resize = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            // Ordinary endpoints belong to the old extent. Settle before another frame mixes
-            // them with the new distance; uncommitted previews retain their gesture owner.
-            if (active != null && !previewing &&
-                (r - l != oldR - oldL || b - t != oldB - oldT)) cancel()
+        private val resize = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncGeometry() }
+        // A same-size RTL change may not change the layout bounds. Observe only while a
+        // retained owner is active, and rebase before the next actual viewport paint.
+        private var geometryObserver: ViewTreeObserver? = null
+        private val preDraw = ViewTreeObserver.OnPreDrawListener { syncGeometry(); true }
+
+        private fun observeGeometry() {
+            val observer = container.viewTreeObserver
+            if (geometryObserver === observer) return
+            stopObservingGeometry()
+            if (observer.isAlive) {
+                geometryObserver = observer
+                observer.addOnPreDrawListener(preDraw)
+            }
+        }
+
+        private fun stopObservingGeometry() {
+            val old = geometryObserver ?: return
+            geometryObserver = null
+            if (old.isAlive) old.removeOnPreDrawListener(preDraw)
+            val actual = container.viewTreeObserver
+            if (actual !== old && actual.isAlive) actual.removeOnPreDrawListener(preDraw)
+        }
+
+        private fun syncGeometry() {
+            val run = active ?: return
+            val next = distance
+            val prior = run.extent
+            // A transient zero-sized viewport has no presentable seam. Keep the last
+            // valid geometry; a subsequent real extent rebases from the same owner.
+            if (next == prior || next == 0f) return
+            if (prior == 0f) {
+                // The initially zero-sized ordinary viewport has never presented a seam.
+                // Preserve its original retained owner until a real layout arrives, then
+                // settle exactly once before exposing that first drawable viewport.
+                if (!previewing) { cancel(); return }
+                // An initially zero-sized predictive gesture still owns logical progress.
+                // Establish its first real seam without releasing either retained page.
+                run.start = run.baseline + if (run.direction == Direction.FORWARD) next else 0f
+                run.end = run.baseline + if (run.direction == Direction.FORWARD) 0f else next
+                run.extent = next
+                position(run, run.start + (run.end - run.start) * previewProgress)
+                return
+            }
+            fun scaled(value: Float) = run.baseline + (value - run.baseline) / prior * next
+            val presented = run.moving.offset
+            run.start = scaled(run.start)
+            run.end = run.baseline + if (run.direction == Direction.FORWARD) 0f else next
+            run.extent = next
+            if (previewing) {
+                // A predictive gesture owns logical progress, including an interrupted
+                // entry start; changing extent/sign must not wait for a new gesture event.
+                position(run, run.start + (run.end - run.start) * previewProgress)
+                return
+            }
+            // Horizontal viewports share a seam and retain their normalized logical pose.
+            // A vertical ordinary panel stays at the exact currently presented pixel.
+            val value = if (horizontal || pager) scaled(presented) else presented
+            phase?.let { current ->
+                current.start = value
+                current.target = if (current.terminal) run.end else scaled(current.target)
+                current.origin = current.progress
+            }
+            position(run, value)
         }
 
         init {
@@ -174,6 +247,7 @@ object NativePageTransition {
             prepare(incoming, outgoing, direction, preview = true, onFinished)
 
         fun seekPreview(progress: Float) {
+            syncGeometry()
             val run = active ?: return
             if (!previewing || !ValueAnimator.areAnimatorsEnabled()) return
             previewProgress = progress.coerceIn(0f, 1f)
@@ -184,6 +258,7 @@ object NativePageTransition {
         fun commitPreview() = commitPreview(PredictiveSettlement.FULL_DURATION)
 
         fun commitPreview(policy: PredictiveSettlement = PredictiveSettlement.FULL_DURATION) {
+            syncGeometry()
             if (!previewing) return
             previewing = false
             animate(policy.commitDuration(previewProgress))
@@ -192,6 +267,7 @@ object NativePageTransition {
         /** Reverse only an uncommitted preview, preserving its currently presented pose. */
         fun cancelPreview(policy: PredictiveSettlement = PredictiveSettlement.FULL_DURATION,
                           onFinished: () -> Unit = {}) {
+            syncGeometry()
             val run = active ?: return
             if (!previewing) return
             val direction = if (run.direction == Direction.FORWARD) Direction.BACK else Direction.FORWARD
@@ -209,6 +285,8 @@ object NativePageTransition {
                             cancelReturnOffset: Float? = null): Boolean {
             require(incoming !== outgoing && incoming.parent === container && outgoing.parent === container)
             val generation = ++prepareGeneration
+            syncGeometry()
+            if (generation != prepareGeneration) return false
             val previous = active
             val reverse = previous != null && previous.direction != direction &&
                 previous.incoming === outgoing && previous.outgoing === incoming
@@ -222,8 +300,9 @@ object NativePageTransition {
             val baseline = if (reverse) previous!!.baseline else moving.offset
             val other = if (moving === incoming) outgoing else incoming
             val otherBaseline = if (reverse) previous!!.otherBaseline else other.offset
-            val start = presented ?: (baseline + if (direction == Direction.FORWARD) distance else 0f)
-            val end = baseline + if (direction == Direction.FORWARD) 0f else distance
+            val extent = distance
+            val start = presented ?: (baseline + if (direction == Direction.FORWARD) extent else 0f)
+            val end = baseline + if (direction == Direction.FORWARD) 0f else extent
             incoming.visibility = View.VISIBLE
             if (closed || !container.isLaidOut || container.height <= 0 || !container.isAttachedToWindow ||
                 !container.isShown || container.windowVisibility != View.VISIBLE ||
@@ -254,7 +333,7 @@ object NativePageTransition {
             container.addView(shield, FrameLayout.LayoutParams(-1, -1))
             previewing = preview
             previewProgress = 0f
-            active = Run(incoming, outgoing, direction, moving, baseline, start, end, otherBaseline) { settle ->
+            active = Run(incoming, outgoing, direction, moving, baseline, start, end, otherBaseline, extent) { settle ->
                 val cancelledPreview = previewing
                 previewing = false
                 if (settle) {
@@ -271,31 +350,38 @@ object NativePageTransition {
                     if (!cancelledPreview) onFinished()
                 }
             }
-            position(checkNotNull(active), start)
-            if (!preview) animate(durationMillis, cancelReturnOffset)
+            val run = checkNotNull(active)
+            observeGeometry()
+            position(run, start)
+            if (!preview && active === run) animate(durationMillis, cancelReturnOffset)
             return preview && generation == prepareGeneration && active != null && previewing
         }
 
         private fun position(run: Run, value: Float) {
             run.moving.offset = value
-            if (pager) {
+            if (pager && active === run) {
                 val other = if (run.moving === run.incoming) run.outgoing else run.incoming
-                other.offset = run.otherBaseline + value - run.baseline - distance
+                other.offset = run.otherBaseline + value - run.baseline - run.extent
             }
         }
 
         private fun animate(durationMillis: Long = DURATION_MILLIS, targetOffset: Float? = null) {
             val run = active ?: return
             val target = targetOffset ?: run.end
+            val terminal = target == run.end
             if (!ValueAnimator.areAnimatorsEnabled() || !container.isShown ||
                 container.windowVisibility != View.VISIBLE) { cancel(); return }
             // A completed gesture releases ownership synchronously, with no equal-endpoint animator.
             if (durationMillis == 0L) {
                 position(run, target)
-                if (target == run.end) cancel() else animate()
+                if (active === run) {
+                    if (terminal) cancel() else animate()
+                }
                 return
             }
-            val motion = ValueAnimator.ofFloat(run.moving.offset, target)
+            val current = Phase(run.moving.offset, target, terminal)
+            phase = current
+            val motion = ValueAnimator.ofFloat(0f, 1f)
             animator = motion
             motion.duration = durationMillis
             motion.interpolator = panelInterpolator()
@@ -303,15 +389,19 @@ object NativePageTransition {
                 if (animator !== motion) return@addUpdateListener
                 if (!ValueAnimator.areAnimatorsEnabled() || !container.isShown ||
                     container.windowVisibility != View.VISIBLE) { cancel(); return@addUpdateListener }
-                position(run, it.animatedValue as Float)
+                syncGeometry()
+                if (animator !== motion || active !== run || phase !== current) return@addUpdateListener
+                current.progress = it.animatedValue as Float
+                position(run, current.value())
             }
             motion.addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (animator !== animation) return
-                    if (target == run.end) cancel() else {
+                    if (current.terminal) cancel() else {
                         // Keep the same retained roots, input shield and completion owner across
                         // phases. Superseded animators cannot resume entry or release a new run.
                         animator = null
+                        phase = null
                         animate()
                     }
                 }
@@ -326,7 +416,9 @@ object NativePageTransition {
             val previous = animator
             val run = active
             animator = null
+            phase = null
             active = null
+            stopObservingGeometry()
             previous?.cancel()
             run?.release?.invoke(settle)
         }

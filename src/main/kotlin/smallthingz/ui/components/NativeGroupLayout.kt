@@ -124,6 +124,9 @@ class NativeGroupLayout(
         content.addView(child, index, params)
     }
 
+    /** Opt-in joined button cells: the first participating (non-GONE) child has no start divider. */
+    internal fun useVisibleStartDividers() { content.useVisibleStartDividers = true }
+
     fun removeRow(child: View) {
         content.removeView(child)
     }
@@ -476,6 +479,12 @@ private class ClippedGroupContent(context: Context) : NativeDividerLayout(contex
 /** Draws the same explicit top/start strokes as Modifier.settingsAudioDivider, after each child. */
 open class NativeDividerLayout(context: Context) : LinearLayout(context) {
     @ColorInt private var dividerColor = 0
+    internal var useVisibleStartDividers = false
+        set(value) {
+            if (field == value) return
+            field = value
+            refreshDividers()
+        }
 
     init {
         isBaselineAligned = false
@@ -490,17 +499,27 @@ open class NativeDividerLayout(context: Context) : LinearLayout(context) {
     fun setDividerColor(@ColorInt color: Int) {
         if (dividerColor == color) return
         dividerColor = color
-        for (index in 0 until childCount) updateDivider(getChildAt(index))
+        refreshDividers()
     }
 
     override fun onViewAdded(child: View) {
         super.onViewAdded(child)
-        updateDivider(child)
+        if (useVisibleStartDividers) refreshDividers() else updateDivider(child)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        for (index in 0 until childCount) updateDivider(getChildAt(index))
+        refreshDividers()
+    }
+
+    private fun refreshDividers() {
+        var precedingCell = false
+        for (index in 0 until childCount) {
+            val child = getChildAt(index)
+            val participates = child.visibility != GONE
+            updateDivider(child, !useVisibleStartDividers || (participates && precedingCell))
+            if (participates) precedingCell = true
+        }
     }
 
     override fun onViewRemoved(child: View) {
@@ -511,10 +530,11 @@ open class NativeDividerLayout(context: Context) : LinearLayout(context) {
         super.onViewRemoved(child)
     }
 
-    private fun updateDivider(child: View) {
+    private fun updateDivider(child: View, allowStart: Boolean = true) {
         val params = child.layoutParams as? NativeGroupLayout.LayoutParams
         val foreground = child.foreground
-        if (params == null || (!params.dividerTop && !params.dividerStart)) {
+        val dividerStart = params?.dividerStart == true && allowStart
+        if (params == null || (!params.dividerTop && !dividerStart)) {
             if (foreground is GroupDividerForeground && foreground.owner === this) {
                 restoreForeground(child, foreground)
             }
@@ -531,7 +551,7 @@ open class NativeDividerLayout(context: Context) : LinearLayout(context) {
                 child.requestLayout()
             }
         }
-        divider.update(dividerColor, params.dividerTop, params.dividerStart)
+        divider.update(dividerColor, params.dividerTop, dividerStart)
     }
 
     private fun restoreForeground(child: View, foreground: GroupDividerForeground) {

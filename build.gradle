@@ -32,7 +32,23 @@ if (selectedApplicationRoots) {
     if (names.any { !known.contains(it) } || names.toSet().size() != names.size()) {
         applicationRootError = "Invalid uiApplications '${requestedApplicationRoots}', choose distinct roots from ${known.sort().join(', ')}"
     }
-    applicationRoots = applicationRoots.findAll { names.contains(it.name) }
+    // Some selected application adapters use the existing reference appearance
+    // API. Resolve those declared source dependencies exactly once. Explicit
+    // requests such as gallery,reverb remain the same selected source set.
+    def adapterDependencies = [control: ['reverb'], gallery: ['reverb'], mydl: ['reverb'], vow: ['reverb'], zfm: ['reverb']]
+    def closure = new LinkedHashSet<String>(names)
+    def pending = new ArrayDeque<String>(names)
+    while (!pending.isEmpty()) {
+        def root = pending.removeFirst()
+        (adapterDependencies[root] ?: []).each { dependency ->
+            if (!known.contains(dependency)) {
+                applicationRootError = "Missing uiApplications dependency '${dependency}' required by '${root}'"
+            } else if (closure.add(dependency)) {
+                pending.addLast(dependency)
+            }
+        }
+    }
+    applicationRoots = applicationRoots.findAll { closure.contains(it.name) }
 }
 android {
     namespace = 'smallthingz.ui'

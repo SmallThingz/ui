@@ -2,12 +2,15 @@ package smallthingz.ui.reverb
 
 import android.content.Context
 import android.os.Build
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 import smallthingz.ui.R
+import smallthingz.ui.icons.MaterialRoundedIcon
+import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeToolbarActionTone
 import smallthingz.ui.components.NativeToolbarBackground
@@ -82,6 +85,8 @@ data class ReverbTopBarActionContent(
     val onClick: () -> Unit,
     val enabled: Boolean = true,
     val alert: Boolean = false,
+    /** Optional common semantic glyph; the existing reference icon remains the default. */
+    val materialIcon: MaterialRoundedIcon? = null,
 )
 
 sealed interface ReverbTopBarCenterContent {
@@ -106,6 +111,16 @@ class ReverbTopBar(
     private var centerAction: ReverbToolbarContentActionView? = null
     private var centerContent: View? = null
     internal val centerAnchor: View? get() = centerAction
+
+    /** Exact mounted end action, not its visual glyph or a guessed child index. */
+    internal fun endActionAnchor(): View? {
+        val action = end.accessibilityAction
+        val visible = Rect()
+        return action.takeIf { end.isShown && end.isEnabled && it.isAttachedToWindow && it.isShown && it.isEnabled &&
+            it.windowVisibility == View.VISIBLE && it.windowToken != null && it.rootView === rootView &&
+            it.width > 0 && it.height > 0 && it.getGlobalVisibleRect(visible) &&
+            visible.width() == it.width && visible.height() == it.height }
+    }
 
     internal fun requestEndActionFocus(): Boolean {
         val action = end.accessibilityAction
@@ -176,6 +191,7 @@ internal class ReverbHeaderActionView(context: Context, theme: ReverbTheme, inpu
     context, theme.density.density, theme.palette, { inputRoot }, "", rolePresent = true,
 ) {
     private var icon: ReverbIcon? = null
+    private var materialIcon: MaterialRoundedIcon? = null
     private var density = theme.density.density
 
     fun bind(theme: ReverbTheme, content: ReverbTopBarActionContent?, product: Boolean = false) {
@@ -188,10 +204,13 @@ internal class ReverbHeaderActionView(context: Context, theme: ReverbTheme, inpu
         }
         val tone = if (content.alert) NativeToolbarActionTone.ALERT else NativeToolbarActionTone.MUTED
         val nextDensity = theme.density.density
-        if (icon != content.icon || density != nextDensity) {
+        if (icon != content.icon || materialIcon != content.materialIcon || density != nextDensity) {
             icon = content.icon
+            materialIcon = content.materialIcon
             density = nextDensity
-            setGlyph(ReverbIconDrawable(content.icon, density, sampledIconTint), sampledIconTint)
+            val glyph = content.materialIcon?.let { MaterialRoundedIconDrawable(it,density,sampledIconTint) }
+                ?: ReverbIconDrawable(content.icon,density,sampledIconTint)
+            setGlyph(glyph, sampledIconTint)
         }
         setDescription(content.label)
         bindToolbarAction(density, theme.palette, content.enabled, tone, content.onClick)

@@ -42,7 +42,7 @@ class MaterialRoundedIconTest {
                 MaterialRoundedIcon.RestartAlt, MaterialRoundedIcon.Folder, MaterialRoundedIcon.Undo,
                 MaterialRoundedIcon.GppMaybe, MaterialRoundedIcon.ArrowDropDown, MaterialRoundedIcon.Add,
                 MaterialRoundedIcon.Devices, MaterialRoundedIcon.LightMode, MaterialRoundedIcon.DarkMode,
-                MaterialRoundedIcon.Visibility, MaterialRoundedIcon.VisibilityOff,
+                MaterialRoundedIcon.Visibility, MaterialRoundedIcon.VisibilityOff, MaterialRoundedIcon.DeleteForever,
             ),
             MaterialRoundedIcon.entries.toSet(),
         )

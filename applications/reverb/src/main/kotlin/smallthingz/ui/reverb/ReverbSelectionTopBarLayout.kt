@@ -19,6 +19,8 @@ open class ReverbSelectionTopBarLayout(
 ) : NativeSelectionTopBarLayout(context, ReverbDesign.appearance.toolbars, start, title, end, endActions.size) {
     private val actionBounds = Rect()
 
+    override fun currentEndSlots(): Int = endActions.count { it.visibility != GONE }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         val size = (toolbarStyle.action.sizeDp * touchDensity).roundToInt()
@@ -34,7 +36,7 @@ open class ReverbSelectionTopBarLayout(
         // moves outwards, so the existing conservative title allocation remains disjoint.
         title.offsetLeftAndRight(shift)
         if (end.visibility != GONE) {
-            endActions.lastOrNull()?.let { outer ->
+            endActions.lastOrNull { it.visibility != GONE }?.let { outer ->
                 alignAction(end, outer, if (rtl) startLeft else endLeft, actionTop, size)
             }
         }
