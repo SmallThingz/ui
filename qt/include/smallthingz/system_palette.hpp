@@ -61,11 +61,11 @@ inline std::optional<QPalette> fromRoles(const QPalette&base,Get get,QColor gene
  // Do not mix a partial/invalid scheme into a native palette.
  for(auto c:{window,windowText,view,text,button,buttonText,selection,selectedText})if(!c.isValid())return {};
  const auto orColor=[](QColor a,QColor b){return a.isValid()?a:b;};
- const auto alternate=orColor(get("View","BackgroundAlternate"),mix(view,text,.04)),
-  windowDisabled=orColor(get("Window","ForegroundInactive"),mix(window,windowText,.55)),
-  textDisabled=orColor(get("View","ForegroundInactive"),mix(view,text,.55)),
-  buttonDisabled=orColor(get("Button","ForegroundInactive"),mix(button,buttonText,.55)),
-  selectionDisabled=orColor(get("Selection","ForegroundInactive"),mix(selection,selectedText,.55)),
+ const auto alternate=orColor(get("View","BackgroundAlternate"),::smallthingz::SystemPalette::mix(view,text,.04)),
+  windowDisabled=orColor(get("Window","ForegroundInactive"),::smallthingz::SystemPalette::mix(window,windowText,.55)),
+  textDisabled=orColor(get("View","ForegroundInactive"),::smallthingz::SystemPalette::mix(view,text,.55)),
+  buttonDisabled=orColor(get("Button","ForegroundInactive"),::smallthingz::SystemPalette::mix(button,buttonText,.55)),
+  selectionDisabled=orColor(get("Selection","ForegroundInactive"),::smallthingz::SystemPalette::mix(selection,selectedText,.55)),
   tooltip=orColor(get("Tooltip","BackgroundNormal"),window),
   tooltipText=orColor(get("Tooltip","ForegroundNormal"),windowText),
   link=orColor(get("View","ForegroundLink"),selection),
@@ -82,9 +82,9 @@ inline std::optional<QPalette> fromRoles(const QPalette&base,Get get,QColor gene
   set(QPalette::Link,link);set(QPalette::LinkVisited,visited);
   // Bevel/edge roles have no direct entries in kdeglobals; derive from
   // the actual background/foreground rather than leave light style defaults.
-  set(QPalette::Light,mix(button,buttonText,.25));set(QPalette::Midlight,mix(button,buttonText,.12));
-  set(QPalette::Mid,mix(window,windowText,.20));set(QPalette::Dark,mix(window,view,.6));
-  set(QPalette::Shadow,mix(window,view,.9));set(QPalette::BrightText,windowText);
+  set(QPalette::Light,::smallthingz::SystemPalette::mix(button,buttonText,.25));set(QPalette::Midlight,::smallthingz::SystemPalette::mix(button,buttonText,.12));
+  set(QPalette::Mid,::smallthingz::SystemPalette::mix(window,windowText,.20));set(QPalette::Dark,::smallthingz::SystemPalette::mix(window,view,.6));
+  set(QPalette::Shadow,::smallthingz::SystemPalette::mix(window,view,.9));set(QPalette::BrightText,windowText);
 #if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
   set(QPalette::Accent,generalAccent.isValid()?generalAccent:selection);
 #endif
