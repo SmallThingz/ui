@@ -15,6 +15,12 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import smallthingz.ui.components.NativeChoice
 import smallthingz.ui.components.NativeDeterminateLinearProgress
+import smallthingz.ui.components.NativeAnchoredMenuRecipe
+import smallthingz.ui.components.NativeToolbarMenuContent
+import smallthingz.ui.components.NativeToolbarMenuModel
+import smallthingz.ui.components.NativeToolbarMenuRow
+import smallthingz.ui.components.NativeToolbarPopupHost
+import smallthingz.ui.components.NativeToolbarPopupSide
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.reverb.*
@@ -33,6 +39,8 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         fun handleBack(enabled: Boolean)
         fun folder()
         fun torrent()
+        fun composeLinkedDownload()
+        fun checkLinkedDownloads()
         fun copyLink(id: String)
         fun shareFile(id: String)
         fun clipboardLink(): String?
@@ -67,11 +75,12 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private val queueMotion = ReverbScreenTransition(queue)
     private val empty = ui.text(secondary = true).apply { gravity = Gravity.CENTER }
     private val rows = mutableMapOf<String, Transfer>()
-    private var jobs = emptyList<Job>()
+    private var jobs = mutableListOf<Job>()
     private var shown = emptyList<String>()
     private var category = "All"
     private var composer: Composer? = null
     private var panel: SettingsPanel? = null
+    private var linkedPopup: NativeToolbarPopupHost? = null
     private val product = ReverbProductTopBar(host, theme, this)
     private val contextual = row()
 
@@ -85,6 +94,10 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private val add = ui.button("New download", true) { compose() }.apply {
         setLeadingIcon(icon(ReverbIcon.Add))
     }
+    private val queueActions = row().apply {
+        addView(linkedButton(NativeToolbarPopupSide.ABOVE), LayoutParams(-2, -2))
+        addView(add, LayoutParams(-2, -2).apply { marginStart = dp(6) })
+    }
     private val welcome = ReverbColumn(host).apply {
         gravity = Gravity.CENTER_HORIZONTAL
         addView(MydlMarks.empty(host, colors), LayoutParams(-2, -2))
@@ -93,9 +106,13 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         addView(ui.button("New download", true) { compose() }.apply {
             setLeadingIcon(icon(ReverbIcon.Add))
         }, LayoutParams(-2, -2).apply { topMargin = dp(24) })
-        addView(ui.button("Open torrent", ReverbApplicationAction.ACCENT, actions::torrent)
-            .apply { setLeadingIcon(deviceIcon()) },
-            LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        addView(row().apply {
+            gravity = Gravity.CENTER
+            addView(ui.button("Open torrent", ReverbApplicationAction.ACCENT, actions::torrent)
+                .apply { setLeadingIcon(deviceIcon()) })
+            addView(linkedButton(NativeToolbarPopupSide.BELOW),
+                LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }, LayoutParams(-2, -2).apply { topMargin = dp(6) })
     }
     private val search = ui.input().apply {
         setSingleLine()
@@ -109,6 +126,42 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private val find = ui.icon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Search, scale, colors.ink),
         "Search downloads") { search(true) }
     private fun deviceIcon() = icon(ReverbIcon.Library)
+    private fun linkedButton(side: NativeToolbarPopupSide): View {
+        lateinit var anchor: View
+        anchor = ui.icon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Devices, scale, colors.ink),
+            "Linked downloads") { openLinked(anchor, side) }
+        return anchor
+    }
+    private fun openLinked(anchor: View, side: NativeToolbarPopupSide) {
+        linkedPopup?.close()
+        lateinit var popup: NativeToolbarPopupHost
+        val content = NativeToolbarMenuContent(host, theme.density, theme.fontResolver, colors,
+            ReverbDesign.appearance, NativeToolbarMenuModel(rows = listOf(
+                NativeToolbarMenuRow("send", "Send a link",
+                    icon = MaterialRoundedIconDrawable(MaterialRoundedIcon.Share, scale, colors.ink)),
+                NativeToolbarMenuRow("check", "Check requests",
+                    icon = MaterialRoundedIconDrawable(MaterialRoundedIcon.Download, scale, colors.ink)),
+            ))) { id ->
+            popup.acceptAction {
+                when (id) {
+                    "send" -> actions.composeLinkedDownload()
+                    "check" -> actions.checkLinkedDownloads()
+                    else -> Unit
+                }
+            }
+        }
+        popup = NativeToolbarPopupHost(anchor, content, theme.density, colors, NativeAnchoredMenuRecipe.Default,
+            preferredSide = { side }, desiredWidthPx = { dp(220) },
+            minimumPanelHeightPx = { content.minimumBodyHeightPx + dp(16) },
+            gapPx = dp(4), marginPx = dp(8),
+            canUse = { !host.isFinishing && !host.isDestroyed && selected.isEmpty() },
+            onRetired = {
+                content.close()
+                if (linkedPopup === popup) linkedPopup = null
+            })
+        linkedPopup = popup
+        popup.show()
+    }
     private val filterRow = row().apply {
         addView(filters, LayoutParams(0, -2, 1f))
         addView(find, LayoutParams(-2, -2).apply { marginStart = dp(6) })
@@ -204,7 +257,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         place(contextual)
         scroll.isFillViewport = true
         addView(scroll, LayoutParams(-1, 0, 1f))
-        addView(add, LayoutParams(-2, -2).apply {
+        addView(queueActions, LayoutParams(-2, -2).apply {
             gravity = Gravity.END
             marginEnd = dp(20)
             topMargin = dp(8)
@@ -239,10 +292,10 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         contextual.setPaddingRelative(dp(16), dp(6), dp(16), dp(6))
         product.bind(
             theme, ReverbProductIdentity.Launcher(host.applicationInfo.icon),
-            "About mydl", {
-                val details = ReverbAboutDetails("mydl", actions.version(), "Shared UI source",
+            "About MyDL", {
+                val details = ReverbAboutDetails("MyDL", actions.version(), "Shared UI source",
                     "SmallThingz/ui", "Unable to open GitHub")
-                product.openAbout(theme, details, "About mydl", actions::openSource)
+                product.openAbout(theme, details, "About MyDL", actions::openSource)
             },
             ReverbHeaderAction("Open downloads folder", actions::folder, icon = ReverbIcon.Folder),
             ReverbHeaderAction("Settings", { settings() }),
@@ -336,18 +389,40 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     }
 
     fun dispose() {
+        linkedPopup?.close()
         composer?.dismiss()
         panel?.dismiss()
         product.closeAbout()
     }
 
     fun submit(next: List<Job>) {
-        jobs = next
+        jobs = next.toMutableList()
         if (jobs.isEmpty()) {
             category = "All"
             if (searchField.isVisible) search(false)
         }
         render()
+    }
+
+    // Ordinary active progress changes neither ordering, filtering, action
+    // callbacks nor selection. Keep the current row and avoid rebuilding the
+    // whole queue; state/action transitions still take the normal submit path.
+    fun updateProgress(id: String, state: String): Boolean {
+        if (state == "Saving" || state == "Pausing" || state == "Complete" ||
+            state == "Paused" || state.startsWith("Stopped")) return false
+        val index = jobs.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        val job = jobs[index]
+        if (job.action != Action.Pause) return false
+        if (job.state == state) return true
+        val updated = job.copy(state = state)
+        jobs[index] = updated
+        rows[id]?.let { row ->
+            val visibleIndex = if (selected.isEmpty()) -1 else shown.indexOf(id)
+            row.bind(updated, visibleIndex >= 0 && shown.getOrNull(visibleIndex - 1) in selected,
+                visibleIndex >= 0 && shown.getOrNull(visibleIndex + 1) in selected)
+        }
+        return true
     }
 
     private fun render() {
@@ -368,7 +443,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         product.isVisible = !selecting && !searching
         contextual.isVisible = !product.isVisible
         find.isVisible = !searching
-        add.isVisible = !selecting && !searching && jobs.isNotEmpty()
+        queueActions.isVisible = !selecting && !searching && jobs.isNotEmpty()
         filterRow.isVisible = jobs.isNotEmpty()
         if (filterRow.isVisible) {
             filterRow.alpha = if (selecting) 0.5f else 1f

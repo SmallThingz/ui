@@ -407,6 +407,7 @@ public:
   std::function<void(QString)> incoming;
   Button *start = new Button("Start", Arrow, true, true);
   Button *downloads = new Button("Open downloads folder", Folder);
+  Button *linkedDownloads = new Button("Linked downloads", Link);
   void resolved(QString name) {
     filename->setPlaceholderText(name.isEmpty() ? "Names from torrent"
                                                 : "File name");
@@ -453,7 +454,7 @@ public:
     auto family = font();
     family.setFamilies({"Adwaita Sans", "Noto Sans", font().family()});
     setFont(type(family, 14));
-    setWindowTitle("mydl");
+    setWindowTitle("MyDL");
     resize(1160, 670);
     setMinimumSize(510, 456);
     setAcceptDrops(true);
@@ -479,12 +480,13 @@ public:
     brand->setSpacing(10);
     auto mark = new QLabel;
     mark->setPixmap(windowIcon().pixmap(32));
-    auto name = new QLabel("mydl");
+    auto name = new QLabel("MyDL");
     name->setFont(type(font(), 22, QFont::Bold));
     brand->addWidget(mark);
     brand->addWidget(name);
     header->addWidget(tools, 1);
     header->addStretch();
+    header->addWidget(linkedDownloads);
     header->addWidget(downloads);
     header->addWidget(settings);
     auto navMenu = menuFor(narrow);
