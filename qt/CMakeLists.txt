@@ -6,17 +6,8 @@ add_library(SmallThingz::Widgets ALIAS smallthingz_widgets)
 target_include_directories(smallthingz_widgets PUBLIC include)
 target_compile_features(smallthingz_widgets PUBLIC cxx_std_17)
 target_link_libraries(smallthingz_widgets PUBLIC Qt6::Widgets)
-# Native palette fallback on Linux reads real KDE config through the
-# maintained installed system library. Propagate its headers/link ABI.
-add_library(smallthingz_native_theme INTERFACE)
-add_library(SmallThingz::NativeTheme ALIAS smallthingz_native_theme)
-target_include_directories(smallthingz_native_theme INTERFACE include)
-target_link_libraries(smallthingz_native_theme INTERFACE Qt6::Widgets)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_package(KF6Config 6.23 REQUIRED)
-    target_compile_definitions(smallthingz_native_theme INTERFACE SMALLTHINGZ_NATIVE_KCONFIG=1)
-    target_link_libraries(smallthingz_native_theme INTERFACE KF6::ConfigCore)
-endif()
+# Standalone header-only native palette dependency; do not load unrelated Qt app targets.
+include("${CMAKE_CURRENT_LIST_DIR}/native_theme.cmake")
 target_link_libraries(smallthingz_widgets PUBLIC SmallThingz::NativeTheme)
 
 
