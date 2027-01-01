@@ -259,7 +259,10 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
     private var startX=0f
     private var startY=0f
     private var gliding=false
+    private var glidePointer=-1
+    private var drainingGlide=false
     private val trace=mutableListOf<Pair<Double,Double>>()
+    private val screenTrace=FloatArray(640) // same bounded sample roster as trace/times
     private var bubble:TextView?=null
     private var popupLeft=0
     private var cell=0
@@ -280,6 +283,8 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         stroke=null;preview=null;holdVoice=null;cancelGlide=null;glideWord=""
         first=null
         gliding=false
+        glidePointer=-1
+        drainingGlide=false
     }
     private fun tick() {
         if(prefs.getBoolean("haptic",true)) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -405,43 +410,93 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
         val row=it.parent as View
         x-row.left>=it.left && x-row.left<it.right && y-row.top>=it.top && y-row.top<it.bottom
     }
+    // Remove low-error interior samples in one bounded batch. The error is
+    // measured against temporal interpolation (the recognizer uses time, not
+    // arc length); retaining adjacent samples avoids compounded error within
+    // one batch. Preserve start, actual tail and timestamps on every batch.
+    private fun compactTrace() {
+        val n=trace.size
+        val error=DoubleArray(n)
+        val span=LongArray(n)
+        for(i in 1 until n-1){
+            val a=trace[i-1];val b=trace[i];val c=trace[i+1]
+            span[i]=times[i+1]-times[i-1]
+            val t=if(span[i]>0) (times[i]-times[i-1]).toDouble()/span[i] else .5
+            val dx=b.first-(a.first+(c.first-a.first)*t)
+            val dy=b.second-(a.second+(c.second-a.second)*t)
+            error[i]=dx*dx+dy*dy
+        }
+        val drop=BooleanArray(n)
+        var count=0
+        for(i in (1 until n-1).sortedWith(compareBy<Int>{error[it]}.thenBy{span[it]})){
+            if(drop[i-1] || drop[i+1])continue
+            drop[i]=true
+            if(++count==80)break
+        }
+        var w=0
+        for(i in 0 until n)if(!drop[i]){
+            if(w!=i){
+                trace[w]=trace[i];times[w]=times[i]
+                screenTrace[2*w]=screenTrace[2*i];screenTrace[2*w+1]=screenTrace[2*i+1]
+            }
+            w++
+        }
+        trace.subList(w,n).clear();times.subList(w,n).clear()
+        path.reset();path.moveTo(screenTrace[0],screenTrace[1])
+        for(i in 1 until w)path.lineTo(screenTrace[2*i],screenTrace[2*i+1])
+    }
     // Interpolate between measured key centers, including the split layout.
     private fun point(x:Float,y:Float,time:Long) {
-        if(trace.size>=320) return
         val row=points.minByOrNull {abs((it.parent as View).top+it.height*.5f-y)}?.parent as? View ?: return
         fun mid(k:Face)=row.left+k.left+k.width*.5
         withAdjacentKeys(points,{it.parent==row},::mid,x.toDouble()){left,right,index,count->
             val a=mid(left)
             val xx=(10-count)*.5+index-1+(x-a)/(mid(right)-a).coerceAtLeast(1.0)
             val top=points.first().parent as View
+            if(trace.size>=320)compactTrace()
+            val i=trace.size
+            screenTrace[2*i]=x;screenTrace[2*i+1]=y
+            if(i==0){path.reset();path.moveTo(x,y)}else path.lineTo(x,y)
             times.add(time)
             trace.add(xx to ((y-top.top)/top.height.toDouble()-.5))
         }
     }
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
-        if(e.actionMasked==MotionEvent.ACTION_DOWN) {
-            gliding=false
+        val action=e.actionMasked
+        if(action==MotionEvent.ACTION_DOWN) {
+            gliding=false;drainingGlide=false
             first=if(stroke!=null) letterAt(e.x,e.y) else null
+            glidePointer=if(first!=null)e.getPointerId(0) else -1
             first?.let {
                 startX=e.x;startY=e.y;trace.clear();times.clear();lastPreview=0;point(e.x,e.y,e.eventTime)
-                path.reset();path.moveTo(e.x,e.y)
             }
         }
-        if(e.pointerCount>1 && !gliding) first=null
+        // After the owning pointer finishes, swallow the rest of the canceled
+        // child stream. Never turn a remaining finger into a new gesture.
+        if(drainingGlide){
+            if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL)drainingGlide=false
+            return true
+        }
+        // Before a glide begins, retain ordinary split multi-touch key input.
+        if(e.pointerCount>1 && !gliding){first=null;glidePointer=-1}
         val initial=first
-        if(initial!=null && e.actionMasked==MotionEvent.ACTION_MOVE) {
-            for(i in 0 until e.historySize) point(e.getHistoricalX(i),e.getHistoricalY(i),e.getHistoricalEventTime(i))
-            val next=letterAt(e.x,e.y)
-            point(e.x,e.y,e.eventTime)
-            if(!gliding && next!=null && hypot(e.x-startX,e.y-startY)>initial.width*1.35f) {
+        val owner=if(glidePointer>=0)e.findPointerIndex(glidePointer) else -1
+        if(initial!=null && owner>=0 && action==MotionEvent.ACTION_MOVE) {
+            for(i in 0 until e.historySize){
+                val x=e.getHistoricalX(owner,i);val y=e.getHistoricalY(owner,i)
+                point(x,y,e.getHistoricalEventTime(i))
+            }
+            val x=e.getX(owner);val y=e.getY(owner)
+            val next=letterAt(x,y)
+            point(x,y,e.eventTime)
+            if(!gliding && next!=null && hypot(x-startX,y-startY)>initial.width*1.35f) {
                 gliding=true
                 val cancel=MotionEvent.obtain(e)
                 cancel.action=MotionEvent.ACTION_CANCEL
                 super.dispatchTouchEvent(cancel);cancel.recycle()
             }
             if(gliding) {
-                fingerX=e.x;fingerY=e.y
-                path.lineTo(e.x,e.y)
+                fingerX=x;fingerY=y
                 if(e.eventTime-lastPreview>=32) {
                     lastPreview=e.eventTime
                     preview?.invoke(trace.toList(),times.toList())
@@ -450,14 +505,24 @@ class Surface(val ui:Ui):LinearLayout(ui.ctx) {
             }
         }
         if(gliding) {
-            if(e.actionMasked==MotionEvent.ACTION_UP || e.actionMasked==MotionEvent.ACTION_CANCEL) {
-                gliding=false;first=null;invalidate()
-                if(e.actionMasked==MotionEvent.ACTION_UP) {point(e.x,e.y,e.eventTime);stroke?.invoke(trace.toList())}
-                else cancelGlide?.invoke()
+            val ownerUp=(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP) &&
+                owner>=0 && owner==e.actionIndex
+            val canceled=action==MotionEvent.ACTION_CANCEL || owner<0
+            if(ownerUp || canceled) {
+                gliding=false;first=null;glidePointer=-1
+                drainingGlide=action!=MotionEvent.ACTION_UP && action!=MotionEvent.ACTION_CANCEL
+                invalidate()
+                if(ownerUp && !canceled){
+                    for(i in 0 until e.historySize)
+                        point(e.getHistoricalX(owner,i),e.getHistoricalY(owner,i),e.getHistoricalEventTime(i))
+                    point(e.getX(owner),e.getY(owner),e.eventTime)
+                    stroke?.invoke(trace.toList())
+                }else cancelGlide?.invoke()
                 glideWord=""
             }
             return true
         }
+        if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL){first=null;glidePointer=-1}
         return super.dispatchTouchEvent(e)
     }
     override fun dispatchDraw(canvas:Canvas) {
