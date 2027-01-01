@@ -8,11 +8,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import smallthingz.ui.components.NativeSettingsRow
 
-internal data class SavedDraft(val owner: Pair<String, String>, val item: JSONObject) {
+internal data class SavedDraft(override val owner: Pair<String, String>, val item: JSONObject) :
+    smallthingz.ui.email.DraftMirrorEntry {
+    override val providerKey get() = item.label("providerKey")
+    override val providerFolder get() = item.label("providerFolder")
+
     fun matches(query: String) = query.isBlank() || listOf(owner.second, item.label("to"), item.label("subject"))
         .any { it.contains(query, true) }
 
-    fun mirrors(page: JSONObject, row: JSONObject): Boolean {
+    override fun mirrors(page: JSONObject, row: JSONObject): Boolean {
         val key = item.label("providerKey")
         val folder = item.label("providerFolder")
         if (key.isEmpty() || folder.isEmpty() || key != row.opt("key")) return false

@@ -624,10 +624,15 @@ class MainActivity : AppCompatActivity() {
                     val visible = when {
                         drafts.localOnly === page -> emptyList()
                         hidden.isEmpty() && drafts.visible.isEmpty() -> entries
-                        else -> entries.filterNot { row ->
+                        // Measured small input: preserve the original direct
+                        // scan for 0–2 drafts, avoiding any indexing/callback cost.
+                        else -> if (drafts.visible.size <= 2) entries.filterNot { row ->
                             (hidden.isNotEmpty() && (row.optInt("accountIndex", -1) to row.optString("key")) in hidden) ||
                                 drafts.visible.any { entry -> entry.mirrors(page, row) }
-                        }
+                        } else smallthingz.ui.email.filterDraftMirrors(page, entries, drafts.visible,
+                            hidden = { row -> hidden.isNotEmpty() && (row.optInt("accountIndex", -1) to row.optString("key")) in hidden },
+                            ownerFor = { record -> UnifiedMailboxRoute.owner(record) },
+                            folderKey = UnifiedMailboxRoute::folderKey)
                     }
                     orderMailPage(visible, mailSettings.pageOrder)
                 })) {
