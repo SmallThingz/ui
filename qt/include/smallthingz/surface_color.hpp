@@ -1,5 +1,6 @@
 #pragma once
 #include "widgets.hpp"
+#include "surface_palette.hpp"
 
 namespace smallthingz::detail {
 inline constexpr int ChromeInkPercent = 6;
@@ -8,6 +9,8 @@ inline QColor surfaceColor(const QPalette &p, Surface role)
     const auto base = p.base().color();
     if (role == Surface::Content)
         return base;
+    if (ChromePalette::nativeRolePalette)
+        return ChromePalette::nativeSurface(p,p.currentColorGroup(),role==Surface::Chrome?ChromePalette::Region::Chrome:ChromePalette::Region::Side);
     const auto window = p.window().color();
     const auto ink = p.windowText().color();
     auto mix = [](QColor a, QColor b, float t) {

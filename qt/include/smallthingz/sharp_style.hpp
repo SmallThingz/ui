@@ -271,7 +271,8 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
   return smallthingz::ChromePalette::color(qApp->palette(),menuGroup(o,w),smallthingz::ChromePalette::Region::Chrome);
  }
  static void menuFrame(const QStyleOption &o,QPainter *p,const QWidget*w){
-  const auto edge=smallthingz::ChromePalette::mix(menuSurface(o,w),o.palette.color(menuGroup(o,w),QPalette::WindowText),.13);
+  const auto group=menuGroup(o,w);
+  const auto edge=ChromePalette::nativeRolePalette?o.palette.color(group,QPalette::Mid):ChromePalette::mix(menuSurface(o,w),o.palette.color(group,QPalette::WindowText),.13);
   p->save();p->setPen(edge);p->setBrush(Qt::NoBrush);p->drawRect(o.rect.adjusted(0,0,-1,-1));p->restore();
  }
  static bool menu(const QStyleOption*o,const QWidget*w){return qobject_cast<const QMenu*>(w)||qstyleoption_cast<const QStyleOptionMenuItem*>(o);}
@@ -299,6 +300,17 @@ class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, pub
   const bool down=b.state&(State_Sunken|State_On), enabled=b.state&State_Enabled;
   const bool hover=enabled&&(b.state&State_MouseOver);
   const auto ink=b.palette.windowText().color(), page=b.palette.base().color();
+  if(ChromePalette::nativeRolePalette){
+   const auto group=b.palette.currentColorGroup();
+   const auto fg=b.palette.color(group,primary?QPalette::HighlightedText:QPalette::ButtonText);
+   if(primary&&enabled)p->fillRect(b.rect,b.palette.color(group,QPalette::Highlight));
+   else if(!flat||hover||down)p->fillRect(b.rect,b.palette.color(group,QPalette::Button));
+   if((primary&&enabled&&(hover||down))||((b.state&State_HasFocus)&&(b.state&State_KeyboardFocusChange))){
+    p->save();p->setPen(fg);p->setBrush(Qt::NoBrush);
+    p->drawRect(b.rect.adjusted(down?3:2,down?3:2,down?-4:-3,down?-4:-3));p->restore();
+   }
+   return;
+  }
   if(primary&&enabled)p->fillRect(b.rect,ChromePalette::mix(ink,page,down?.32:hover?.16:0));
   else if(!flat||hover||down){
    auto fill=ink;
@@ -362,7 +374,8 @@ public:
    const bool primary=w&&w->property("smallthingzPrimary").toBool()&&(b->state&State_Enabled);
    buttonFace(*b,p,b->features&QStyleOptionButton::Flat,primary);
    QStyleOptionButton label(*b);
-   label.palette.setBrush(QPalette::ButtonText,primary?b->palette.base():b->palette.windowText());
+   if(ChromePalette::nativeRolePalette)label.palette.setBrush(QPalette::ButtonText,b->palette.brush(primary?QPalette::HighlightedText:QPalette::ButtonText));
+   else label.palette.setBrush(QPalette::ButtonText,primary?b->palette.base():b->palette.windowText());
    QProxyStyle::drawControl(CE_PushButtonLabel,&label,p,w);
    return;
   }
@@ -379,10 +392,11 @@ public:
   const auto popupGroup=menuGroup(*m,w);
   const auto group=enabled?popupGroup:QPalette::Disabled;
   const auto surface=menuSurface(*m,w);
-  p->save();p->setClipRect(r,Qt::IntersectClip);p->fillRect(r,selected?smallthingz::ChromePalette::mix(surface,m->palette.color(group,QPalette::Highlight),.32):surface);
+  const auto selectedSurface=ChromePalette::nativeRolePalette?m->palette.color(group,QPalette::Highlight):ChromePalette::mix(surface,m->palette.color(group,QPalette::Highlight),.32);
+  p->save();p->setClipRect(r,Qt::IntersectClip);p->fillRect(r,selected?selectedSurface:surface);
   if(m->menuItemType==QStyleOptionMenuItem::Separator){auto line=m->palette.color(popupGroup,QPalette::Mid);line.setAlpha(120);p->setPen(line);p->drawLine(r.left()+pad,r.center().y(),r.right()-pad,r.center().y());p->restore();return;}
   if(m->menuItemType!=QStyleOptionMenuItem::Normal&&m->menuItemType!=QStyleOptionMenuItem::DefaultItem&&m->menuItemType!=QStyleOptionMenuItem::SubMenu){p->restore();QProxyStyle::drawControl(element,o,p,w);return;}
-  const auto fg=m->palette.color(group,QPalette::WindowText);
+  const auto fg=m->palette.color(group,ChromePalette::nativeRolePalette&&selected?QPalette::HighlightedText:QPalette::WindowText);
   const auto vr=[&](QRect a){return visualRect(m->direction,r,a);};
   const int check=checkSpace(*m),icons=iconSpace(*m),cy=r.center().y(),left=r.left()+pad;
   if(m->checkType!=QStyleOptionMenuItem::NotCheckable){

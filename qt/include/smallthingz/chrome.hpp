@@ -38,6 +38,7 @@ inline QColor chromeSurface(QPalette palette, QPalette::ColorGroup group,
                             ChromeTone tone)
 {
     palette.setCurrentColorGroup(group);
+    if (ChromePalette::nativeRolePalette) return palette.color(group,QPalette::Window).toRgb();
     if (tone == ChromeTone::Palette)
         return detail::surfaceColor(palette, Surface::Chrome).toRgb();
     const auto background = palette.color(QPalette::Window);

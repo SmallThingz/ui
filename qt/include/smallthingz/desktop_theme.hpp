@@ -15,6 +15,11 @@
 
 namespace smallthingz {
 namespace detail {
+#ifdef SMALLTHINGZ_BREEZE_PROFILE_FIXTURE
+// Standalone synthetic test only: deterministically replace an input between
+// resolver read and actual watch installation. Not present in production.
+inline std::function<void(QFileSystemWatcher&)> beforeBreezeWatchArm;
+#endif
 // ThemeChange is synchronous: arbitrary widget handlers can destroy this
 // button or another button from the snapshot. Fence all recipients before
 // the first send and recheck after each handler before touching it again.
@@ -50,6 +55,8 @@ struct DesktopThemeOptions {
  std::function<void(EffectiveThemeRevision)> onRevision;
  TooltipPaletteProvider tooltipPalette;
  DesktopSystemChromePolicy systemChromePolicy=DesktopSystemChromePolicy::Shared;
+ // Owned consumers opt into exact platform role surfaces and controls.
+ bool nativePaletteRoles=false;
 };
 
 // Qt's configured platform theme owns the live application palette.
@@ -59,7 +66,8 @@ struct DesktopThemeOptions {
 class DesktopTheme final : public QObject {
  std::unique_ptr<QFileSystemWatcher> watcher;
  std::unique_ptr<QTimer> debounce;
- QStringList configDirs;
+ QStringList configDirs,roleWatchFiles;
+ QList<QPair<QString,SystemPalette::InputStamp>> roleInputSnapshot;
  DesktopThemeOptions options;
  QString path,lastConfiguredIcon;
  std::optional<QPalette> fallbackNativeTooltip;
@@ -174,8 +182,11 @@ class DesktopTheme final : public QObject {
   const auto directories=kdeFallbackOnly()
    ?(SystemPalette::needsKdeFallback()&&!path.isEmpty()?QStringList{QFileInfo(path).absolutePath()}:QStringList{})
    :configDirs;
-  for(const auto& dir:directories){
-   const auto file=QDir(dir).filePath("kdeglobals");
+  auto watched=roleWatchFiles;
+  for(const auto& dir:directories)watched<<QDir(dir).filePath("kdeglobals");
+  watched.removeDuplicates();
+  for(const auto& file:watched){
+   const auto dir=QFileInfo(file).absolutePath();
    if(QFileInfo(file).isFile())files.append(file);
    else{
     QDir parent(dir);
@@ -244,8 +255,16 @@ class DesktopTheme final : public QObject {
  }
  bool applyPalette(){
   auto system=native;
-  const bool admitted=kdeFallbackOnly()?SystemPalette::needsKdeFallback():paletteFallback;
-  const auto fallback=admitted?SystemPalette::read(path,native):std::optional<QPalette>{};
+  // Owned native-role consumers defer to the actual Qt platform palette
+  // except for the explicitly admitted MyWM fallback. Preserve the old
+  // broader standalone fallback only for legacy non-opt-in consumers.
+  const bool admitted=(options.nativePaletteRoles||kdeFallbackOnly())?SystemPalette::needsKdeFallback():paletteFallback;
+  std::optional<QPalette> fallback;
+  roleWatchFiles.clear();roleInputSnapshot.clear();
+  if(admitted&&options.nativePaletteRoles){
+   auto resolved=SystemPalette::readInstalled(path,native);
+   fallback=std::move(resolved.palette);roleWatchFiles=std::move(resolved.paths);roleInputSnapshot=std::move(resolved.observed);
+  }else if(admitted)fallback=SystemPalette::read(path,native);
   effectiveKdeFallback=fallback.has_value();
   if(fallback)system=*fallback;
   const bool dark=system.color(QPalette::Window).lightness()<128;
@@ -277,7 +296,19 @@ class DesktopTheme final : public QObject {
  }
  void apply(){
   const bool fallback=applyPalette();
-  applyIcons(fallback);paths(); // settings may be atomically replaced
+  applyIcons(fallback);
+#ifdef SMALLTHINGZ_BREEZE_PROFILE_FIXTURE
+  if(!roleInputSnapshot.isEmpty()&&detail::beforeBreezeWatchArm){
+   auto hook=std::move(detail::beforeBreezeWatchArm);detail::beforeBreezeWatchArm={};hook(*watcher);
+  }
+#endif
+  paths(); // settings may be atomically replaced
+  // The read→watch-arm gap is not covered by file events. Revalidate the
+  // exact pre-read identities after successful/attempted watch installation;
+  // only changed inputs request the existing coalesced event retry.
+  if(std::any_of(roleInputSnapshot.cbegin(),roleInputSnapshot.cend(),[](const auto& entry){
+   return SystemPalette::inputStamp(entry.first)!=entry.second;
+  }))debounce->start(100);
   if(kdeFallbackOnly())refreshTooltips(); // admission can change without a palette signal
   scheduleRevision();
  }
@@ -325,7 +356,9 @@ public:
   observers.append({&owner,QPointer<QObject>(&owner),++observerSerial,std::move(callback),retirement});
  }
  void refreshTooltips(){
-  if(!kdeFallbackOnly()){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);return;}
+  // Opted-in apps always use their effective native role resolver, even
+  // when native platform ownership bypasses the KDE fallback.
+  if(options.nativePaletteRoles||!kdeFallbackOnly()){refreshTooltipPalette(qApp->palette(),options.tooltipPalette);return;}
   if(effectiveKdeFallback){
    if(!fallbackNativeTooltip)fallbackNativeTooltip=QToolTip::palette();
    const auto palette=qApp->palette();
@@ -338,6 +371,15 @@ public:
  // Static QIcon setters do not promise a platform ThemeChange event. After
  // an app-owned explicit setter, request the same coalesced observation.
  void observeIconThemeChange(){scheduleRevision();}
+ // Native-role consumers need current palette roles in this event turn.
+ // The existing delayed platform/file refresh remains responsible for
+ // config/icon ownership; exact effective duplicate revisions are ignored.
+ void observeNativePaletteChange(){
+  if(!options.nativePaletteRoles)return;
+  scheduleStyles();
+  scheduleRevision();
+ }
+
  void trackStyles(){
   if(styleTracked)return;
   styleTracked=true;

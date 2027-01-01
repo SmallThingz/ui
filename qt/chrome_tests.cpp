@@ -3,6 +3,9 @@
 #include <smallthingz/chrome.hpp>
 #include <smallthingz/overview.hpp>
 #include <smallthingz/chrome_metrics.hpp>
+#include <smallthingz/desktop_ui.hpp>
+#include <QEventLoop>
+#include <QTimer>
 
 #define CHECK(expr) do { if (!(expr)) qFatal("Failed: " #expr); } while (false)
 
@@ -180,4 +183,104 @@ int main(int argc, char **argv)
           == QStyle::SC_ScrollBarSlider);
     verifySharpScrollPaint(app, style);
     verifyUniformMenuSurface(app);
+    // The default legacy fixtures above remain unchanged. Exercise the
+    // actual owned DesktopUi observer, not a test-only role switch.
+    CHECK(!ChromePalette::nativeRolePalette);
+    DesktopThemeOptions options;
+    options.nativePaletteRoles=true;
+    options.systemChromePolicy=DesktopSystemChromePolicy::KdeFallbackOnly;
+    DesktopUi desktopUi(app,options);
+    CHECK(ChromePalette::nativeRolePalette);
+    QWidget owned;
+    int paletteRevisions=0;
+    desktopUi.observeRevision(owned,[&](EffectiveThemeRevision change){
+        if(change.paletteChanged)++paletteRevisions;
+    });
+    auto *box=new QVBoxLayout(&owned);
+    auto *primary=new QPushButton;
+    auto *disabled=new QPushButton;
+    for(auto *button:{primary,disabled}){
+        button->setProperty("smallthingzPrimary",true);
+        button->setMinimumSize(100,40);
+        box->addWidget(button);
+    }
+    disabled->setEnabled(false);
+    owned.resize(180,140);owned.show();
+    ChromeMenu liveMenu(&owned);
+    auto *selected=liveMenu.addAction("Selected");
+    auto *unavailable=liveMenu.addAction("Unavailable");
+    unavailable->setEnabled(false);
+    liveMenu.addAction("Other");
+    auto pump=[]{
+        for(int i=0;i<12;++i)QApplication::processEvents();
+    };
+    auto buttonPixel=[](QWidget *widget){
+        const auto pixmap=widget->grab();
+        const auto image=pixmap.toImage();
+        return image.pixelColor(image.width()/2,image.height()/2).rgb();
+    };
+    auto menuPixel=[&](QAction *action){
+        const auto row=liveMenu.actionGeometry(action);
+        CHECK(!row.isEmpty());
+        const auto pm=liveMenu.grab();const auto image=pm.toImage();const auto dpr=pm.devicePixelRatio();
+        const QPoint point(qFloor((row.left()+3.5)*dpr),qFloor((row.center().y()+.5)*dpr));
+        CHECK(image.rect().contains(point));
+        return image.pixelColor(point).rgb();
+    };
+    // Light, same-light different accent, dark, back to light; distinct
+    // groups expose accidental use of a cached or Disabled window surface.
+    QPalette light;
+    for(int step=0;step<4;++step){
+        auto p=app.palette();
+        const bool dark=step==2;
+        for(auto g:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+            const int i=int(g);
+            p.setColor(g,QPalette::Window,dark?QColor(22+i,31+i,36+i):QColor(211+i,220+i,229+i));
+            p.setColor(g,QPalette::WindowText,dark?QColor(228-i,229-i,230-i):QColor(20+i,22+i,24+i));
+            p.setColor(g,QPalette::Base,dark?QColor(31+i,42+i,48+i):QColor(244-i,245-i,246-i));
+            p.setColor(g,QPalette::AlternateBase,dark?QColor(40+i,51+i,56+i):QColor(231-i,232-i,233-i));
+            p.setColor(g,QPalette::Highlight,step==1?QColor(146+i,35+i,102+i):dark?QColor(15+i,98+i,158+i):QColor(64+i,108+i,174+i));
+            p.setColor(g,QPalette::HighlightedText,QColor(240-i,241-i,242-i));
+            p.setColor(g,QPalette::Button,dark?QColor(49+i,60+i,66+i):QColor(220-i,221-i,222-i));
+            p.setColor(g,QPalette::ButtonText,dark?QColor(223-i,224-i,225-i):QColor(26+i,27+i,28+i));
+            p.setColor(g,QPalette::ToolTipBase,dark?QColor(70+i,77+i,84+i):QColor(247-i,235-i,203-i));
+            p.setColor(g,QPalette::ToolTipText,dark?QColor(230-i,231-i,232-i):QColor(30+i,31+i,32+i));
+        }
+        if(step==0)light=p;
+        if(step==3)p=light;
+        const auto previous=paletteRevisions;
+        app.setPalette(p);pump();
+        CHECK(app.palette()==p);
+        if(paletteRevisions!=previous+1)qFatal("Native palette revision step=%d changed expected=%d actual=%d",step,previous+1,paletteRevisions);
+        if(step==0){
+            liveMenu.popup(owned.mapToGlobal(QPoint(0,owned.height())));
+            pump();liveMenu.setActiveAction(selected);pump();
+        }
+        CHECK(liveMenu.isVisible()&&liveMenu.activeAction()==selected);
+        CHECK(!liveMenu.chromeRefreshPending());
+        CHECK(buttonPixel(primary)==p.color(primary->palette().currentColorGroup(),QPalette::Highlight).rgb());
+        CHECK(buttonPixel(disabled)==p.color(QPalette::Disabled,QPalette::Button).rgb());
+        const auto group=liveMenu.isActiveWindow()?QPalette::Active:QPalette::Inactive;
+        CHECK(menuPixel(selected)==p.color(group,QPalette::Highlight).rgb());
+        CHECK(menuPixel(unavailable)==p.color(group,QPalette::Window).rgb());
+        for(auto g:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){
+            CHECK(ChromePalette::color(p,g,ChromePalette::Region::Chrome)==p.color(g,QPalette::Window));
+            CHECK(ChromePalette::color(p,g,ChromePalette::Region::Side)==p.color(g,QPalette::AlternateBase));
+            const auto utility=ChromePalette::palette(p,ChromePalette::Region::Side);
+            CHECK(utility.color(g,QPalette::WindowText)==p.color(g,QPalette::Text));
+            CHECK(utility.color(g,QPalette::Base)==p.color(g,QPalette::Base));
+            CHECK(QToolTip::palette().color(g,QPalette::ToolTipBase)==p.color(g,QPalette::ToolTipBase));
+            CHECK(QToolTip::palette().color(g,QPalette::ToolTipText)==p.color(g,QPalette::ToolTipText));
+        }
+        app.setPalette(p);pump();
+        if(paletteRevisions!=previous+1)qFatal("Native palette revision step=%d duplicate expected=%d actual=%d",step,previous+1,paletteRevisions);
+        // Also cross the existing event-driven platform refresh deadline:
+        // it must not publish the same effective palette a second time.
+        QEventLoop settled;QTimer::singleShot(150,&settled,&QEventLoop::quit);settled.exec();pump();
+        CHECK(app.palette()==p);
+        if(paletteRevisions!=previous+1)qFatal("Native palette revision step=%d settled expected=%d actual=%d",step,previous+1,paletteRevisions);
+    }
+    liveMenu.close();
+    desktopUi.observeRevision(owned,{});
+    qInfo("SMALLTHINGZ_QT_NATIVE_ROLE_LIVE_PALETTE_PASS");
 }
