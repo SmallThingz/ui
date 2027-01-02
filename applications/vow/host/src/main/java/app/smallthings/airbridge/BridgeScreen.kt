@@ -66,8 +66,8 @@ import smallthingz.ui.platform.AndroidUiFrameClock
 import smallthingz.ui.input.NativeAndroidInteropRequests
 import smallthingz.ui.input.phase.NativeAndroidInteropNode
 import smallthingz.ui.reverb.ReverbAboutDetails
-import smallthingz.ui.reverb.ReverbApplicationGroup
-import smallthingz.ui.reverb.ReverbApplicationWidgets
+import smallthingz.ui.common.NativeApplicationGroup
+import smallthingz.ui.common.NativeApplicationWidgets
 import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.reverb.ReverbEnvironment
 import smallthingz.ui.reverb.ReverbIcon
@@ -145,7 +145,7 @@ internal class BridgeScreen(
     private val environment = ReverbEnvironment(activity, dark).forSettings()
     private val appearance = environment.appearance
     private val theme = environment.theme.controlTheme
-    private val widgets = ReverbApplicationWidgets(activity, environment.theme)
+    private val widgets = NativeApplicationWidgets(activity, environment.theme.controls)
     private val colors = environment.palette
     val root: FrameLayout = object : FrameLayout(activity), ReverbTextSurfaceScope {
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
@@ -579,7 +579,7 @@ internal class BridgeScreen(
         activity, environment, { root }, ReverbIcon.BackgroundWarning, R.string.permissions_attention,
         R.string.permissions_review, R.string.permissions_review, ::reviewPermissionsNotice, standaloneAccessibility = true,
     )
-    private val permissionCard = widgets.settingsGroup(ReverbApplicationGroup.WARNING).apply {
+    private val permissionCard = widgets.settingsGroup(NativeApplicationGroup.WARNING).apply {
         visibility = View.GONE
         addRow(permissionNotice, NativeGroupLayout.LayoutParams(MATCH, WRAP))
     }

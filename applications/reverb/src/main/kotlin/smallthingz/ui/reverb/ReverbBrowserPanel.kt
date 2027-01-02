@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
 import android.content.Context
 import android.view.View
 import android.view.MotionEvent
@@ -67,7 +69,7 @@ internal fun browserPanelToolbarAction(context: Context, theme: ReverbTheme, lab
 
 /** Browser utilities keep48dp targets and allow the Settings action pair its natural96dp width. */
 internal fun browserPanelToolbar(context: Context, theme: ReverbTheme, navigation: View,
-    title: View, actions: View) = ReverbTitledTopBarLayout(context, theme.density.density, theme.palette,
+    title: View, actions: View) = NativeApplicationTitledTopBarLayout(context, theme.density.density, theme.palette,
     navigation, title, actions, style = theme.appearance.toolbars).apply {
     contentClipView.measureCompactActionsNaturally = true
 }

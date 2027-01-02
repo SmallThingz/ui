@@ -35,7 +35,7 @@ class ReverbBrandSurfaceIntegrationTest {
             assertTrue(ColorUtils.calculateContrast(palette.primary, fill) >= 4.5)
             val mark = renderMark(ReverbBrandMarkView(themed).apply { setReverbBrandOutline(true) })
             assertEquals(palette.ink, mark[MAIN_STROKE_PIXEL])
-            val launcher = renderDrawable(themed, R.drawable.reverb_brand_plate)
+            val launcher = renderDrawable(themed, R.drawable.native_launcher_plate)
             val foreground = renderDrawable(themed, R.drawable.native_amoled_foreground_background)
 
             // Interior above the glyphs and inside the first compact grain tile.

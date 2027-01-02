@@ -12,8 +12,8 @@ import smallthingz.ui.reverb.ReverbIdentityMarkView
 import smallthingz.ui.reverb.ReverbProductIdentity
 import smallthingz.ui.reverb.ReverbTheme
 import smallthingz.ui.reverb.ReverbToolbarActionView
-import smallthingz.ui.reverb.ReverbToolbarContentActionView
-import smallthingz.ui.reverb.ReverbTopBarLayout
+import smallthingz.ui.common.NativeApplicationToolbarContentActionView
+import smallthingz.ui.common.NativeApplicationTopBarLayout
 
 /** VOW's actions in the shared Reverb toolbar slots and metrics. */
 class VowTopBar(
@@ -27,7 +27,7 @@ class VowTopBar(
     showAbout: () -> Unit,
     private val showPermissions: () -> Unit,
     showConnections: () -> Unit,
-) : ReverbTopBarLayout(context, theme.density.density, theme.palette) {
+) : NativeApplicationTopBarLayout(context, theme.density.density, theme.palette) {
     private val permissions = action(root, permissionsLabel, MaterialRoundedIcon.GppMaybe)
     private val connections = action(root, connectionsLabel, MaterialRoundedIcon.Devices)
 
@@ -36,7 +36,7 @@ class VowTopBar(
 
     init {
         val mark = ReverbIdentityMarkView(context).apply { bind(identity, theme.palette) }
-        val about = ReverbToolbarContentActionView(
+        val about = NativeApplicationToolbarContentActionView(
             context, mark, aboutLabel, root, theme.density.density, theme.palette,
             standaloneAccessibility = true,
         ).apply {

@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
 import android.app.Activity
 import android.app.Application
 import android.content.pm.ApplicationInfo
@@ -39,7 +41,7 @@ class ReverbBrowserPanelNarrowToolbarHostTest {
             panel.onPanelAction = { calls += it }
             panel.bindPendingActions(true)
             root.addView(panel, FrameLayout.LayoutParams(-1, -1))
-            val toolbar = (panel.getChildAt(0) as ReverbTitledTopBarLayout).contentClipView
+            val toolbar = (panel.getChildAt(0) as NativeApplicationTitledTopBarLayout).contentClipView
             val back = toolbar.navigationView as NativeTopBarAction
             val group = toolbar.actionView as ViewGroup
             val undo = group.getChildAt(0) as NativeTopBarAction

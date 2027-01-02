@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationToolbarContentActionView
+
 import android.content.Context
 import android.os.Build
 import android.graphics.Rect
@@ -9,6 +11,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 import smallthingz.ui.R
+import smallthingz.ui.common.NativeApplicationTopBarLayout
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.components.NativeColorScheme
@@ -18,65 +21,6 @@ import smallthingz.ui.components.NativeToolbarContentAction
 import smallthingz.ui.components.NativeTopBarInsets
 import smallthingz.ui.components.NativeTopBarLayout
 import smallthingz.ui.components.NativeTopBarLayout.Slot
-
-/** Compact Reverb slot geometry and chrome for hosts with their own semantic action owners. */
-open class ReverbTopBarLayout(
-    context: Context,
-    density: Float,
-    palette: NativeColorScheme,
-) : NativeTopBarLayout(context, ReverbDesign.appearance.toolbars) {
-    private val visualStyle = ReverbDesign.appearance.toolbars
-    private val chrome = NativeToolbarBackground(this, visualStyle, visualStyle.backgroundColor(palette))
-
-    init {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
-        bindToolbar(density, palette)
-    }
-
-    private var launcherIdentity = false
-
-    internal fun bindLauncherIdentity(launcher: Boolean) {
-        if (launcherIdentity == launcher) return
-        launcherIdentity = launcher
-        requestLayout()
-    }
-
-    override fun onMeasure(w: Int, h: Int) {
-        super.onMeasure(w, h)
-        if (!launcherIdentity) return
-        val size = (48f * touchDensity).roundToInt()
-        for (index in 0 until childCount) {
-            val child = getChildAt(index)
-            if ((child.layoutParams as? ActionLayoutParams)?.slot == Slot.CENTER) {
-                val exact = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
-                child.measure(exact, exact)
-            }
-        }
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        super.onLayout(changed, l, t, r, b)
-        if (!launcherIdentity) return
-        for (index in 0 until childCount) {
-            val child = getChildAt(index)
-            if ((child.layoutParams as? ActionLayoutParams)?.slot == Slot.CENTER) {
-                val x = leftInsetPx + ((width - leftInsetPx - rightInsetPx - child.measuredWidth) / 2f).roundToInt()
-                val y = child.top + ((child.height - child.measuredHeight) / 2f).roundToInt()
-                child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
-            }
-        }
-    }
-
-    fun addToolbarSlot(view: View, slot: Slot, index: Int = -1) {
-        addView(view, index, ActionLayoutParams(slot, minimumVisualOffset = slot == Slot.CENTER))
-    }
-
-    fun bindToolbar(density: Float, palette: NativeColorScheme, statusInsetPx: Int = 0) {
-        bindStyle(density, statusInsetPx, visualStyle)
-        chrome.bind(visualStyle, visualStyle.backgroundColor(palette), palette.backgroundGrain)
-    }
-}
 
 /** The consumer supplies a glyph, its accessible name, state and behavior. */
 data class ReverbTopBarActionContent(
@@ -101,14 +45,14 @@ class ReverbTopBar(
     initialTheme: ReverbTheme,
     private val inputRoot: View? = null,
 ) : FrameLayout(context) {
-    private val slots = ReverbTopBarLayout(context, initialTheme.density.density, initialTheme.palette)
+    private val slots = NativeApplicationTopBarLayout(context, initialTheme.density.density, initialTheme.palette)
     private val mark = ReverbBrandMarkView(context)
     private val productMark = ReverbIdentityMarkView(context)
     private val defaultLabel = context.getString(R.string.reverb_brand_name)
     private val start = ReverbHeaderActionView(context, initialTheme, inputRoot)
     private val end = ReverbHeaderActionView(context, initialTheme, inputRoot)
     private var centerView: View = mark
-    private var centerAction: ReverbToolbarContentActionView? = null
+    private var centerAction: NativeApplicationToolbarContentActionView? = null
     private var centerContent: View? = null
     internal val centerAnchor: View? get() = centerAction
 
@@ -171,7 +115,7 @@ class ReverbTopBar(
         if (centerContent !== content || centerAction == null) {
             slots.removeView(centerView)
             centerAction?.removeAllViews()
-            centerAction = ReverbToolbarContentActionView(context, content, label, inputRoot,
+            centerAction = NativeApplicationToolbarContentActionView(context, content, label, inputRoot,
                 theme.density.density, theme.palette, standaloneAccessibility = true).also {
                 centerView = it
                 centerContent = content
@@ -217,20 +161,3 @@ internal class ReverbHeaderActionView(context: Context, theme: ReverbTheme, inpu
     }
 }
 
-/** Circular action wrapper for caller-owned semantic content, including the default Reverb mark. */
-open class ReverbToolbarContentActionView(
-    context: Context,
-    content: View,
-    label: String,
-    inputRoot: View?,
-    density: Float,
-    palette: NativeColorScheme,
-    standaloneAccessibility: Boolean = false,
-) : NativeToolbarContentAction(context, content, label, inputRoot, density,
-    ReverbDesign.appearance.toolbars.action.minimumTargetDp,
-    ReverbDesign.appearance.toolbars.contentColor(palette), standaloneAccessibility) {
-    fun bindToolbarContent(density: Float, palette: NativeColorScheme, callback: () -> Unit) {
-        val style = ReverbDesign.appearance.toolbars
-        bindAction(density, style.action.minimumTargetDp, style.contentColor(palette), callback)
-    }
-}

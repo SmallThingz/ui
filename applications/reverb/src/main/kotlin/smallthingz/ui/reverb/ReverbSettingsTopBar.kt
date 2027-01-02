@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -18,7 +20,7 @@ class ReverbSettingsTopBar(context: Context, initialTheme: ReverbTheme, inputRoo
     private val navigation = ReverbHeaderActionView(context, initialTheme, inputRoot)
     private val apply = ReverbHeaderActionView(context, initialTheme, inputRoot)
     private val titleView = initialTheme.paragraph(context, "", style.centeredTitleRole)
-    private val bar = ReverbTitledTopBarLayout(context, initialTheme.density.density,
+    private val bar = NativeApplicationTitledTopBarLayout(context, initialTheme.density.density,
         initialTheme.palette, navigation, titleView, apply)
     private val hint = NativeToolbarHint(this, CoroutineScope(AndroidUiDispatcher.Main), style,
         style.contentColor(initialTheme.palette), navigation.visual, apply.visual)

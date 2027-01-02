@@ -20,7 +20,7 @@ import smallthingz.ui.reverb.ReverbBrowserPanelTabs
 import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.reverb.ReverbIcon
 import smallthingz.ui.reverb.ReverbTheme
-import smallthingz.ui.reverb.ReverbTitledTopBarLayout
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
 import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.unit.Density
 import kotlin.math.roundToInt
@@ -114,7 +114,7 @@ class NativeToolbarPaletteIntegrationTest {
         val title = View(context)
         val action = View(context)
         var notifications = 0
-        val toolbar = ReverbTitledTopBarLayout(context, 1f, palette(.25f), navigation, title, action,
+        val toolbar = NativeApplicationTitledTopBarLayout(context, 1f, palette(.25f), navigation, title, action,
             style = style) { notifications++ }
         val drawable = toolbar.background as NoiseDrawable
         assertToolbarHeight(toolbar, 82)
@@ -132,8 +132,8 @@ class NativeToolbarPaletteIntegrationTest {
         assertFlat(drawable)
 
         // Both original constructor forms retain the shared default recipe.
-        val legacy = ReverbTitledTopBarLayout(context, 1f, palette(null), View(context), View(context), View(context))
-        val legacyCallback = ReverbTitledTopBarLayout(context, 1f, palette(null), View(context), View(context), View(context)) {}
+        val legacy = NativeApplicationTitledTopBarLayout(context, 1f, palette(null), View(context), View(context), View(context))
+        val legacyCallback = NativeApplicationTitledTopBarLayout(context, 1f, palette(null), View(context), View(context), View(context)) {}
         for (bar in listOf(legacy, legacyCallback)) {
             assertToolbarHeight(bar, ReverbDesign.appearance.toolbars.compactHeightPx(1f))
             assertEquals(noiseSurfaceRange(fill, 255), (bar.background as NoiseDrawable).paintedTextSurface)
@@ -151,7 +151,7 @@ class NativeToolbarPaletteIntegrationTest {
                 val tabs = ReverbBrowserPanelTabs<String>(context, theme, "Tabs", "Back", "New")
                 try {
                     for (panel in listOf(settings, tabs)) {
-                        val toolbar = panel.getChildAt(0) as ReverbTitledTopBarLayout
+                        val toolbar = panel.getChildAt(0) as NativeApplicationTitledTopBarLayout
                         assertToolbarHeight(toolbar, 82)
                         val drawable = toolbar.background as NoiseDrawable
                         assertEquals(noiseSurfaceRange(fill, if (seed == null) 0 else 64), drawable.paintedTextSurface)
@@ -162,7 +162,7 @@ class NativeToolbarPaletteIntegrationTest {
         }
     }
 
-    private fun assertToolbarHeight(toolbar: ReverbTitledTopBarLayout, expected: Int) {
+    private fun assertToolbarHeight(toolbar: NativeApplicationTitledTopBarLayout, expected: Int) {
         toolbar.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         assertEquals(expected, toolbar.measuredHeight)

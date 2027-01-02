@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Reuse the exact Control launcher plate for the in-app mail brand mark too. -->
-    <item type="drawable" name="email_launcher_plate">@drawable/reverb_brand_plate</item>
+    <item type="drawable" name="email_launcher_plate">@drawable/native_launcher_plate</item>
     <color name="email_launcher_accent">#FFFFFF</color>
     <color name="email_launcher_main">#FFFFFF</color>
 </resources>

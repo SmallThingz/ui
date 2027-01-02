@@ -36,7 +36,7 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
         fun onQueryTextChange(query: String): Boolean
     }
 
-    private var ui = context.reverbUiEnvironment()
+    private var ui = context.mailUiEnvironment()
     private val editorPalette get() = ui.colors.pageControls
     private val editor = NativeTextField(context, editorPalette, editorStyle())
     private val leadingGlyph = ContextCompat.getDrawable(
@@ -274,7 +274,7 @@ class NativeSearchView @JvmOverloads constructor(context: Context, attrs: Attrib
     }
 
     fun rebindEnvironment() {
-        ui = context.reverbUiEnvironment()
+        ui = context.mailUiEnvironment()
         editor.applyStyle(editorStyle())
         editor.applyPalette(editorPalette)
         bindUnderline()

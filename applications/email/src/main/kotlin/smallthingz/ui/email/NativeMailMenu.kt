@@ -45,7 +45,7 @@ class NativeMailMenu @JvmOverloads constructor(
     private var dismissing = false
     private val path = mutableListOf<MenuItem>().apply { initialSubmenu?.let(::add) }
     private val rootDepth = path.size
-    private val ui by lazy(LazyThreadSafetyMode.NONE) { anchor.context.reverbUiEnvironment() }
+    private val ui by lazy(LazyThreadSafetyMode.NONE) { anchor.context.mailUiEnvironment() }
     private var presentedColors: NativeColorScheme? = null
     private var presentedRows: List<MenuRow> = emptyList()
     private var presentedBack: String? = null

@@ -95,7 +95,7 @@ public final class LauncherIconProbe {
         adaptive.setBounds(0, 0, n, n);
         require(adaptive.getBackground() != null && adaptive.getForeground() != null, "Missing adaptive layer");
 
-        int color = res.getColor(id(res, pkg, "color", "reverb_brand_surface_accent"), null);
+        int color = res.getColor(id(res, pkg, "color", "native_launcher_surface_accent"), null);
         int frameworkId = res.getIdentifier(Build.VERSION.SDK_INT >= 34 ? "system_primary_dark" :
                 "system_accent1_200", "color", "android");
         require(frameworkId != 0 && color == res.getColor(frameworkId, null),
@@ -109,7 +109,7 @@ public final class LauncherIconProbe {
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
         options.inPremultiplied = false;
         Bitmap grain;
-        try (InputStream stream = res.openRawResource(id(res, pkg, "drawable", "reverb_brand_grain_tile"))) {
+        try (InputStream stream = res.openRawResource(id(res, pkg, "drawable", "native_launcher_grain_tile"))) {
             grain = BitmapFactory.decodeStream(stream, null, options);
         }
         require(grain != null && grain.getWidth() == 64 && grain.getHeight() == 64, "Grain dimensions changed");
@@ -118,7 +118,7 @@ public final class LauncherIconProbe {
 
         // Reuse the actual adaptive child bounds, including platform overscan, and its mask.
         int[] bg = layer(adaptive, adaptive.getBackground(), n);
-        Drawable reference = res.getDrawable(id(res, pkg, "drawable", "reverb_brand_plate"), null);
+        Drawable reference = res.getDrawable(id(res, pkg, "drawable", "native_launcher_plate"), null);
         reference.setBounds(new Rect(adaptive.getBackground().getBounds()));
         require(java.util.Arrays.equals(bg, layer(adaptive, reference, n)),
                 "Packaged adaptive background is not the original shared charcoal plate");

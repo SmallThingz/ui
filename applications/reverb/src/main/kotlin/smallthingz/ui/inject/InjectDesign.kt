@@ -56,4 +56,4 @@ typealias InjectHeaderCount = smallthingz.ui.reverb.ReverbHeaderCount
 typealias InjectIcon = smallthingz.ui.reverb.ReverbIcon
 typealias InjectSheetButton = smallthingz.ui.reverb.ReverbSheetButton
 typealias InjectSheetActions = smallthingz.ui.reverb.ReverbSheetActions
-typealias InjectTitledTopBarLayout = smallthingz.ui.reverb.ReverbTitledTopBarLayout
+typealias InjectTitledTopBarLayout = smallthingz.ui.common.NativeApplicationTitledTopBarLayout

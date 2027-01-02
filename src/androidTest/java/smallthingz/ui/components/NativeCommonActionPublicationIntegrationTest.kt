@@ -67,7 +67,7 @@ class NativeCommonActionPublicationIntegrationTest {
         instrumentation.runOnMainSync {
             val context = instrumentation.targetContext
             val theme = smallthingz.ui.reverb.ReverbDesign.theme(context, false)
-            val widgets = smallthingz.ui.reverb.ReverbApplicationWidgets(context, theme)
+            val widgets = smallthingz.ui.common.NativeApplicationWidgets(context, theme.controls)
             var callbacks = 0
             val actions = listOf("One", "A longer action", "Third").map { widgets.button(it) { callbacks++ } }
             val layout = widgets.mergedActions(actions, fillAvailableWidth = true)

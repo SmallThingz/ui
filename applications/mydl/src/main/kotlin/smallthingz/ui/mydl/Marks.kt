@@ -8,14 +8,14 @@ import android.view.View
 import androidx.core.graphics.ColorUtils
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
-import smallthingz.ui.reverb.ReverbPalette
+import smallthingz.ui.components.NativeColorScheme
 import kotlin.math.roundToInt
 
 /** Decorative file art. The adjacent filename remains the accessibility label. */
 internal object MydlMarks {
     private enum class Kind { Archive, Audio, Video, Picture, Document, Binary, Generic }
 
-    fun file(context: Context, title: String, colors: ReverbPalette): View {
+    fun file(context: Context, title: String, colors: NativeColorScheme): View {
         val kind = when (title.substringAfterLast('.', "").lowercase()) {
             "zip", "rar", "7z", "gz", "tgz", "tar", "xz", "bz2", "zst" -> Kind.Archive
             "mp3", "ogg", "opus", "wav", "aac", "m4a", "flac" -> Kind.Audio
@@ -28,9 +28,9 @@ internal object MydlMarks {
         return Art(context, colors, kind)
     }
 
-    fun empty(context: Context, colors: ReverbPalette): View = Art(context, colors, null)
+    fun empty(context: Context, colors: NativeColorScheme): View = Art(context, colors, null)
 
-    private class Art(context: Context, private val colors: ReverbPalette, private val kind: Kind?) : View(context) {
+    private class Art(context: Context, private val colors: NativeColorScheme, private val kind: Kind?) : View(context) {
         private val density = resources.displayMetrics.density
         private val w = if (kind == null) 230 else 40
         private val h = if (kind == null) 128 else 40

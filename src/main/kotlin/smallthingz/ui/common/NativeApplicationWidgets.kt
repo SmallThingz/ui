@@ -1,4 +1,4 @@
-package smallthingz.ui.reverb
+package smallthingz.ui.common
 
 import android.content.Context
 import android.graphics.drawable.Drawable
@@ -17,17 +17,17 @@ import smallthingz.ui.text.TextStyle
 import kotlin.math.roundToInt
 
 /**
- * Retained application widgets using Reverb's published recipes. Callers retain their native view
+ * Retained application widgets using the shared application's published recipes. Callers retain their native view
  * handles, content, editor configuration and callbacks; the library owns their appearance/layout.
  * The window-scoped instance must be replaced when its theme configuration changes.
  */
-class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme) {
+class NativeApplicationWidgets(private val context: Context, theme: ControlTheme) {
     private val appearance = theme.appearance
     private val colors = theme.palette
     private val componentPalette get() = colors.pageControls
     private val textDensity = theme.density
     private val fontResolver = theme.fontResolver
-    private val reverbTheme = theme
+    private val theme = theme
     private fun dp(value: Int) = dp(value.toFloat())
     private fun dp(value: Float) = (value * textDensity.density).roundToInt()
 
@@ -38,7 +38,7 @@ class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme)
     else appearance.backdrops.pageBackground(colors)
 
     fun informationalSheet(anchor: View, title: String, onDismiss: () -> Unit): NativeActionSheet =
-        createReverbActionSheet(anchor, reverbTheme, title, onDismiss)
+        NativeApplicationDesign.actionSheet(anchor, theme, title, onDismiss)
 
     fun floatingPanel(body: View): NativeFloatingPanelSurface {
         val panel = appearance.floatingWindowRecipe
@@ -62,7 +62,7 @@ class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme)
             dp(appearance.settingsSelectors.retentionSection.stackedGapDp))
     }
 
-    fun settingsGroup(role: ReverbApplicationGroup = ReverbApplicationGroup.SETTINGS): NativeGroupLayout {
+    fun settingsGroup(role: NativeApplicationGroup = NativeApplicationGroup.SETTINGS): NativeGroupLayout {
         val recipe = role.recipe(appearance.groupSurfaces)
         return recipe.create(context).also { recipe.bind(it, colors) }
     }
@@ -94,10 +94,10 @@ class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme)
     )
 
     fun button(label: String, primary: Boolean = false, action: () -> Unit) = button(
-        label, if (primary) ReverbApplicationAction.PRIMARY else ReverbApplicationAction.SECONDARY, action,
+        label, if (primary) NativeApplicationAction.PRIMARY else NativeApplicationAction.SECONDARY, action,
     )
 
-    fun button(label: String, role: ReverbApplicationAction, action: () -> Unit) = NativeMaterialButtonView(
+    fun button(label: String, role: NativeApplicationAction, action: () -> Unit) = NativeMaterialButtonView(
         context, role.recipe(appearance.buttons), textDensity, fontResolver, onClick = action,
     ).apply { bindButton(this, true, primary = true, label = label) }
 
@@ -114,7 +114,7 @@ class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme)
         NativeMergedActionLayout(context, actions, colors, 14f, fillAvailableWidth)
 
     fun icon(glyph: Drawable?, label: String, action: () -> Unit) =
-        button("", ReverbApplicationAction.ICON, action).apply {
+        button("", NativeApplicationAction.ICON, action).apply {
             setLeadingIcon(glyph?.mutate())
             contentDescription = label
             tooltipText = label

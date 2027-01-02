@@ -1,5 +1,9 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationFormScroll
+
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.content.Context
 import android.os.Bundle
 import android.text.InputFilter
@@ -26,12 +30,12 @@ class ReverbDrawingForm(
 ) : Closeable {
     // Match the host's window-local widget owner, including theme preview replacement.
     private var widgetTheme = theme()
-    private var widgetOwner = ReverbApplicationWidgets(context, widgetTheme)
-    private fun widgets(): ReverbApplicationWidgets {
+    private var widgetOwner = NativeApplicationWidgets(context, widgetTheme.controls)
+    private fun widgets(): NativeApplicationWidgets {
         val current = theme()
         if (current !== widgetTheme) {
             widgetTheme = current
-            widgetOwner = ReverbApplicationWidgets(context, current)
+            widgetOwner = NativeApplicationWidgets(context, current.controls)
         }
         return widgetOwner
     }
@@ -53,7 +57,7 @@ class ReverbDrawingForm(
         visibility = View.GONE
     }
     private val action: NativeMaterialButtonView = widgets().button(spec.submit, primary = true, action = requestSubmit)
-    val view = ReverbFormScroll(context)
+    val view = NativeApplicationFormScroll(context)
 
     init {
         val body = view.body

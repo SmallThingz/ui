@@ -24,11 +24,18 @@ import smallthingz.ui.components.NativeToolbarPopupSide
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.reverb.*
+import smallthingz.ui.common.NativeApplicationAction
+import smallthingz.ui.common.NativeApplicationColumn
+import smallthingz.ui.common.NativeApplicationContentHost
+import smallthingz.ui.common.NativeApplicationDesign
+import smallthingz.ui.common.NativeApplicationFormScroll
+import smallthingz.ui.common.NativeApplicationWidgets
+import smallthingz.ui.components.NativeScreenTransition
 import smallthingz.ui.text.NativeTypographyRole
 import kotlin.math.roundToInt
 
 /** Transfer queue shared by launcher, browser handoffs, and Android's share target. */
-class Deck(private val host: Activity, private val actions: Actions) : ReverbColumn(host) {
+class Deck(private val host: Activity, private val actions: Actions) : NativeApplicationColumn(host) {
     interface Actions {
         fun preferences(): Preferences
         fun applyPreferences(settings: Preferences)
@@ -69,10 +76,10 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private val theme = ReverbDesign.theme(host, dark)
     private val colors = theme.palette
     private val scale = theme.density.density
-    private val ui = ReverbApplicationWidgets(host, theme)
-    private val scroll = ReverbFormScroll(host)
-    private val queue = ReverbColumn(host)
-    private val queueMotion = ReverbScreenTransition(queue)
+    private val ui = NativeApplicationWidgets(host, theme.controls)
+    private val scroll = NativeApplicationFormScroll(host)
+    private val queue = NativeApplicationColumn(host)
+    private val queueMotion = NativeScreenTransition(queue)
     private val empty = ui.text(secondary = true).apply { gravity = Gravity.CENTER }
     private val rows = mutableMapOf<String, Transfer>()
     private var jobs = mutableListOf<Job>()
@@ -98,7 +105,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         addView(linkedButton(NativeToolbarPopupSide.ABOVE), LayoutParams(-2, -2))
         addView(add, LayoutParams(-2, -2).apply { marginStart = dp(6) })
     }
-    private val welcome = ReverbColumn(host).apply {
+    private val welcome = NativeApplicationColumn(host).apply {
         gravity = Gravity.CENTER_HORIZONTAL
         addView(MydlMarks.empty(host, colors), LayoutParams(-2, -2))
         addView(ui.text("No downloads yet", heading = true).apply { gravity = Gravity.CENTER },
@@ -108,7 +115,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         }, LayoutParams(-2, -2).apply { topMargin = dp(24) })
         addView(row().apply {
             gravity = Gravity.CENTER
-            addView(ui.button("Open torrent", ReverbApplicationAction.ACCENT, actions::torrent)
+            addView(ui.button("Open torrent", NativeApplicationAction.ACCENT, actions::torrent)
                 .apply { setLeadingIcon(deviceIcon()) })
             addView(linkedButton(NativeToolbarPopupSide.BELOW),
                 LayoutParams(-2, -2).apply { marginStart = dp(6) })
@@ -136,7 +143,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         linkedPopup?.close()
         lateinit var popup: NativeToolbarPopupHost
         val content = NativeToolbarMenuContent(host, theme.density, theme.fontResolver, colors,
-            ReverbDesign.appearance, NativeToolbarMenuModel(rows = listOf(
+            NativeApplicationDesign.appearance, NativeToolbarMenuModel(rows = listOf(
                 NativeToolbarMenuRow("send", "Send a link",
                     icon = MaterialRoundedIconDrawable(MaterialRoundedIcon.Share, scale, colors.ink)),
                 NativeToolbarMenuRow("check", "Check requests",
@@ -191,7 +198,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
     private var confirming = false
     private val approval = ui.actionPair(
         ui.button("Keep") { confirming = false; render() },
-        ui.button("Discard", ReverbApplicationAction.DESTRUCTIVE) {
+        ui.button("Discard", NativeApplicationAction.DESTRUCTIVE) {
             val targets = jobs.filter { it.id in selected && it.category != "Active" }
             deselect()
             targets.forEach { it.discard.run() }
@@ -234,7 +241,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
 
     init {
         WindowCompat.setDecorFitsSystemWindows(host.window, false)
-        host.window.setBackgroundDrawable(ReverbDesign.windowBackdrop(colors))
+        host.window.setBackgroundDrawable(NativeApplicationDesign.windowBackdrop(colors))
         background = ui.background()
         WindowCompat.getInsetsController(host.window, host.window.decorView).apply {
             isAppearanceLightStatusBars = !dark
@@ -487,7 +494,7 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         }
     }
 
-    private inner class Transfer(name: String) : ReverbColumn(host) {
+    private inner class Transfer(name: String) : NativeApplicationColumn(host) {
         private val title = ui.text(role = NativeTypographyRole.TITLE_MEDIUM).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -518,13 +525,13 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
             bound?.let { select(it.id) }
         }
         private val mark = MydlMarks.file(host, name, colors)
-        private val details = ReverbColumn(host).apply { isVisible = false }
-        private val motion = ReverbScreenTransition(this)
+        private val details = NativeApplicationColumn(host).apply { isVisible = false }
+        private val motion = NativeScreenTransition(this)
         private val settings = ui.text(role = NativeTypographyRole.BODY_MEDIUM)
         private val source = ui.text(secondary = true, role = NativeTypographyRole.BODY_MEDIUM)
-        private val copy = ui.button("Copy link", ReverbApplicationAction.ACCENT, ::copySource)
+        private val copy = ui.button("Copy link", NativeApplicationAction.ACCENT, ::copySource)
             .apply { setLeadingIcon(icon(ReverbIcon.Copy)) }
-        private val discard = ui.button("Discard", ReverbApplicationAction.DESTRUCTIVE_TEXT) {
+        private val discard = ui.button("Discard", NativeApplicationAction.DESTRUCTIVE_TEXT) {
             if (bound?.action == Action.Clear) bound?.discard?.run() else confirm(true)
         }
         private val share = ui.icon(icon(ReverbIcon.Share), "Share file") {
@@ -537,16 +544,16 @@ class Deck(private val host: Activity, private val actions: Actions) : ReverbCol
         }
         private val confirmation = ui.actionPair(
             ui.button("Keep") { confirm(false) },
-            ui.button("Discard", ReverbApplicationAction.DESTRUCTIVE) { bound?.discard?.run() },
+            ui.button("Discard", NativeApplicationAction.DESTRUCTIVE) { bound?.discard?.run() },
         ).apply { isVisible = false }
 
         init {
             setPaddingRelative(dp(14), dp(14), dp(10), dp(14))
-            line.addView(ReverbContentHost(host).apply {
+            line.addView(NativeApplicationContentHost(host).apply {
                 addView(mark)
                 addView(check, android.widget.FrameLayout.LayoutParams(-1, -1))
             }, LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
-            line.addView(ReverbColumn(host).apply {
+            line.addView(NativeApplicationColumn(host).apply {
                 place(title)
                 place(origin, 2)
             }, LayoutParams(0, -2, 1f))

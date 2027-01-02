@@ -1,9 +1,12 @@
 package smallthingz.ui.common
 
 import android.content.Context
+import androidx.annotation.MainThread
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.components.NativeThemeMode
+import smallthingz.ui.text.NativeTypographyRole
+import smallthingz.ui.text.view.ParagraphView
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.unit.Density
@@ -32,6 +35,18 @@ class ControlTheme internal constructor(
     val palette: NativeColorScheme get() = colors
     val textDensity: Density get() = density
     val sharedFontResolver: FontFamily.Resolver get() = fontResolver
+
+    /** A plain role-based label using this window's retained density, resolver and palette. */
+    @MainThread
+    fun paragraph(context: Context, text: String, role: NativeTypographyRole,
+                  color: Int = palette.onSurface): ParagraphView =
+        createNativeParagraph(context, text, appearance.typography[role], density, fontResolver, color)
+
+    @MainThread
+    fun bindParagraph(view: ParagraphView, role: NativeTypographyRole, color: Int = palette.onSurface) {
+        view.setTypography(appearance.typography[role], density, fontResolver)
+        view.animateTextColor(color)
+    }
 
     /** Resolve only the palette using the owner's chosen mode; reuse text resources. */
     fun refreshPalette(context: Context, mode: NativeThemeMode): ControlTheme =

@@ -17,7 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import smallthingz.ui.controls.textSurfaceRange
 import smallthingz.ui.graphics.NoiseDrawable
-import smallthingz.ui.reverb.ReverbApplicationWidgets
+import smallthingz.ui.common.NativeApplicationWidgets
 import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.reverb.reverbActionSheetStyle
 import smallthingz.ui.text.font.createFontFamilyResolver
@@ -93,7 +93,7 @@ class NativeModalSurfaceParityIntegrationTest {
         val body = View(context).apply { minimumHeight = 180 }
         val light = palette(false)
         val theme = ReverbDesign.windowTheme(density, resolver, light)
-        val panel = ReverbApplicationWidgets(context, theme).floatingPanel(body)
+        val panel = NativeApplicationWidgets(context, theme.controls).floatingPanel(body)
         val clip = panel.clipHost
         panel.setContentInsets(17, topInset, 25, bottomInset)
         layout(panel)

@@ -29,7 +29,7 @@ import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.modalEdgeWidthDp
 import smallthingz.ui.graphics.NoiseDrawable
 import smallthingz.ui.graphics.NoiseTexture
-import smallthingz.ui.reverb.ReverbDesign
+import smallthingz.ui.common.NativeApplicationDesign
 import kotlin.math.roundToInt
 import kotlin.math.ceil
 import kotlin.math.max
@@ -166,7 +166,7 @@ class GalleryDialogSurfaceTest {
         for (dark in listOf(false, true, false)) {
             host.bindTheme(dark)
             assertSame(host, body.parent)
-            assertEquals(ReverbDesign.appearance.resolveColorScheme(context, dark).background, host.paintedFillColor)
+            assertEquals(NativeApplicationDesign.appearance.resolveColorScheme(context, dark).background, host.paintedFillColor)
             assertSharedMaterial(host, dark)
             val before = pixels(host)
             host.bindTheme(dark)
@@ -218,7 +218,7 @@ class GalleryDialogSurfaceTest {
         assertSame(temporary, host.foreground)
         val overlay = pixels(host)
         assertEquals(Color.MAGENTA, overlay[(host.height / 2) * host.width + host.width / 2])
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, true)
+        val palette = NativeApplicationDesign.appearance.resolveColorScheme(context, true)
         assertTrue("Fixture requires the theme's visible outline", palette.modalEdgeWidthDp() > 0f)
         assertNotEquals("Content foreground must not replace the private outline", Color.MAGENTA, overlay[host.width / 2])
         host.foreground = null
@@ -260,8 +260,8 @@ class GalleryDialogSurfaceTest {
                 measure(host, spec(240, MeasureSpec.EXACTLY), spec(160, MeasureSpec.EXACTLY))
                 assertTrue(host.isAttachedToWindow)
                 assertTrue(host.isShown)
-                val light = ReverbDesign.appearance.resolveColorScheme(activity, false)
-                val dark = ReverbDesign.appearance.resolveColorScheme(activity, true)
+                val light = NativeApplicationDesign.appearance.resolveColorScheme(activity, false)
+                val dark = NativeApplicationDesign.appearance.resolveColorScheme(activity, true)
                 assertNotEquals("Fixture must exercise a changed fill", light.background, dark.background)
                 // Observe the private Drawable's real invalidateSelf callback synchronously and
                 // forward every call to its actual host. This does not depend on host GPU flags.
@@ -295,10 +295,10 @@ class GalleryDialogSurfaceTest {
                         light.background, host.paintedFillColor)
                 } finally { fill.callback = callback }
                 assertTrue("Must observe synchronous grain-policy invalidation", samples.isNotEmpty())
-                val oldMaterial = ReverbDesign.appearance.backdrops.windowBackground(light).apply {
+                val oldMaterial = NativeApplicationDesign.appearance.backdrops.windowBackground(light).apply {
                     setNoiseIntensity(0f)
                 }
-                val newMaterial = ReverbDesign.appearance.backdrops.windowBackground(dark)
+                val newMaterial = NativeApplicationDesign.appearance.backdrops.windowBackground(dark)
                 for ((sampledFill, sampledSurface) in samples) {
                     oldMaterial.setBackgroundColor(sampledFill)
                     newMaterial.setBackgroundColor(sampledFill)
@@ -312,15 +312,15 @@ class GalleryDialogSurfaceTest {
     }
 
     private fun assertSharedMaterial(host: GalleryDialogSurface, dark: Boolean) {
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, dark)
-        val expected = ReverbDesign.appearance.backdrops.windowBackground(palette)
+        val palette = NativeApplicationDesign.appearance.resolveColorScheme(context, dark)
+        val expected = NativeApplicationDesign.appearance.backdrops.windowBackground(palette)
         // A running transition paints the sampled color with the new theme's shared grain policy.
         expected.setBackgroundColor(host.paintedFillColor)
         assertEquals(expected.paintedTextSurface, host.paintedTextSurface)
         val actualPixels = pixels(host)
         val expectedPixels = pixels(expected, host.width, host.height)
         val density = context.resources.displayMetrics.density
-        val inset = ceil(max(ReverbDesign.appearance.modals.sheet.radiusDp,
+        val inset = ceil(max(NativeApplicationDesign.appearance.modals.sheet.radiusDp,
             palette.modalEdgeWidthDp()) * density).toInt() + 1
         assertTrue(host.width > inset * 2 && host.height > inset * 2)
         for (y in inset until host.height - inset) {
@@ -332,8 +332,8 @@ class GalleryDialogSurfaceTest {
     }
 
     private fun style(dark: Boolean): NativeSurfaceStyle {
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, dark)
-        val recipe = ReverbDesign.appearance.modals.sheet
+        val palette = NativeApplicationDesign.appearance.resolveColorScheme(context, dark)
+        val recipe = NativeApplicationDesign.appearance.modals.sheet
         val grain = palette.surfacePreset?.foregroundGrain ?: recipe.grainIntensity
         return NativeSurfaceStyle(
             fillColor = recipe.surfaceColor(palette), cornerRadiusDp = recipe.radiusDp,
@@ -343,8 +343,8 @@ class GalleryDialogSurfaceTest {
         )
     }
     private fun reference(dark: Boolean): NativeSurface {
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, dark)
-        val grain = palette.surfacePreset?.foregroundGrain ?: ReverbDesign.appearance.modals.sheet.grainIntensity
+        val palette = NativeApplicationDesign.appearance.resolveColorScheme(context, dark)
+        val grain = palette.surfacePreset?.foregroundGrain ?: NativeApplicationDesign.appearance.modals.sheet.grainIntensity
         return NativeSurface(context, style(dark)).apply { setNoiseIntensity(grain) }
     }
     private fun awaitGrain() {

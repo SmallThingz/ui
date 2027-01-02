@@ -3,10 +3,10 @@ import struct
 import unittest
 import zlib
 
-import generate_reverb_brand_plate as plate
+import generate_native_launcher_plate as plate
 
 
-class BrandPlateTest(unittest.TestCase):
+class NativeLauncherPlateTest(unittest.TestCase):
     def sources(self):
         return [(plate.ROOT / name).read_text(encoding="utf-8") for name in plate.SOURCE_FILES]
 

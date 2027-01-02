@@ -18,7 +18,7 @@ import smallthingz.ui.components.NativeThemedToolbarAction
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 import smallthingz.ui.reverb.ReverbLibraryLayout
-import smallthingz.ui.reverb.ReverbTitledTopBarLayout
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
 import smallthingz.ui.text.NativeTypographyRole
 import smallthingz.ui.text.TextStyle
 import smallthingz.ui.text.view.ParagraphView
@@ -140,8 +140,8 @@ open class InjectAppearance(private val context: Context, val theme: InjectTheme
         onClick: () -> Unit): NativeTopBarAction =
         toolbarIcon(inputRoot, description, selectionWrapper = false, onClick = onClick) { tint -> this.icon(icon, tint) }
 
-    fun centeredToolbar(navigation: View, title: String): ReverbTitledTopBarLayout =
-        ReverbTitledTopBarLayout(context, density.density, scheme, navigation, toolbarTitle(title),
+    fun centeredToolbar(navigation: View, title: String): NativeApplicationTitledTopBarLayout =
+        NativeApplicationTitledTopBarLayout(context, density.density, scheme, navigation, toolbarTitle(title),
             Space(context), defaults.toolbars)
 
     fun iconAction(

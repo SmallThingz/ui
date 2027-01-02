@@ -3,6 +3,7 @@ package smallthingz.ui.reverb
 import android.content.Context
 import androidx.annotation.MainThread
 import smallthingz.ui.common.ControlTheme
+import smallthingz.ui.common.NativeApplicationDesign
 import smallthingz.ui.components.NativeDarkSurfacePreset
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.graphics.NoiseDrawable
@@ -18,35 +19,18 @@ object ReverbDesign {
     /** Fixed brand/launcher ring, independent of a window's forced light or dark theme. */
     val headerIconOutline get() = NativeDarkSurfacePreset.Amoled
 
-    val appearance: NativeUiAppearance = NativeUiAppearance.Default.copy(
-        toolbars = NativeUiAppearance.Default.toolbars.copy(compactHeightDp = 58f),
-    )
+    val appearance: NativeUiAppearance get() = NativeApplicationDesign.appearance
 
-    /** Shared top and bottom modal fill. Keep text, status and action roles unchanged. */
-    fun modalSurface(palette: ReverbPalette): Int = appearance.modals.sheet.surfaceColor(palette)
-
-    internal fun modalLinkSurface(palette: ReverbPalette): Int = appearance.modals.floating.link.fill(palette)
-
-    fun windowBackdrop(palette: ReverbPalette): NoiseDrawable =
-        appearance.backdrops.windowBackground(palette)
-
-    fun bindWindowBackdrop(backdrop: NoiseDrawable, palette: ReverbPalette) {
-        appearance.backdrops.bindWindowBackground(backdrop, palette)
-    }
-
-    fun statusBarProtection(context: Context) = appearance.modals.statusBar.let { style ->
-        style.create(appearance.resolveColorScheme(context, darkTheme = !style.darkIcons))
-    }
-
-    /** Resolve contrasting colors from this appearance, retaining any explicit window grain policy. */
+    fun modalSurface(palette: ReverbPalette): Int = NativeApplicationDesign.modalSurface(palette)
+    internal fun modalLinkSurface(palette: ReverbPalette): Int = NativeApplicationDesign.modalLinkSurface(palette)
+    fun windowBackdrop(palette: ReverbPalette): NoiseDrawable = NativeApplicationDesign.windowBackdrop(palette)
+    fun bindWindowBackdrop(backdrop: NoiseDrawable, palette: ReverbPalette) =
+        NativeApplicationDesign.bindWindowBackdrop(backdrop, palette)
+    fun statusBarProtection(context: Context) = NativeApplicationDesign.statusBarProtection(context)
     fun statusBarProtection(context: Context, theme: ReverbTheme) =
-        statusBarAppearance(context, theme).createProtection()
-
+        NativeApplicationDesign.statusBarProtection(context, theme.controls)
     internal fun statusBarAppearance(context: Context, theme: ReverbTheme) =
-        theme.appearance.modals.statusBar.let { style ->
-            val palette = theme.appearance.resolveColorScheme(context, darkTheme = !style.darkIcons)
-            style.resolve(palette, theme.palette.surfacePreset ?: palette.surfacePreset)
-        }
+        NativeApplicationDesign.statusBarAppearance(context, theme.controls)
 
     fun theme(context: Context, dark: Boolean): ReverbTheme = windowTheme(
         Density(context), createFontFamilyResolver(context), appearance.resolveColorScheme(context, dark),
@@ -72,12 +56,11 @@ class ReverbTheme internal constructor(
 
     @MainThread
     fun paragraph(context: Context, text: String, role: NativeTypographyRole): ParagraphView =
-        ParagraphView(context, appearance.typography[role], density, fontResolver, palette.ink).also { it.setText(text) }
+        controls.paragraph(context, text, role)
 
     @MainThread
     fun bindParagraph(view: ParagraphView, role: NativeTypographyRole) {
-        view.setTypography(appearance.typography[role], density, fontResolver)
-        view.animateTextColor(palette.ink)
+        controls.bindParagraph(view, role)
     }
 }
 
@@ -90,10 +73,4 @@ fun createReverbParagraph(
     density: Density,
     fontResolver: FontFamily.Resolver,
     color: Int,
-): ParagraphView = ParagraphView(
-    context = context,
-    initialStyle = ReverbDesign.appearance.typography[role],
-    initialDensity = density,
-    initialFontResolver = fontResolver,
-    initialTextColor = color,
-).also { it.setText(text) }
+): ParagraphView = NativeApplicationDesign.paragraph(context, text, role, density, fontResolver, color)

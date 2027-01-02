@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
 import android.annotation.SuppressLint
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
@@ -105,7 +107,7 @@ class ReverbTopBarIntegrationTest {
             val bar = ReverbSelectionTopBarLayout(context, back, title, group, endActions)
             val referenceBack = action(0, selection = false)
             val referenceEnd = action(2, selection = false)
-            val reference = ReverbTitledTopBarLayout(context, density, theme.palette,
+            val reference = NativeApplicationTitledTopBarLayout(context, density, theme.palette,
                 referenceBack, View(context), referenceEnd)
             fun bounds(owner: ViewGroup, child: View): Rect = Rect(0, 0, child.width, child.height).also {
                 owner.offsetDescendantRectToMyCoords(child, it)

@@ -28,13 +28,16 @@ import smallthingz.ui.input.NativeAndroidInteropHost
 import smallthingz.ui.input.NativeAndroidInteropRequests
 import smallthingz.ui.input.phase.NativeAndroidInteropNode
 import smallthingz.ui.reverb.*
+import smallthingz.ui.common.NativeApplicationAction
+import smallthingz.ui.common.NativeApplicationColumn
+import smallthingz.ui.common.NativeApplicationWidgets
 import smallthingz.ui.text.NativeTypographyRole
 import kotlin.math.roundToInt
 
 private fun View.px(n: Int) = (resources.displayMetrics.density * n).roundToInt()
 
 private class EditorRow(context: Context, theme: ReverbTheme, prompt: String) : LinearLayout(context) {
-    private val ui = ReverbApplicationWidgets(context, theme)
+    private val ui = NativeApplicationWidgets(context, theme.controls)
     private val colors = theme.palette
     private val fill = GradientDrawable().apply {
         cornerRadius = px(18).toFloat()
@@ -62,12 +65,12 @@ private class EditorRow(context: Context, theme: ReverbTheme, prompt: String) : 
     }
 }
 
-internal class Threads(host: Activity, theme: ReverbTheme, initial: Int) : ReverbColumn(host) {
+internal class Threads(host: Activity, theme: ReverbTheme, initial: Int) : NativeApplicationColumn(host) {
     var lanes = initial
         private set
 
     init {
-        val ui = ReverbApplicationWidgets(host, theme)
+        val ui = NativeApplicationWidgets(host, theme.controls)
         val choices = listOf("1", "2", "4", "8", "16").map { NativeChoice(it, it) }
         val threads = ui.settingsSegments { isShown && hasWindowFocus() }
         fun bind() = threads.bind(choices, lanes.toString(), theme.palette.settingsControls,
@@ -91,7 +94,7 @@ internal fun downloadUri(value: String, host: Activity): Uri? {
 }
 
 /** Route Android's native editor gestures through the sheet's scroll and drag arbitration. */
-private class SheetContent(context: Context) : ReverbColumn(context), NativeAndroidInteropHost {
+private class SheetContent(context: Context) : NativeApplicationColumn(context), NativeAndroidInteropHost {
     override val nativeInteropRequests = NativeAndroidInteropRequests()
     val input = NativeAndroidInteropNode(this, nativeInteropRequests)
 
@@ -154,7 +157,7 @@ internal class Composer(
     restored: Bundle?,
     private val onClose: () -> Unit,
 ) {
-    private val ui = ReverbApplicationWidgets(host, theme)
+    private val ui = NativeApplicationWidgets(host, theme.controls)
     private val colors = theme.palette
     private val scale = theme.density.density
     private val sheet = ui.informationalSheet(host.window.decorView, "New download", ::dismiss)
@@ -162,7 +165,7 @@ internal class Composer(
     private val footer = SheetContent(sheet.context)
     private val field = EditorRow(host, theme, "Link or magnet")
     private val address = field.editor
-    private val paste = ui.button("Paste", ReverbApplicationAction.ACCENT, ::pasteLink)
+    private val paste = ui.button("Paste", NativeApplicationAction.ACCENT, ::pasteLink)
     private val clear = ui.icon(ReverbIconDrawable(ReverbIcon.Close, scale, colors.ink), "Clear link") {
         address.setText("")
         address.requestFocus()

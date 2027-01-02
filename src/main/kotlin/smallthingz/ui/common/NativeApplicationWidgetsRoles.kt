@@ -1,10 +1,10 @@
-package smallthingz.ui.reverb
+package smallthingz.ui.common
 
 import smallthingz.ui.components.NativeButtonRecipes
 import smallthingz.ui.components.NativeGroupSurfaceRecipes
 
 /** Fixed roles, never caller-supplied recipe overrides. */
-enum class ReverbApplicationAction {
+enum class NativeApplicationAction {
     PRIMARY, SECONDARY, ACCENT, DESTRUCTIVE, DESTRUCTIVE_TEXT, TONAL,
     FOOTER_BACK, FOOTER_CONTINUE, RAISED_TEXT, ICON, LARGE_ICON;
 
@@ -23,7 +23,7 @@ enum class ReverbApplicationAction {
     }
 }
 
-enum class ReverbApplicationGroup {
+enum class NativeApplicationGroup {
     SETTINGS, CHOICES, WARNING, RECORDING;
 
     internal fun recipe(recipes: NativeGroupSurfaceRecipes) = when (this) {

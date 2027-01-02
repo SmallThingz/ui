@@ -26,6 +26,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
@@ -363,6 +364,22 @@ class NativeActionSheet internal constructor(
     }
 
     val contentView:View get()=surface
+
+    /**
+     * Exact full-window sibling host for a normal selected-value picker in this sheet.
+     * Retained body view hierarchies cannot supply a full-window overlay themselves.
+     * The caller still owns the selected-value picker and must close it with its content lifetime,
+     * and use this method to recheck the same host during picker delivery.
+     * Sensitive consent sheets do not expose this alternate input route.
+     */
+    fun selectionOverlayHost(): FrameLayout? {
+        if (!isShowing || !acceptsContentActions || sensitiveInput || !hasCurrentWindowFocus ||
+            !state.visible || state.targetValue != NativeSheetValue.EXPANDED) return null
+        val host = window?.findViewById<FrameLayout>(android.R.id.content) ?: return null
+        return host.takeIf { root.parent === it && it.isAttachedToWindow &&
+            root.windowToken != null && root.windowToken == it.windowToken }
+    }
+
     val hasCurrentWindowFocus get()=root.isAttachedToWindow&&root.hasWindowFocus()
     val canAcceptSensitiveAction get()=!disposed&&!ownerDelivered&&hasCurrentWindowFocus&&
         !sensitiveDismissalRequested&&state.visible&&state.targetValue==NativeSheetValue.EXPANDED

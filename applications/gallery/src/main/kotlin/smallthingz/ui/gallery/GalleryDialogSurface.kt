@@ -19,7 +19,6 @@ import smallthingz.ui.components.acceptsNativeInput
 import smallthingz.ui.components.modalEdgeWidthDp
 import smallthingz.ui.components.nativeTextStyle
 import kotlin.math.min
-import smallthingz.ui.reverb.ReverbDesign
 
 /** Width includes dialog padding; both policies retain the host's available-width cap. */
 enum class GalleryDialogWidthPolicy {
@@ -50,13 +49,13 @@ class GalleryDialogSurface(context: Context, dark: Boolean) : FrameLayout(contex
     val paintedTextSurface: Long get() = checkNotNull(paintOwner).paintedTextSurface
 
     init {
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, dark)
+        val palette = GalleryDesign.appearance.resolveColorScheme(context, dark)
         paintOwner = DialogPaint(this, palette)
         setWillNotDraw(false)
     }
 
     fun bindTheme(dark: Boolean) {
-        val palette = ReverbDesign.appearance.resolveColorScheme(context, dark)
+        val palette = GalleryDesign.appearance.resolveColorScheme(context, dark)
         checkNotNull(paintOwner).bind(palette)
     }
 
@@ -98,7 +97,7 @@ class GalleryDialogSurface(context: Context, dark: Boolean) : FrameLayout(contex
         private val host: View,
         private var palette: NativeColorScheme,
     ) {
-        private val backdrops = ReverbDesign.appearance.backdrops
+        private val backdrops = GalleryDesign.appearance.backdrops
         private val fill = backdrops.windowBackground(palette)
         private val border = NativeSurfaceBorderDrawable()
         private val corners = FloatArray(8)
@@ -183,8 +182,8 @@ class GalleryDialogSurface(context: Context, dark: Boolean) : FrameLayout(contex
     }
 
     companion object {
-        private val modals = ReverbDesign.appearance.modals
-        val titleStyle = ReverbDesign.appearance.typography.nativeTextStyle(modals.floating.headlineRole)
+        private val modals = GalleryDesign.appearance.modals
+        val titleStyle = GalleryDesign.appearance.typography.nativeTextStyle(modals.floating.headlineRole)
         val horizontalPaddingDp: Int = modals.sheet.horizontalPaddingDp.toInt()
         val verticalPaddingDp: Int = modals.sheet.bottomPaddingDp.toInt()
         val bodyGapDp: Int = modals.floating.headingGapDp.toInt()

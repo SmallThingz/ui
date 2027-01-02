@@ -35,7 +35,7 @@ if (selectedApplicationRoots) {
     // Some selected application adapters use the existing reference appearance
     // API. Resolve those declared source dependencies exactly once. Explicit
     // requests such as gallery,reverb remain the same selected source set.
-    def adapterDependencies = [control: ['reverb'], gallery: ['reverb'], mydl: ['reverb'], vow: ['reverb'], zfm: ['reverb']]
+    def adapterDependencies = [control: ['reverb'], mydl: ['reverb'], vow: ['reverb'], zfm: ['reverb']]
     def closure = new LinkedHashSet<String>(names)
     def pending = new ArrayDeque<String>(names)
     while (!pending.isEmpty()) {
@@ -81,6 +81,19 @@ android {
         }
     }
     buildFeatures { resValues = true }
+    // Only the explicit zero-adapter neutral test lane excludes application-owned tests.
+    // Normal all-adapter tests keep the genuine complete suite and include these neutral tests.
+    def neutralCoreTests = providers.gradleProperty('uiNeutralCoreTests').orElse('false').get() == 'true'
+    if (neutralCoreTests && (!selectedApplicationRoots || applicationRoots || requestedApplicationRoots))
+        throw new GradleException('uiNeutralCoreTests requires the zero-adapter neutral selection')
+    if (neutralCoreTests) {
+        sourceSets.test.java.setSrcDirs([])
+        sourceSets.test.kotlin.setSrcDirs(['src/neutral-test/kotlin'])
+        sourceSets.test.res.setSrcDirs([])
+        sourceSets.test.assets.setSrcDirs([])
+    } else if (!selectedApplicationRoots) {
+        sourceSets.test.kotlin.srcDir('src/neutral-test/kotlin')
+    }
     testOptions {
         unitTests.includeAndroidResources = true
         unitTests.all {
@@ -93,7 +106,7 @@ android {
 // Fail in configuration, but after completing the Android DSL so AGP does not
 // add a misleading missing-compileSdk diagnostic to a valid selection error.
 if (applicationRootError != null) throw new GradleException(applicationRootError)
-if (selectedApplicationRoots) {
+if (selectedApplicationRoots && providers.gradleProperty('uiNeutralCoreTests').orElse('false').get() != 'true') {
     // Core tests intentionally exercise several application reference surfaces. Do not
     // silently drop those tests, or let an opt-in consumer pay for a doomed test compile.
     def selectedTestMessage = 'Shared UI tests require -PuiApplications=all; run the consumer app test task explicitly for a selected build.'
@@ -112,6 +125,12 @@ if (selectedApplicationRoots) {
     // Also refuse indirect or abbreviated task admission at the first shared test task.
     tasks.configureEach {
         if (isSharedTestTask(name)) doFirst { throw new GradleException(selectedTestMessage) }
+    }
+}
+if (providers.gradleProperty('uiNeutralCoreTests').orElse('false').get() == 'true') {
+    tasks.configureEach {
+        if (name.startsWith('connected') || name.contains('AndroidTest'))
+            doFirst { throw new GradleException('uiNeutralCoreTests is a neutral local unit-test lane only') }
     }
 }
 dependencies {
@@ -206,11 +225,11 @@ androidComponents {
     }
 }
 
-tasks.register('verifyReverbBrandPlate', Exec) {
+tasks.register('verifyNativeLauncherPlate', Exec) {
     group = 'verification'
-    description = 'Verify the packaged Reverb mark plate against the shared foreground sources'
+    description = 'Verify the packaged shared launcher plate against the shared foreground sources'
     workingDir projectDir
-    def exporter = file('applications/reverb/scripts/generate_reverb_brand_plate.py')
+    def exporter = file('scripts/generate_native_launcher_plate.py')
     commandLine 'python3', '-B', exporter.absolutePath, '--check'
     inputs.file(exporter)
     inputs.files(fileTree('src/main/kotlin/smallthingz/ui') {
@@ -220,13 +239,10 @@ tasks.register('verifyReverbBrandPlate', Exec) {
             'graphics/ProceduralNoise.kt'
     })
     inputs.files(fileTree('src/main/res') {
-        include 'values*/reverb_brand_surface.xml', 'drawable*/reverb_brand_*'
+        include 'values*/native_launcher_surface.xml', 'drawable*/native_launcher_*'
     })
 }
-// Brand verification belongs to the resolved adapter source closure.
-// Explicit all/dependent selections retain the ordinary preBuild dependency.
-if (applicationRoots.any { it.name == 'reverb' }) {
-    tasks.named('preBuild').configure {
-        dependsOn tasks.named('verifyReverbBrandPlate')
-    }
+// The extracted plate is common to every selected application graph.
+tasks.named('preBuild').configure {
+    dependsOn tasks.named('verifyNativeLauncherPlate')
 }

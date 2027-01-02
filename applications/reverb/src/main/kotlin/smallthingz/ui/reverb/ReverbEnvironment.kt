@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.annotation.ColorInt
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
-import java.util.function.LongSupplier
+import smallthingz.ui.common.NativeApplicationEnvironment
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeSettingsVisualEnvironment
 import smallthingz.ui.components.NativeUiAppearance
@@ -28,11 +28,15 @@ class ReverbEnvironment private constructor(
     constructor(textDensity: Density, sharedFontResolver: FontFamily.Resolver, palette: ReverbPalette) :
         this(ReverbDesign.windowTheme(textDensity, sharedFontResolver, palette), false)
 
-    override val appearance get() = theme.appearance
-    override val textDensity get() = theme.density
-    override val sharedFontResolver get() = theme.fontResolver
-    override val palette get() = theme.palette
-    val audioBlobStyle = appearance.audioBlob.resolve(palette, appearance.typography)
+    private val neutral = NativeApplicationEnvironment(theme.controls).let {
+        if (settingsTextContrast) it.forSettings() else it
+    }
+
+    override val appearance get() = neutral.appearance
+    override val textDensity get() = neutral.textDensity
+    override val sharedFontResolver get() = neutral.sharedFontResolver
+    override val palette get() = neutral.palette
+    val audioBlobStyle get() = neutral.audioBlobStyle
 
     fun forSettings(): ReverbEnvironment = if (settingsTextContrast) this else ReverbEnvironment(theme, true)
 
@@ -41,26 +45,11 @@ class ReverbEnvironment private constructor(
 
     @MainThread
     override fun paragraph(context: Context, text: String, role: ReverbTextRole, @ColorInt textColor: Int): ParagraphView =
-        ParagraphView(context, initialStyle = appearance.typography[role], initialDensity = textDensity,
-            initialFontResolver = sharedFontResolver, initialTextColor = textColor).also {
-            it.setText(text)
-            bindTextContrast(it, textColor)
-        }
+        neutral.paragraph(context, text, role, textColor)
 
     @MainThread
-    override fun bindParagraphStyle(view: ParagraphView, role: ReverbTextRole, @ColorInt textColor: Int) {
-        view.setTypography(appearance.typography[role], textDensity, sharedFontResolver)
-        bindTextContrast(view, textColor)
-        view.animateTextColor(textColor)
-    }
-
-    private fun bindTextContrast(view: ParagraphView, color: Int) {
-        if (!settingsTextContrast || (color != palette.onSurface && color != palette.onSurfaceVariant)) {
-            view.paintedTextSurface = null
-        } else if (view.paintedTextSurface == null) {
-            view.paintedTextSurface = LongSupplier { ReverbTextSurface.sample(view) }
-        }
-    }
+    override fun bindParagraphStyle(view: ParagraphView, role: ReverbTextRole, @ColorInt textColor: Int) =
+        neutral.bindParagraphStyle(view, role, textColor)
 
     companion object {
         /** Configurable primitive tests use deliberately contrasting recipes to verify binding. */

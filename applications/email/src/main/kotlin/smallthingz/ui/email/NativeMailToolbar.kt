@@ -68,7 +68,7 @@ class NativeMailToolbar @JvmOverloads constructor(
     private var lifecycle: Lifecycle? = null
     private var closed = false
     private var queued = false
-    private var ui = context.reverbUiEnvironment()
+    private var ui = context.mailUiEnvironment()
     private var customTitle: CharSequence? = null
     private var customSubtitle: CharSequence? = null
     private var hasCustomHeading = false
@@ -628,7 +628,7 @@ class NativeMailToolbar @JvmOverloads constructor(
 
     fun rebindEnvironment() {
         if (closed || content == null) return
-        ui = context.reverbUiEnvironment()
+        ui = context.mailUiEnvironment()
         content?.minimumHeight = (toolbarStyle().centeredHeightDp * ui.textDensity.density).roundToInt()
         content?.setPaddingRelative((4 * ui.textDensity.density).roundToInt(), 0,
             (4 * ui.textDensity.density).roundToInt(), 0)

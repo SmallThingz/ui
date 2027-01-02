@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationColumn
+
 import android.content.Context
 import smallthingz.ui.dsl.child
 import android.graphics.Color
@@ -223,36 +225,9 @@ class ReverbControlScreenFrame(
     }
 }
 
-open class ReverbColumn(context: Context) : LinearLayout(context) {
-    init { orientation = VERTICAL }
-}
-
-open class ReverbContentHost(context: Context) : FrameLayout(context) {
-    fun addHeader(header: View) = addView(header, LayoutParams(-1, -2))
-}
-
-class ReverbFormScroll(context: Context) : ScrollView(context) {
-    val body = ReverbColumn(context)
-    fun labeled(label: android.widget.TextView, field: View): View = ReverbColumn(context).apply {
-        field.id = View.generateViewId()
-        label.labelFor = field.id
-        addView(label)
-        addView(field)
-    }
-    fun withReadout(label: View, field: View): View = ReverbColumn(context).apply {
-        addView(label)
-        addView(field)
-    }
-    init { addView(body) }
-    init {
-        filterTouchesWhenObscured = true
-        isSaveFromParentEnabled = false
-        isVerticalScrollBarEnabled = false
-    }
-}
 
 class ReverbConnectionBody(context: Context, private val inputAllowed: () -> Boolean, vararg forms: View) :
-    ReverbColumn(context), smallthingz.ui.components.NativeInputGate, ReverbTextSurfaceScope {
+    NativeApplicationColumn(context), smallthingz.ui.components.NativeInputGate, ReverbTextSurfaceScope {
     override val acceptsNativeInput get() = inputAllowed()
     init { forms.forEach { child(it) } }
 }

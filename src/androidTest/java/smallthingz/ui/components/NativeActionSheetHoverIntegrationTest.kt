@@ -30,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.common.ControlTheme
 import smallthingz.ui.geometry.Offset
 import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.text.view.NativeActionDescriptionView
@@ -90,6 +91,72 @@ class NativeActionSheetHoverIntegrationTest {
                 checkNotNull(result).getOrThrow()
             }
         }
+    }
+
+    @Test fun normalValuePickerIsOwnedByTheRealSheetWindowAndBackRestoresOnlyThatSheet() = withSheet { fixture ->
+        lateinit var host: FrameLayout
+        lateinit var picker: NativeAnchoredDropdown
+        var cleanupPicker: NativeAnchoredDropdown? = null
+        var terminal = 0
+        val selected = arrayListOf<Int>()
+        var originalImportance = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        fun await(check: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 4000L
+            do {
+                var done = false
+                main { done = check() }
+                if (done) return
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                Thread.yield()
+            } while (SystemClock.uptimeMillis() < deadline)
+            error("Owned sheet selection did not reach the expected state")
+        }
+        fun open() {
+            main {
+                host = requireNotNull(fixture.sheet.selectionOverlayHost())
+                assertTrue(fixture.root.parent === host)
+                assertTrue(fixture.button.windowToken == host.windowToken)
+                originalImportance = fixture.root.importantForAccessibility
+                assertTrue(fixture.button.requestFocus() || fixture.button.isFocused)
+                val theme = ControlTheme.resolve(fixture.button.context, false)
+                picker = NativeAnchoredDropdown.forChoiceAnchor(fixture.button.context, host, theme).also { cleanupPicker = it }
+                assertTrue(picker.openExplicitChoices(fixture.button,
+                    NativeDropdownContent("Choose size", 1, listOf(0, 1, 2), Int::toString),
+                    NativeDropdownChoicePresentation<Int>(),
+                    canUse = { fixture.sheet.selectionOverlayHost() === host },
+                    onTerminal = { terminal++ }, onSelected = { selected += it }))
+                assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                    fixture.root.importantForAccessibility)
+                assertTrue(host.childCount == 2)
+            }
+            await { picker.isShowing && host.getChildAt(1).width == host.width }
+        }
+        try {
+            open()
+            main {
+                assertTrue(fixture.sheet.hasCurrentWindowFocus)
+                val wheel = host.getChildAt(1)
+                wheel.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+                wheel.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN))
+                assertTrue(selected.isEmpty())
+                fixture.sheet.onBackPressedDispatcher.onBackPressed()
+            }
+            await { !picker.isShowing && host.childCount == 1 && terminal == 1 }
+            main {
+                assertTrue(fixture.sheet.isShowing)
+                assertEquals(1L, fixture.dismissed.count)
+                assertTrue(selected.isEmpty())
+                assertEquals(originalImportance, fixture.root.importantForAccessibility)
+                assertTrue(fixture.button.isFocused)
+            }
+            open()
+            main { fixture.sheet.dismiss() }
+            await { !picker.isShowing && terminal == 2 }
+            main {
+                assertNull(fixture.sheet.selectionOverlayHost())
+                assertTrue(selected.isEmpty())
+            }
+        } finally { main { cleanupPicker?.close() } }
     }
 
     @Test fun sheetRootKeepsTheScrimOutOfForegroundHoverDuringMotionAndReflow() = withSheet { fixture ->

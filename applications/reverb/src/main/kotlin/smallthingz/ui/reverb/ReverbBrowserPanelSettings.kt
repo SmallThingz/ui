@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -384,7 +386,7 @@ open class ReverbBrowserAppsPane(context: Context, private val appTheme: ReverbT
     }
     fun addAppGroup(label: String?, rows: List<ReverbBrowserPanelSettingRow>) {
         if (rows.isEmpty()) return
-        val widgets = ReverbApplicationWidgets(context, appTheme)
+        val widgets = NativeApplicationWidgets(context, appTheme.controls)
         if (label != null) content.addView(widgets.sectionLabel(label))
         val group = widgets.settingsGroup()
         rows.forEachIndexed { index, row ->

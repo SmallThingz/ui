@@ -14,7 +14,7 @@ import android.widget.Space
 import smallthingz.ui.components.NativeApplicationGridSizing
 import smallthingz.ui.components.NativeScreenSpacing
 import smallthingz.ui.components.NativeToolbarActionTone
-import smallthingz.ui.reverb.ReverbTitledTopBarLayout
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
 import smallthingz.ui.reverb.ReverbScaffold
 import smallthingz.ui.reverb.ReverbToolbarActionView
 import kotlin.math.roundToInt
@@ -28,7 +28,7 @@ class ZfmHomeLayout(
     settingsLabel: String,
     onSettings: () -> Unit,
     private val settingsHost: FrameLayout = FrameLayout(context),
-    val header: ReverbTitledTopBarLayout = ReverbTitledTopBarLayout(context,
+    val header: NativeApplicationTitledTopBarLayout = NativeApplicationTitledTopBarLayout(context,
         theme.density.density, theme.colors, Space(context), identity, settingsHost).apply {
         contentClipView.measureCompactActionsNaturally = true
     },

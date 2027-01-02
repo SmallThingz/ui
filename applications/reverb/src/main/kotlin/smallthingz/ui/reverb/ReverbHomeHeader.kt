@@ -1,5 +1,10 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+import smallthingz.ui.common.NativeApplicationToolbarContentActionView
+
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.content.Context
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
@@ -22,7 +27,7 @@ open class ReverbHomeHeader(
     private val onIntegrations: (accessibilityFocused: Boolean) -> Unit,
     onSettings: () -> Unit,
 ) : FrameLayout(context) {
-    private val widgets = ReverbApplicationWidgets(context, theme)
+    private val widgets = NativeApplicationWidgets(context, theme.controls)
     private val bar = ReverbTopBar(context, theme)
     private val identity = ReverbProductIdentity.Launcher(launcher, circularOutline = true)
     private val badge = ReverbTopBarCenterContent.Product(identity, aboutLabel, onAbout)
@@ -55,7 +60,7 @@ open class ReverbHomeHeader(
 
     fun openAbout(): Boolean {
         if (about != null) return true
-        val anchor = bar.descendants.filterIsInstance<ReverbToolbarContentActionView>().singleOrNull() ?: return false
+        val anchor = bar.descendants.filterIsInstance<NativeApplicationToolbarContentActionView>().singleOrNull() ?: return false
         if (!anchor.isShown || !anchor.hasWindowFocus()) return false
         returnAboutFocus = null
         val accessibilityFocused = anchor.isAccessibilityFocused
@@ -134,6 +139,6 @@ open class ReverbHomeHeader(
 
 fun ReverbTheme.sectionHeader(context: Context, label: String, back: View): View {
     val title = paragraph(context, label, appearance.toolbars.centeredTitleRole).apply { isAccessibilityHeading = true }
-    return ReverbTitledTopBarLayout(context, density.density, palette, back, title,
+    return NativeApplicationTitledTopBarLayout(context, density.density, palette, back, title,
         View(context).apply { visibility = View.INVISIBLE })
 }

@@ -7,7 +7,7 @@ import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import smallthingz.ui.components.NativeTopBarAction
 import smallthingz.ui.components.compactToolbarActionTop
-import smallthingz.ui.reverb.ReverbTopBarLayout
+import smallthingz.ui.common.NativeApplicationTopBarLayout
 import smallthingz.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
 
@@ -29,7 +29,7 @@ class InjectPluginDetailToolbar(
     navigation: View,
     private val toggle: View,
     private val status: View,
-) : ReverbTopBarLayout(context, theme.density.density, theme.palette) {
+) : NativeApplicationTopBarLayout(context, theme.density.density, theme.palette) {
     private val density = theme.density.density
     private val style = InjectPluginToolbarRecipe.toolbar
     private val target = dp(maxOf(style.action.sizeDp, style.action.minimumTargetDp))

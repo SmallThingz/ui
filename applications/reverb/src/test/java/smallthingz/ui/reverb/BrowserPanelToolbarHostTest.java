@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb;
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout;
+
 import static org.junit.Assert.*;
 
 import android.app.Activity;
@@ -106,7 +108,7 @@ public class BrowserPanelToolbarHostTest {
                                 withoutActions.recycle(); withoutGlyphs.recycle();
                                 for (ReverbBrowserPanelToolbarAction action : actions) action.setIconPainter(null);
                             }
-                            ReverbTitledTopBarLayout toolbar = (ReverbTitledTopBarLayout) panel.getChildAt(0);
+                            NativeApplicationTitledTopBarLayout toolbar = (NativeApplicationTitledTopBarLayout) panel.getChildAt(0);
                             Rect titleBounds = relative(root, toolbar.getContentClipView().getTitleView());
                             if (settings && toolbar.getContentClipView().getActionView().getWidth() != 96)
                                 geometryFailures.add(tag + ":paired-action-slot=" + toolbar.getContentClipView().getActionView().getWidth());

@@ -21,7 +21,7 @@ class NativeDefaultBackdropTest {
         for (dark in listOf(false, true)) {
             val night = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             val context = target.createConfigurationContext(Configuration().apply { uiMode = night })
-            val host = ContextThemeWrapper(context, R.style.ReverbHostTheme)
+            val host = ContextThemeWrapper(context, R.style.NativeApplicationHostTheme)
             val attributes = host.obtainStyledAttributes(intArrayOf(android.R.attr.windowBackground))
             val windowColor = try {
                 (attributes.getDrawable(0) as ColorDrawable).color

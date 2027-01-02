@@ -1,5 +1,9 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationToolbarContentActionView
+
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.app.Activity
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
@@ -31,7 +35,7 @@ class ReverbCompactProductHeaderTest {
             override fun getApplicationInfo(): ApplicationInfo = info
         }
         private val theme = ReverbDesign.theme(context, dark = true)
-        private val widgets = ReverbApplicationWidgets(context, theme)
+        private val widgets = NativeApplicationWidgets(context, theme.controls)
         val events = mutableListOf<String>()
         private fun icon(label: String, glyph: ReverbIcon) = widgets.icon(
             ReverbIconDrawable(glyph, theme.density.density, theme.palette.muted), label,
@@ -47,7 +51,7 @@ class ReverbCompactProductHeaderTest {
             val launcher = ReverbProductIdentity.Launcher(android.R.drawable.sym_def_app_icon, circularOutline = true)
             bind(theme, center = ReverbTopBarCenterContent.Product(launcher, "About") { events.add("About") })
         }
-        val badge = bar.descendants.filterIsInstance<ReverbToolbarContentActionView>().single()
+        val badge = bar.descendants.filterIsInstance<NativeApplicationToolbarContentActionView>().single()
         private val header = theme.compactProductHeader(bar, navigation, group)
         private val host = FrameLayout(context).apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL

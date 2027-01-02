@@ -6,7 +6,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import smallthingz.ui.components.NativeSurface
 import smallthingz.ui.reverb.ReverbScaffold
-import smallthingz.ui.reverb.ReverbTitledTopBarLayout
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
 import kotlin.math.roundToInt
 
 /** Retained common chrome; the owner retains its list, selection and Search body. */
@@ -16,7 +16,7 @@ class ZfmCollectionLayout(
     title: View,
     back: View,
     primaryActions: View,
-    val header: ReverbTitledTopBarLayout = ReverbTitledTopBarLayout(
+    val header: NativeApplicationTitledTopBarLayout = NativeApplicationTitledTopBarLayout(
         context, theme.density.density, theme.colors, back, title, primaryActions),
 ) : ReverbScaffold(context, FrameLayout(context), theme.colors) {
     private var lastTheme = theme

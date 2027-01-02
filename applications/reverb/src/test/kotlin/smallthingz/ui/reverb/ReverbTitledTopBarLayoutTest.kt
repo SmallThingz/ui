@@ -1,5 +1,7 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -160,7 +162,7 @@ class ReverbTitledTopBarLayoutTest {
             val back = action("Back")
             val done = action("Done")
             val title = theme.paragraph(context, "Settings", style.centeredTitleRole)
-            val bar = ReverbTitledTopBarLayout(context, density, theme.palette, back, title, done)
+            val bar = NativeApplicationTitledTopBarLayout(context, density, theme.palette, back, title, done)
             root.addView(bar)
             fun place(view: View, width: Int) {
                 view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -204,7 +206,7 @@ class ReverbTitledTopBarLayoutTest {
             val explicit = theme.paragraph(context, "Settings\nPermissions", style.centeredTitleRole).apply {
                 setTextLayout(maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            val explicitBar = ReverbTitledTopBarLayout(context, density, theme.palette,
+            val explicitBar = NativeApplicationTitledTopBarLayout(context, density, theme.palette,
                 View(context), explicit, View(context))
             place(explicitBar, 1152)
             assertEquals("Preserve a caller's explicit text policy", 2, checkNotNull(explicit.currentParagraph).lineCount)

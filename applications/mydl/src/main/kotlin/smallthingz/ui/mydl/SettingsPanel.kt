@@ -10,6 +10,8 @@ import smallthingz.ui.components.NativeDialogEdge
 import smallthingz.ui.components.NativeFloatingDialog
 import smallthingz.ui.components.NativeFloatingDialogContent
 import smallthingz.ui.reverb.*
+import smallthingz.ui.common.NativeApplicationColumn
+import smallthingz.ui.common.NativeApplicationWidgets
 import kotlin.math.roundToInt
 
 data class DownloadDefaults(val lanes: Int = 4, val ask: Boolean = false, val extract: Boolean = false)
@@ -39,7 +41,7 @@ internal class SettingsPanel(
 ) {
     private val scale = theme.density.density
     private fun dp(n: Int) = (scale * n).roundToInt()
-    private val ui = ReverbApplicationWidgets(host, theme)
+    private val ui = NativeApplicationWidgets(host, theme.controls)
     private var mode = initial.appearance
     private var prioritize = initial.activeFirst
     private val options = Threads(host, theme, initial.defaults.lanes)
@@ -47,12 +49,12 @@ internal class SettingsPanel(
     private var extract = initial.defaults.extract
     private var accepted = false
     private val dialog = NativeFloatingDialog(anchor, scale, ::dismiss, NativeDialogEdge.TOP) { context, _, close ->
-        val body = ReverbColumn(context)
+        val body = NativeApplicationColumn(context)
         val header = ReverbSettingsTopBar(context, theme, body)
         header.bind(theme, "Settings", ReverbHeaderAction("Back", close), null,
             ReverbHeaderAction("Apply settings", { accepted = true; close() }))
         body.addView(header, LayoutParams(-1, -2))
-        val content = ReverbColumn(context).apply { setPaddingRelative(dp(20), dp(16), dp(20), dp(12)) }
+        val content = NativeApplicationColumn(context).apply { setPaddingRelative(dp(20), dp(16), dp(20), dp(12)) }
         body.addView(content, LayoutParams(-1, -2))
         val appearance = ui.settingsSegments { body.isShown && body.hasWindowFocus() }
         val choices = listOf("System", "Light", "Dark").map { NativeChoice(it, it) }

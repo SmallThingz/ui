@@ -1,5 +1,10 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationColumn
+import smallthingz.ui.common.NativeApplicationTitledTopBarLayout
+
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.content.Context
 import android.view.View
 import androidx.annotation.DrawableRes
@@ -26,11 +31,11 @@ class ReverbControlAccessSettings<K : Any>(
     onBack: () -> Unit,
     onOpen: (K) -> Unit,
 ) {
-    private val widgets = ReverbApplicationWidgets(context, theme)
+    private val widgets = NativeApplicationWidgets(context, theme.controls)
     private val pageTitles = pages.associate { it.key to it.title }
     val headers: Map<K, View>
     val links: Map<K, ReverbBrowserPanelSettingRow>
-    val overview = ReverbColumn(context)
+    val overview = NativeApplicationColumn(context)
 
     init {
         require(pageTitles.size == pages.size)
@@ -41,7 +46,7 @@ class ReverbControlAccessSettings<K : Any>(
                 isAccessibilityHeading = true
             }
             val back = widgets.toolbarIcon(requireNotNull(context.getDrawable(backIcon)), page.backLabel, onBack)
-            headerViews[page.key] = ReverbTitledTopBarLayout(context, theme.density.density, theme.palette,
+            headerViews[page.key] = NativeApplicationTitledTopBarLayout(context, theme.density.density, theme.palette,
                 back, title, View(context).apply { visibility = View.INVISIBLE })
             if (page.showInOverview) {
                 linkRows[page.key] = ReverbBrowserPanelSettingRow(context, theme,
@@ -68,5 +73,5 @@ class ReverbControlAccessSettings<K : Any>(
     fun apps(key: K, localApps: View, permissions: View): View = page(key, listOf(localApps, permissions))
 
     /** Sync's independent retained content is supplied lazily by the host. */
-    fun sync(key: K) = ReverbColumn(context).apply { accessibilityPaneTitle = pageTitles.getValue(key) }
+    fun sync(key: K) = NativeApplicationColumn(context).apply { accessibilityPaneTitle = pageTitles.getValue(key) }
 }

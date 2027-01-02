@@ -181,6 +181,17 @@ class NativeAnchoredDropdown private constructor(
         openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.COMMIT,
             presentation, onTerminal, onSelected, showSelectionMark)
 
+    /**
+     * Full-window scrolling value picker with explicit acceptance. Back/outside dismissal
+     * never commits a browsed value. The owner supplies a cheap, side-effect-free lifetime
+     * predicate and also closes this retained picker when its screen is retired.
+     */
+    fun <T> openExplicitChoices(anchor: View, content: NativeDropdownContent<T>,
+        presentation: NativeDropdownChoicePresentation<T>, showSelectionMark: Boolean = true,
+        canUse: () -> Boolean, onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
+        openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.CANCEL,
+            presentation, onTerminal, onSelected, showSelectionMark, canUse = canUse)
+
     /** Commands require activation. Browsing followed by Back or an outside tap never runs one. */
     internal fun <T> openActionChoices(anchor: View, content: NativeDropdownContent<T>,
         presentation: NativeDropdownChoicePresentation<T>, showSelectionMark: Boolean, compact: Boolean,
@@ -194,16 +205,17 @@ class NativeAnchoredDropdown private constructor(
     private fun <T> openSession(anchor: View, content: NativeDropdownContent<T>, selectionPolicy: DropdownSelectionPolicy,
         choiceRows: Boolean, dismissPolicy: DropdownDismissPolicy, presentation: NativeDropdownChoicePresentation<T>?,
         onTerminal: () -> Unit, onSelected: (T) -> Unit, showSelectionMark: Boolean = true,
-        compact: Boolean = false): Boolean {
+        compact: Boolean = false, canUse: () -> Boolean = { true }): Boolean {
         close()
         // A terminal callback can synchronously establish a newer session.
-        if (sessionIdentity != null || !anchor.isAttachedToWindow || !anchor.isShown || anchor.width <= 0 || anchor.height <= 0) return false
+        if (sessionIdentity != null || !canUse() || !anchor.isAttachedToWindow || !anchor.isShown ||
+            !anchor.isEnabled || !anchor.acceptsNativeInput() || anchor.width <= 0 || anchor.height <= 0) return false
         val options = content.options.toList()
         val selected = options.indexOf(content.selected)
         if (!content.canOpen(selectionPolicy) && presentation?.footer == null) return false
         require(options.distinct().size == options.size) { "Choice identities must be unique" }
         val session = Session(anchor, content.copy(options = options), selected, selectionPolicy, choiceRows,
-            dismissPolicy, presentation, showSelectionMark, compact, onSelected, onTerminal)
+            dismissPolicy, presentation, showSelectionMark, compact, onSelected, onTerminal, canUse)
         sessionIdentity = session
         dismissCurrent = session::dispose
         refreshCurrentOptions = if (presentation != null) session::refreshOptionContent else null
@@ -227,7 +239,7 @@ class NativeAnchoredDropdown private constructor(
         val selectionPolicy: DropdownSelectionPolicy, val choiceRows: Boolean,
         val dismissPolicy: DropdownDismissPolicy, val presentation: NativeDropdownChoicePresentation<T>?,
         val showSelectionMark: Boolean, val compact: Boolean, val select: (T) -> Unit,
-        val onTerminal: () -> Unit,
+        val onTerminal: () -> Unit, val canUse: () -> Boolean,
     ) {
         val origin = IntArray(2)
         val observed = IntArray(2)
@@ -418,7 +430,7 @@ class NativeAnchoredDropdown private constructor(
         private var geometryObserver: ViewTreeObserver? = null
         val geometryGuard = ViewTreeObserver.OnPreDrawListener {
             anchor.getLocationOnScreen(observed)
-            if (!root.isAttachedToWindow || !anchor.isEnabled || !anchor.acceptsNativeInput() ||
+            if (!canUse() || !root.isAttachedToWindow || !anchor.isEnabled || !anchor.acceptsNativeInput() ||
                 !anchor.isShown || !anchor.isAttachedToWindow || observed[0] != origin[0] || observed[1] != origin[1]
                 || anchor.width != anchorWidth || anchor.height != anchorHeight) dispose()
             if (!disposed) {
@@ -449,7 +461,7 @@ class NativeAnchoredDropdown private constructor(
                 if (disposed) return
                 optionLabels.add(content.optionLabel(option))
             }
-            if (disposed) return
+            if (disposed || !canUse()) { dispose(); return }
             root.layoutDirection = anchor.layoutDirection
             root.filterTouchesWhenObscured = anchor.filterTouchesWhenObscured
             root.configureNativeFocusParking()
@@ -602,7 +614,7 @@ class NativeAnchoredDropdown private constructor(
         }
 
         private fun liveInput(strictGeometry: Boolean = true): Boolean {
-            if (disposed || retiring || sessionIdentity !== this || !anchor.isAttachedToWindow || !anchor.isShown ||
+            if (disposed || retiring || sessionIdentity !== this || !canUse() || !anchor.isAttachedToWindow || !anchor.isShown ||
                 !anchor.isEnabled || !anchor.acceptsNativeInput() || !root.isAttachedToWindow ||
                 !root.hasWindowFocus() || root.parent !== overlayHost || root.windowToken != anchor.windowToken) return false
             if (!strictGeometry) return true // Pre-draw owns ongoing geometry/inset freshness.

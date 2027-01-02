@@ -13,7 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import smallthingz.ui.reverb.ReverbApplicationWidgets
+import smallthingz.ui.common.NativeApplicationWidgets
 import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.reverb.ReverbEnvironment
 import smallthingz.ui.unit.Density
@@ -26,7 +26,7 @@ class ReverbApplicationWidgetsIntegrationTest {
 
     @Test fun joinedFieldsKeepEditorIdentityEditableSelectionAndPasswordPolicy() = instrumentation.runOnMainSync {
         val context = instrumentation.targetContext
-        val widgets = ReverbApplicationWidgets(context, ReverbDesign.theme(context, false))
+        val widgets = NativeApplicationWidgets(context, ReverbDesign.theme(context, false).controls)
         val editor = widgets.input().apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             transformationMethod = PasswordTransformationMethod.getInstance()
@@ -55,7 +55,7 @@ class ReverbApplicationWidgetsIntegrationTest {
     @Test fun pairedActionsStackNarrowAndKeepLogicalOrderInRtlWithoutCallbacks() = instrumentation.runOnMainSync {
         val context = instrumentation.targetContext
         val theme = ReverbDesign.theme(context, false)
-        val widgets = ReverbApplicationWidgets(context, theme)
+        val widgets = NativeApplicationWidgets(context, theme.controls)
         var callbacks = 0
         val first = widgets.button("First action") { callbacks++ }
         val second = widgets.button("Second action") { callbacks++ }

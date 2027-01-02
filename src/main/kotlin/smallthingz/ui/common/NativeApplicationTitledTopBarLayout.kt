@@ -1,4 +1,4 @@
-package smallthingz.ui.reverb
+package smallthingz.ui.common
 
 import android.content.Context
 import android.os.Build
@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import smallthingz.ui.components.NativeCenteredTopBarLayout
+import smallthingz.ui.components.NativeTextSurface
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeToolbarBackground
 import smallthingz.ui.components.NativeToolbarStyle
@@ -13,7 +14,7 @@ import smallthingz.ui.components.NativeTopBarInsets
 import smallthingz.ui.text.view.ParagraphView
 
 /** A centered title between the same compact action slots used by the brand toolbar. */
-open class ReverbTitledTopBarLayout(
+open class NativeApplicationTitledTopBarLayout(
     context: Context,
     density: Float,
     initialPalette: NativeColorScheme,
@@ -21,7 +22,7 @@ open class ReverbTitledTopBarLayout(
     title: View,
     action: View,
     private val style: NativeToolbarStyle,
-    onPaintChanged: (View) -> Unit = ReverbTextSurface::invalidate,
+    onPaintChanged: (View) -> Unit = NativeTextSurface::invalidate,
 ) : ViewGroup(context) {
     /** Preserve the original constructor and its shared default recipe. */
     constructor(
@@ -31,9 +32,9 @@ open class ReverbTitledTopBarLayout(
         navigation: View,
         title: View,
         action: View,
-        onPaintChanged: (View) -> Unit = ReverbTextSurface::invalidate,
+        onPaintChanged: (View) -> Unit = NativeTextSurface::invalidate,
     ) : this(context, density, initialPalette, navigation, title, action,
-        ReverbDesign.appearance.toolbars, onPaintChanged)
+        NativeApplicationDesign.appearance.toolbars, onPaintChanged)
 
     private val chrome = NativeToolbarBackground(this, style, initialPalette) {
         onPaintChanged(this)
@@ -64,7 +65,7 @@ open class ReverbTitledTopBarLayout(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        require(MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) { "Reverb toolbar requires bounded width" }
+        require(MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) { "Application toolbar requires bounded width" }
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val innerWidth = (width - insets.left - insets.right).coerceAtLeast(0)
         val maxHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightMeasureSpec

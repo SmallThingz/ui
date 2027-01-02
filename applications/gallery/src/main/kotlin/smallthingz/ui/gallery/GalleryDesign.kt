@@ -20,8 +20,7 @@ import smallthingz.ui.components.nativeTextStyle
 import smallthingz.ui.components.srgbColorWithAlpha
 import smallthingz.ui.controls.ControlPalette
 import smallthingz.ui.graphics.NoiseDrawable
-import smallthingz.ui.reverb.ReverbDesign
-import smallthingz.ui.reverb.reverbActionSheetStyle
+import smallthingz.ui.common.NativeApplicationDesign
 import smallthingz.ui.text.NativeTypography
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.unit.Density
@@ -29,7 +28,7 @@ import smallthingz.ui.text.NativeTypographyRole
 
 /** Gallery uses the shared appearance; product marks and content remain Gallery-owned. */
 object GalleryDesign {
-    val appearance = ReverbDesign.appearance
+    val appearance = NativeApplicationDesign.appearance
 
     /** Media-led library pages keep the shared fill and drawable, without backdrop grain. */
     fun libraryBackground(palette: NativeColorScheme): NoiseDrawable =
@@ -158,7 +157,7 @@ object GalleryDesign {
             null -> NativeGrainPreset(backgroundGrain = 0f, foregroundGrain = 0f)
         }
         val sheetColors = colors.copy(surfacePreset = surface)
-        return reverbActionSheetStyle(ReverbDesign.windowTheme(density, resolver, sheetColors))
+        return appearance.actionSheetStyle(density, resolver, sheetColors)
     }
 
     fun palette(context: Context, dark: Boolean): NativeColorScheme =

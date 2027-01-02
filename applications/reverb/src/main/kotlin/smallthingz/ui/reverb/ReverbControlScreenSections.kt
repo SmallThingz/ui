@@ -1,5 +1,9 @@
 package smallthingz.ui.reverb
 
+import smallthingz.ui.common.NativeApplicationColumn
+
+import smallthingz.ui.common.NativeApplicationWidgets
+
 import android.content.Context
 import android.text.Editable
 import android.text.InputType
@@ -90,9 +94,9 @@ class ReverbControlScreenSections(private val context: Context, environment: Rev
     fun bridgeController(editorTheme: ReverbTheme, originLabel: String, pairingLabel: String,
         rememberLabel: String, connectLabel: String, forgetLabel: String,
         onRemember: (Boolean) -> Unit, onConnect: () -> Unit, onForget: () -> Unit): ReverbControlBridgeController {
-        val widgets = ReverbApplicationWidgets(context, editorTheme)
+        val widgets = NativeApplicationWidgets(context, editorTheme.controls)
         val controller = controller()
-        val fields = ReverbColumn(context)
+        val fields = NativeApplicationColumn(context)
         fun editor(label: String, password: Boolean) = widgets.input().apply {
             setSingleLine()
             isSaveEnabled = false

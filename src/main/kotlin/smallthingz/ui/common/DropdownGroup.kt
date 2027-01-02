@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import smallthingz.ui.R
 import smallthingz.ui.animation.view.transitionForegroundInk
 import smallthingz.ui.components.NativeAnchoredDropdown
+import smallthingz.ui.components.NativeDropdownChoicePresentation
 import smallthingz.ui.components.DropdownOptionHeights
 import smallthingz.ui.components.NativeDropdown
 import smallthingz.ui.components.NativeDropdownColors
@@ -61,10 +62,11 @@ class DropdownGroup internal constructor(
     private var current: Session? = null
     private var closed = false
     private var anchoredChoiceMenu = false
+    private var explicitChoiceFields = false
 
     /** Opt in only for settings fields with explicit acceptance and cancel-on-dismiss. */
     fun useAnchoredChoiceMenu() {
-        check(!closed && current == null)
+        check(!closed && current == null && !explicitChoiceFields)
         check(selectionPolicy == DropdownSelectionPolicy.EXPLICIT && dismissPolicy == DropdownDismissPolicy.CANCEL)
         anchoredChoiceMenu = true
     }
@@ -76,6 +78,16 @@ class DropdownGroup internal constructor(
         onSelected: (T) -> Unit): DropdownField<T> {
         check(!closed)
         return DropdownField(context, this, content, inputRoot, onSelected)
+    }
+
+    /** Options with their own presentation use the normal full-window explicit wheel.
+     * Browsing and Back never publish a value; explicit activation owns selection. */
+    fun <T> explicitChoiceField(context: Context, content: DropdownContent<T>, inputRoot: (() -> View?)? = null,
+        presentation: NativeDropdownChoicePresentation<T>, onSelected: (T) -> Unit): DropdownField<T> {
+        check(!closed && !anchoredChoiceMenu)
+        check(selectionPolicy == DropdownSelectionPolicy.EXPLICIT && dismissPolicy == DropdownDismissPolicy.CANCEL)
+        explicitChoiceFields = true
+        return DropdownField(context, this, content, inputRoot, onSelected, presentation)
     }
 
     fun bindTheme(next: ControlTheme) {
@@ -117,9 +129,15 @@ class DropdownGroup internal constructor(
                 is NativeChoicePopup -> dropdown.show(anchor,
                     smallthingz.ui.components.NativeMenuChoices(content.selected, options, labels::getValue),
                     { terminal(session); dropdown.close() }, select)
-                is NativeAnchoredDropdown -> dropdown.open(anchor, content.copy(options = options,
-                    optionLabel = labels::getValue), selectionPolicy, choiceRows, dismissPolicy,
-                    { terminal(session) }, select)
+                is NativeAnchoredDropdown -> {
+                    val snapshot = content.copy(options = options, optionLabel = labels::getValue)
+                    val presentation = field.choicePresentation
+                    if (presentation != null) dropdown.openExplicitChoices(anchor, snapshot, presentation,
+                        canUse = { current === session && !closed && inputAllowed() && anchor.isEnabled && anchor.isShown },
+                        onTerminal = { terminal(session) }, onSelected = select)
+                    else dropdown.open(anchor, snapshot, selectionPolicy, choiceRows, dismissPolicy,
+                        { terminal(session) }, select)
+                }
                 else -> error("Unrecognized choice presentation")
             }
             if (mounted && current === session) {
@@ -177,6 +195,7 @@ class DropdownField<T> internal constructor(
     initial: DropdownContent<T>,
     inputRoot: (() -> View?)?,
     onSelected: (T) -> Unit,
+    internal val choicePresentation: NativeDropdownChoicePresentation<T>? = null,
 ) : AutoCloseable {
     private var content = initial
     private var onSelected: ((T) -> Unit)? = onSelected

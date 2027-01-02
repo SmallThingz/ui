@@ -2,9 +2,9 @@
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <group android:pivotX="54" android:pivotY="54" android:scaleX="0.86" android:scaleY="0.86">
-        <path android:fillColor="@color/reverb_brand_surface_main"
+        <path android:fillColor="@color/native_launcher_surface_main"
             android:pathData="M49,28 H59 Q61,28 61,30 V49 H71 Q73,49 71.6,50.5 L55.5,66.6 Q54,68.1 52.5,66.6 L36.4,50.5 Q35,49 37,49 H47 V30 Q47,28 49,28 Z"/>
-        <path android:fillColor="@color/reverb_brand_surface_accent"
+        <path android:fillColor="@color/native_launcher_surface_accent"
             android:pathData="M29,63 A4,4 0,0 1,37,63 V72 H71 V63 A4,4 0,0 1,79,63 V73 Q79,80 72,80 H36 Q29,80 29,73 Z"/>
     </group>
 </vector>

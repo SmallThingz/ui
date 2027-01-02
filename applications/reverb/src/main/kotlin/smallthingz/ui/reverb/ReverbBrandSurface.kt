@@ -29,7 +29,7 @@ internal fun ReverbBrandMarkView.bindDefaultReverbBrandSurface() {
 // constant state, while each mark owns its bounds, Paint, and foreground-grain opacity.
 private var grainState: Drawable.ConstantState? = null
 private val createReverbBrandGrain: (Resources) -> Drawable = { resources ->
-    val state = grainState ?: checkNotNull(resources.getDrawable(R.drawable.reverb_brand_grain, null).constantState)
+    val state = grainState ?: checkNotNull(resources.getDrawable(R.drawable.native_launcher_grain, null).constantState)
         .also { grainState = it }
     state.newDrawable(resources).mutate()
 }
